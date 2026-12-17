@@ -154,6 +154,14 @@ try {
     await page.locator('#demo-url').fill('not a pull request; rm -rf ~');
     assert.match(await page.locator('#demo-copy-status').innerText(), /isn’t a pull request/);
     assert.ok((await prompt()).endsWith(` ${pr}`), 'what was typed goes into a command only as a pull request');
+    // The extension, from the welcome: its commands and the steps in Chrome, with no pull request to fill in.
+    await page.locator('#demo-back').click();
+    await page.locator('#demo-extension').click();
+    assert.equal(await page.locator('[data-method="extension"]').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual((await prompt()).split('\n'), [`git clone --depth 1 ${repository} ~/.diffbun`, '~/.diffbun/install-extension-companion.sh']);
+    assert.match(await page.locator('#demo-steps').innerText(), /chrome:\/\/extensions[^]*Load unpacked[^]*~\/\.diffbun\/extension/);
+    assert.equal(await page.locator('#demo-url').isVisible(), false);
+    assert.equal(await page.locator('#demo-copy-status').innerText(), '');
 
     for (const theme of ['light', 'dark']) {
       await page.setViewportSize({width: 1024, height: 768});
@@ -164,7 +172,12 @@ try {
     for (const width of [390, 375]) {
       await page.setViewportSize({width, height: 812});
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      assert.equal(await page.locator('#demo-welcome').evaluate(el => el.scrollWidth <= el.clientWidth), true, `the welcome fits ${width} pixels`);
+      for (const method of ['extension', 'cli', 'agent']) {
+        await page.locator(`[data-method="${method}"]`).click();
+        assert.equal(await page.locator('#demo-steps').isVisible(), method === 'extension');
+        assert.equal(await page.locator('#demo-url').isVisible(), method !== 'extension');
+        assert.equal(await page.locator('#demo-welcome').evaluate(el => el.scrollWidth <= el.clientWidth), true, `the ${method} panel fits ${width} pixels`);
+      }
     }
     await page.locator('#demo-close').click();
     assert.equal(await page.locator('#demo-welcome').isVisible(), false);

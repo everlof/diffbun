@@ -54,7 +54,9 @@ After the first pull request, your user may want one of these. Set up only what 
   codex mcp add review-lens -- ~/.local/bin/review-lens mcp
   ```
 - **The page in place of GitHub's.** `~/.diffbun/install-extension-companion.sh` installs a server that starts at login
-  and listens on `127.0.0.1:7716`. Your user then loads `~/.diffbun/extension` in `chrome://extensions` themselves.
+  and listens on `127.0.0.1:7716`. Your user then adds the extension themselves: in `chrome://extensions`, with
+  **Developer mode** on, **Load unpacked**, and `~/.diffbun/extension`. That folder is hidden, so they press ⌘⇧G and
+  type it.
 
 ## When something is wrong
 

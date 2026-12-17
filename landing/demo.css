@@ -1,43 +1,34 @@
-/* A warm welcome surface over the real review. Control sizes and type use the report's tokens. */
-#demo-welcome, #demo-tour-card {
-  --bg: light-dark(#fffaf2, #251f1a);
-  --bg2: light-dark(#f7efe4, #302820);
-  --bg3: light-dark(#efe3d2, #3c3026);
-  --fg: light-dark(#332a22, #fff2df);
-  --fg2: light-dark(#6f5c4a, #c8b49e);
-  --fg3: light-dark(#75604d, #bba58e);
-  --line: light-dark(#ddcdb9, #685340);
-  --line2: light-dark(#eadfce, #493b30);
-  --accent: light-dark(#a43d19, #ffae7e);
-  --accent-bg: light-dark(#f7e5d3, #432c1d);
-  --accent-fg: light-dark(#fffaf2, #2b1d13);
-}
+/* The welcome over the real review. It has no colours of its own: everything comes from the report's tokens, and what
+   is particular to diffbun from the diff itself, red for before and green for after. */
 #demo-welcome {
   width: min(800px, calc(100vw - 40px));
   max-height: calc(100dvh - 32px);
   margin: auto;
   padding: 0;
-  border: 1px solid color-mix(in srgb, var(--line) 75%, var(--bg));
-  border-radius: 24px;
-  background: radial-gradient(ellipse at 0 0, color-mix(in srgb, var(--accent) 9%, var(--bg)), transparent 60%), var(--bg);
-  box-shadow: 0 40px 100px -20px rgb(0 0 0 / 45%), 0 12px 30px -12px rgb(0 0 0 / 25%), inset 0 1px light-dark(rgb(255 255 255 / 90%), rgb(255 255 255 / 8%));
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 32px 80px -20px rgb(0 0 0 / 40%), 0 8px 24px -12px rgb(0 0 0 / 20%);
   font: var(--fs-md)/1.55 var(--sans);
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }
 #demo-welcome:has(#demo-get-started:not([hidden])) { width: min(580px, calc(100vw - 40px)); }
-#demo-welcome::backdrop {
-  background: radial-gradient(ellipse at center, light-dark(rgb(29 35 42 / 28%), rgb(2 5 10 / 40%)), light-dark(rgb(29 35 42 / 50%), rgb(2 5 10 / 70%)));
-}
-body:has(#demo-welcome[open]) > :is(.top, .shell) { filter: blur(3px) saturate(.5); }
+#demo-welcome::backdrop { background: light-dark(rgb(31 35 40 / 32%), rgb(1 4 9 / 60%)); }
+body:has(#demo-welcome[open]) > :is(.top, .shell) { filter: blur(2px); }
 #demo-welcome [hidden] { display: none !important; }
+/* Dark text on the dark theme's light blue, as on the report's own Next focus. */
+:is(#demo-welcome, #demo-tour) .btn.primary { color: light-dark(white, var(--bg)); }
 .demo-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 26px 30px 0; }
 .demo-brand { display: flex; align-items: center; gap: 10px; font-size: var(--fs-lg); font-weight: 750; letter-spacing: -.6px; }
-.demo-brand-mark { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--line); border-radius: 13px; background: linear-gradient(150deg, var(--bg), var(--accent-bg)); box-shadow: 0 3px 5px -3px color-mix(in srgb, var(--accent) 25%, transparent), inset 0 1px light-dark(#fff, rgb(255 255 255 / 8%)); }
-.demo-brand-mark svg { width: 25px; height: 25px; fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.demo-brand .tag { margin-left: 5px; letter-spacing: 0; font-weight: 400; background: color-mix(in srgb, var(--bg2) 70%, transparent); border: 1px solid var(--line2); }
-.demo-repository { margin-left: auto; color: var(--fg); text-decoration: none; background: color-mix(in srgb, var(--bg) 60%, transparent); }
-.demo-repository:hover { background: var(--bg2); }
+.demo-brand-mark { display: grid; place-items: center; width: 30px; height: 30px; }
+.demo-brand-mark svg { width: 30px; height: 30px; fill: none; stroke: var(--fg); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+/* The bunny's ears are a diff: before, then after. */
+:is(.demo-brand-mark, #demo-menu) .old { stroke: var(--st-d); }
+:is(.demo-brand-mark, #demo-menu) .new { stroke: var(--st-a); }
+.demo-brand .tag { margin-left: 5px; letter-spacing: 0; font-weight: 400; }
+.demo-repository { margin-left: auto; color: var(--fg); text-decoration: none; }
 #demo-close { border-color: transparent; background: transparent; color: var(--fg2); }
 #demo-close:hover { background: var(--bg2); border-color: var(--line); color: var(--fg); }
 .demo-body { padding: 28px 30px; }
@@ -45,16 +36,19 @@ body:has(#demo-welcome[open]) > :is(.top, .shell) { filter: blur(3px) saturate(.
 .demo-story { display: flex; flex-direction: column; align-items: flex-start; padding-top: 6px; }
 .demo-story .demo-eyebrow { font-size: var(--fs-xs); font-weight: 500; color: var(--fg2); margin: 0 0 16px; }
 .demo-body h2 { font-size: var(--fs-xl); line-height: 1.3; letter-spacing: -.75px; font-weight: 750; margin: 0 0 14px; text-wrap: balance; }
-.demo-body h2 > span { display: block; color: var(--accent); }
+/* The slogan's second line is a line that was added. */
+.demo-body h2 > span { display: block; width: fit-content; margin: 3px -7px 0; padding: 0 7px; border-radius: 6px; background: var(--add-word); }
 .demo-body > p, .demo-description { color: var(--fg2); margin: 0 0 20px; }
 .demo-picker-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .demo-picker-heading h3 { font-size: var(--fs-md); font-weight: 650; margin: 0; }
 .demo-picker-note { color: var(--fg3); font-size: var(--fs-xs); white-space: nowrap; }
 .demo-examples { display: flex; flex-direction: column; gap: 7px; }
-.demo-example { position: relative; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--line2); border-radius: 11px; background: color-mix(in srgb, var(--bg) 75%, var(--bg2)); box-shadow: 0 1px 2px rgb(0 0 0 / 3%); }
-.demo-example:has(.demo-example-open:hover), .demo-example:focus-within { border-color: var(--accent); background: var(--bg2); box-shadow: 0 3px 12px -6px color-mix(in srgb, var(--accent) 30%, transparent); }
-.demo-example:has([aria-current="page"]) { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); background: var(--accent-bg); }
-.demo-example-icon, .demo-local-icon { flex-shrink: 0; width: 30px; height: 30px; display: grid; place-items: center; color: var(--accent); border: 1px solid var(--line2); border-radius: 9px; background: var(--bg); }
+.demo-example { position: relative; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--line2); border-radius: 10px; }
+.demo-example:has(.demo-example-open:hover), .demo-example:focus-within { border-color: var(--line); background: var(--bg2); }
+.demo-example:has([aria-current="page"]) { border-color: var(--accent); background: var(--accent-bg); }
+.demo-example-icon, .demo-local-icon { flex-shrink: 0; width: 30px; height: 30px; display: grid; place-items: center; color: var(--fg2); border: 1px solid var(--line2); border-radius: 8px; background: var(--bg); }
+.demo-example:has([aria-current="page"]) .demo-example-icon { color: var(--accent); }
+.demo-example:has([aria-current="page"]) .demo-example-count { color: var(--fg2); }
 .demo-example-icon svg, .demo-local-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .demo-example-copy { display: flex; flex-direction: column; min-width: 0; gap: 1px; line-height: 1.4; }
 .demo-example-copy b { font-size: var(--fs-sm); font-weight: 650; }
@@ -62,33 +56,36 @@ body:has(#demo-welcome[open]) > :is(.top, .shell) { filter: blur(3px) saturate(.
 .demo-example-count { flex-shrink: 0; margin-left: auto; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; color: var(--fg3); }
 .demo-example-open { position: static; flex-shrink: 0; border-color: transparent; background: transparent; color: var(--fg2); text-decoration: none; }
 /* Extend the native link's hit area over its row, keeping its control size and focus ring. */
-.demo-example-open::after { content: ""; position: absolute; inset: 0; border-radius: 11px; }
-.demo-example-open:hover, .demo-example-open[aria-current="page"] { background: var(--bg); border-color: var(--line); color: var(--accent); box-shadow: 0 1px 3px rgb(0 0 0 / 5%); }
+.demo-example-open::after { content: ""; position: absolute; inset: 0; border-radius: 10px; }
+.demo-example-open:hover, .demo-example-open[aria-current="page"] { background: transparent; border-color: transparent; color: var(--accent); }
 .demo-body .demo-help { font-size: var(--fs-sm); }
 .demo-help a { color: var(--accent); }
 .demo-help code { white-space: nowrap; }
-.demo-local { display: flex; align-items: flex-start; gap: 10px; margin-top: auto; padding-top: 24px; }
-.demo-local-icon { border-color: var(--line); background: var(--bg2); }
+.demo-local { display: flex; align-items: flex-start; gap: 10px; padding-top: 16px; }
+.demo-description + .demo-local { margin-top: auto; }
+.demo-local .link { font-size: var(--fs-sm); }
 .demo-local strong { color: var(--fg); font-size: var(--fs-sm); font-weight: 650; }
 .demo-local p { color: var(--fg2); font-size: var(--fs-sm); margin: 4px 0 0; }
-.demo-local .demo-ai-note { color: var(--fg3); font-size: var(--fs-xs); margin-top: 9px; }
+.demo-local .demo-ai-note { color: var(--fg3); font-size: var(--fs-xs); }
 .demo-intro-footer { grid-column: 1 / -1; border-top: 1px solid var(--line2); padding-top: 20px; }
 .demo-footer-links { display: flex; align-items: center; gap: 18px; }
 #demo-tour-start { color: var(--fg2); }
 #demo-tour-start:hover { color: var(--accent); }
 .demo-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .demo-end { display: flex; gap: 8px; margin-left: auto; }
-#demo-welcome .btn { border-radius: 7px; }
-#demo-welcome .btn.primary { border-color: color-mix(in srgb, var(--accent) 85%, var(--fg)); background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 92%, var(--bg)), var(--accent)); box-shadow: inset 0 1px rgb(255 255 255 / 16%), 0 2px 4px -2px color-mix(in srgb, var(--accent) 45%, transparent); }
-#demo-welcome .btn.primary:hover { background: var(--accent); box-shadow: inset 0 1px rgb(255 255 255 / 16%), 0 3px 9px -3px color-mix(in srgb, var(--accent) 60%, transparent); }
-#demo-welcome .btn.primary:active { box-shadow: inset 0 2px 4px rgb(0 0 0 / 12%); }
-.demo-source { border-top: 1px solid var(--line2); margin: 0; padding: 12px 30px; color: var(--fg3); font-size: var(--fs-xs); display: flex; gap: 8px; justify-content: space-between; flex-wrap: wrap; background: color-mix(in srgb, var(--bg2) 55%, transparent); }
+.demo-source { border-top: 1px solid var(--line2); margin: 0; padding: 12px 30px; color: var(--fg2); font-size: var(--fs-xs); display: flex; gap: 8px; justify-content: space-between; flex-wrap: wrap; background: var(--bg2); }
 .demo-source a { color: var(--fg2); text-decoration: none; }
 .demo-source a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+#demo-method { margin-bottom: 14px; }
+#demo-steps { margin: 0 0 18px; padding-left: 20px; color: var(--fg2); }
+#demo-steps li { padding-left: 3px; }
+#demo-steps li + li { margin-top: 6px; }
+#demo-steps :is(b, code) { color: var(--fg); }
+#demo-steps kbd { min-width: 0; padding: 0 5px; border-bottom-width: 1px; color: var(--fg); line-height: 16px; }
 .demo-label { display: block; margin: 0 0 6px; }
 #demo-url { width: 100%; height: var(--ctl); margin-bottom: 14px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--fg); font: var(--fs-sm) var(--mono); }
 #demo-url::placeholder { color: var(--fg3); opacity: 1; }
-#demo-prompt { padding: 16px; border: 1px solid var(--line); background: var(--bg2); border-radius: 12px; box-shadow: inset 0 1px 3px rgb(0 0 0 / 4%); white-space: pre-wrap; overflow-wrap: anywhere; font: var(--fs-sm)/1.6 var(--mono); }
+#demo-prompt { padding: 14px 16px; border: 1px solid var(--line2); background: var(--bg2); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--fs-sm)/1.6 var(--mono); }
 #demo-copy-status { color: var(--fg2); font-size: var(--fs-xs); }
 .demo-chat-intro { padding: 10px 12px; background: var(--bg2); border-bottom: 1px solid var(--line2); color: var(--fg2); font-size: var(--fs-sm); }
 .demo-chat-intro p { margin: 0; }
@@ -97,13 +94,12 @@ body:has(#demo-welcome[open]) > :is(.top, .shell) { filter: blur(3px) saturate(.
 .demo-suggestions .btn { justify-content: flex-start; }
 .demo-suggestions .demo-own-pr { align-self: flex-end; margin-top: 3px; }
 #demo-menu { flex-shrink: 0; }
-#demo-menu svg { color: var(--accent); }
 #demo-tour { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; overflow: hidden; }
 #demo-tour::backdrop { background: transparent; }
 body:has(#demo-tour[open]) .side { transition: none; }
 body:has(#demo-tour[open]) #toolbar { position: sticky; top: 0; }
 #demo-tour [hidden] { display: none !important; }
-#demo-tour-spotlight { position: absolute; border: 2px solid light-dark(#a43d19, #ffae7e); border-radius: 8px; box-shadow: 0 0 0 200vmax light-dark(rgb(29 35 42 / 45%), rgb(2 5 10 / 65%)); pointer-events: none; }
+#demo-tour-spotlight { position: absolute; border: 2px solid var(--accent); border-radius: 8px; box-shadow: 0 0 0 200vmax light-dark(rgb(29 35 42 / 45%), rgb(2 5 10 / 65%)); pointer-events: none; }
 #demo-tour-card { position: absolute; width: min(330px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; padding: 18px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 36px rgb(0 0 0 / 22%); font: var(--fs-md)/1.55 var(--sans); }
 #demo-tour-count { color: var(--accent); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 #demo-tour-card h2 { font-size: var(--fs-lg); line-height: 1.3; margin: 8px 0; }
@@ -113,7 +109,7 @@ body:has(#demo-tour[open]) #toolbar { position: sticky; top: 0; }
   #demo-welcome :is(.btn, .icon-btn), .demo-example { transition: border-color 140ms ease, box-shadow 140ms ease; }
 }
 @media (max-width: 700px) {
-  #demo-welcome { width: min(480px, calc(100vw - 24px)); border-radius: 20px; }
+  #demo-welcome { width: min(480px, calc(100vw - 24px)); }
   .demo-head { position: sticky; top: 0; z-index: 2; padding: 16px 20px 12px; background: var(--bg); border-bottom: 1px solid var(--line2); }
   .demo-body { padding: 18px 20px; }
   #demo-intro { grid-template-columns: minmax(0, 1fr); gap: 20px; }

@@ -152,8 +152,9 @@ def head_tags(example, front):
     address = PAGE if front or example["id"] == "vite" else f'{PAGE}{example["id"]}.html'
     mark = re.search(r'<span class="demo-brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true">(.*?)</svg>',
                      (SOURCE / "welcome.html").read_text(), re.S)[1]
-    icon = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#fffaf2"/>'
-            f'<g fill="none" stroke="#a43d19" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{mark}</g></svg>')
+    icon = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>.old{stroke:#cf222e}.new{stroke:#1a7f37}</style>'
+            '<rect width="24" height="24" rx="5.5" fill="#fff"/><g fill="none" stroke="#1f2328" stroke-width="1.8" '
+            f'stroke-linecap="round" stroke-linejoin="round">{mark}</g></svg>')
     tags = [("name", "description", about), ("property", "og:type", "website"), ("property", "og:site_name", "diffbun"),
             ("property", "og:title", "diffbun" if front else title), ("property", "og:description", SLOGAN if front else about),
             ("property", "og:url", address), ("property", "og:image", PAGE + "og.png"),

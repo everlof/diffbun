@@ -27,7 +27,9 @@ with the agent beside it to answer your questions.
   about the whole change or about one line. It marks lines, hides files and drafts your comments, and can run code
   before and after the change to settle a question.
 - **The whole pull request.** The description, reviewers, checks and conversation are there, and you comment, review
-  and merge from the page. A Chrome extension can open it in place of GitHub's.
+  and merge from the page.
+- **In place of GitHub's page.** With [the Chrome extension](#the-chrome-extension), a pull request you click on GitHub
+  opens in diffbun, in the same tab.
 - **More than text.** Images, PDFs and diagrams are compared before and after. A map shows which changed files use
   each other.
 - **What the diff doesn't say.** Who calls the function that changed, which tests touch it, and who gained access
@@ -70,17 +72,20 @@ Its AGENTS.md says how. Then open https://github.com/vitejs/vite/pull/21767 with
 show me the changes that matter most, and stay in its chat to answer my questions.
 ```
 
-### In place of GitHub's page
+### The Chrome extension
 
-The Chrome extension opens the pull requests you click on GitHub in the same tab. It needs a small server on your
-computer, which this installs and starts at login:
+With it, the pull requests you click on GitHub open in diffbun instead of GitHub's own page, and **Back** takes you to
+the list again. It reads GitHub through your `gh`, so private repositories work too.
 
-```sh
-~/.diffbun/install-extension-companion.sh
-```
+1. After the quick start, install the small server it needs. It runs on your computer and starts at login:
 
-Then open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick `~/.diffbun/extension`.
-Its toolbar button turns it off, and every page has a link to the original on GitHub.
+   ```sh
+   ~/.diffbun/install-extension-companion.sh
+   ```
+2. Open `chrome://extensions` and turn on **Developer mode**.
+3. Choose **Load unpacked**, press <kbd>⌘⇧G</kbd> and enter `~/.diffbun/extension`. Chrome lists it as Review Lens.
+
+Every page links to the original on GitHub, and the extension's button in Chrome's toolbar turns it off.
 
 ## Where your code goes
 

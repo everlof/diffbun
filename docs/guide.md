@@ -28,7 +28,7 @@ On macOS, install and start the companion at login, then load the extension:
 ./package-extension.sh
 ```
 
-In `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select this checkout's `extension/` folder. The zip at `.build/review-lens-extension.zip` has the same extension files if you want to move or share the package. After updating the unpacked extension, click **Reload** on its card. The browser worker watches GitHub PR navigation even in tabs that were open before the update.
+In `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select this checkout's `extension/` folder. If the checkout is in a hidden folder, such as `~/.diffbun`, press <kbd>⌘⇧G</kbd> and type the path. The zip at `.build/review-lens-extension.zip` has the same extension files if you want to move or share the package. After updating the unpacked extension, click **Reload** on its card. The browser worker watches GitHub PR navigation even in tabs that were open before the update.
 
 Open a PR URL such as `https://github.com/owner/repo/pull/123`. With the default scoring, the report fills in as the companion reads the PR. You can start reviewing the diff while commit history loads. The **GitHub** link under the title opens the original PR, and the extension's toolbar popup can disable automatic opening.
 

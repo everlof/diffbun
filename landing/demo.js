@@ -10,7 +10,7 @@
   const marker = 'diffbun:welcome-dismissed';
   let method = 'agent', messageId = 1000;
   const icons = {
-    bun: '<path d="M5 7C2 1 5 0 6 3l2 4m2 0c0-6 4-7 4-4 0 2-2 4-3 5M14 11c0 3-2 4-6 4s-6-2-6-4 3-4 6-4 6 1 6 4Z"/>',
+    bun: '<path class="old" d="M5 7C2 1 5 0 6 3l2 4"/><path class="new" d="M10 7c0-6 4-7 4-4 0 2-2 4-3 5"/><path d="M14 11c0 3-2 4-6 4s-6-2-6-4 3-4 6-4 6 1 6 4Z"/>',
     focus: '<circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.5"/>',
     test: '<path d="m3 8 3 3 7-7M3 2h10v12H3Z"/>',
     image: '<path d="M2 2h12v12H2zM3 12l4-5 3 4 2-2 2 3"/><circle cx="11" cy="5" r="1"/>',
@@ -32,7 +32,7 @@
     $('#demo-get-started').hidden = !start;
     dialog.setAttribute('aria-labelledby', start ? 'demo-start-title' : 'demo-title');
     if (!dialog.open) dialog.showModal();
-    $(start ? '#demo-url' : '#demo-explore').focus({preventScroll: true});
+    $(start ? (method === 'extension' ? '#demo-copy' : '#demo-url') : '#demo-explore').focus({preventScroll: true});
   }
   function closeWelcome(tour = true) {
     const intro = !$('#demo-intro').hidden;
@@ -46,6 +46,7 @@
   $('#demo-chat-start').addEventListener('click', () => { closeWelcome(false); chat.open(); });
   $('#demo-tour-start').addEventListener('click', () => { closeWelcome(false); window.demoTour.start(); });
   $('#demo-start').addEventListener('click', () => showWelcome(true));
+  $('#demo-extension').addEventListener('click', () => { method = 'extension'; renderPrompt(); showWelcome(true); });
   $('#demo-back').addEventListener('click', () => showWelcome());
   $('#demo-original').href = sourceURL;
 
@@ -73,14 +74,25 @@
   // copied and tried as they are.
   const typed = () => $('#demo-url').value.trim();
   const own = () => (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*/.exec(typed()) || [''])[0];
+  const about = {
+    agent: 'Paste this to Claude Code, Codex or another agent on your computer.',
+    cli: 'It opens in your browser, with a chat that your agent can join.',
+    extension: 'Pull requests you click on GitHub open in diffbun, private ones too. The extension needs a small server on your own computer. This installs it and starts it at login.',
+  };
   function prompt() {
     const ref = own() || sourceURL;
-    return method === 'cli' ? `git clone --depth 1 ${repository} ~/.diffbun\n~/.diffbun/install.sh\n~/.local/bin/review-lens ${ref}`
+    const clone = `git clone --depth 1 ${repository} ~/.diffbun`;
+    return method === 'extension' ? `${clone}\n~/.diffbun/install-extension-companion.sh`
+      : method === 'cli' ? `${clone}\n~/.diffbun/install.sh\n~/.local/bin/review-lens ${ref}`
       : `Install diffbun from ${repository} unless it’s already here. Its AGENTS.md says how. Then open ${ref} with it, show me the changes that matter most, and stay in its chat to answer my questions.`;
   }
   function renderPrompt() {
+    const extension = method === 'extension';
     $('#demo-prompt').textContent = prompt();
-    $('#demo-copy-status').textContent = typed() && !own() ? 'That isn’t a pull request on GitHub.' : '';
+    $('#demo-method-about').textContent = about[method];
+    $('#demo-own').hidden = extension;
+    $('#demo-steps').hidden = !extension;
+    $('#demo-copy-status').textContent = !extension && typed() && !own() ? 'That isn’t a pull request on GitHub.' : '';
     $('#demo-copy').textContent = method === 'agent' ? 'Copy prompt' : 'Copy commands';
     for (const button of $('#demo-method').children) {
       const active = button.dataset.method === method;

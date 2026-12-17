@@ -4,18 +4,22 @@
 <title>The picture a shared link shows, 1200 by 630. landing/pictures.mjs draws it.</title>
 <style>
   * { box-sizing: border-box; margin: 0; }
-  body { position: relative; width: 1200px; height: 630px; overflow: hidden; background: #fffaf2; color: #332a22; font-family: Inter; }
+  body { position: relative; width: 1200px; height: 630px; overflow: hidden; background: #f6f8fa; color: #1f2328; font-family: Inter; }
   .words { position: absolute; left: 64px; top: 60px; width: 500px; height: 510px; display: flex; flex-direction: column; }
   .brand { display: flex; align-items: center; gap: 14px; font-size: 34px; font-weight: 750; letter-spacing: -1.4px; }
-  .brand svg { width: 46px; height: 46px; fill: none; stroke: #a43d19; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-  h1 { margin-top: auto; font-size: 59px; line-height: 1.06; font-weight: 780; letter-spacing: -2.8px; }
-  h1 span { color: #a43d19; }
-  p { margin-top: 26px; font-size: 24px; line-height: 1.4; letter-spacing: -.3px; color: #6f5c4a; }
-  img { position: absolute; left: 610px; top: 92px; width: 930px; border: 1px solid #ddcdb9; border-radius: 14px; box-shadow: 0 24px 60px -24px rgb(90 50 20 / 35%); }
+  .brand svg { width: 46px; height: 46px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .brand .old { stroke: #cf222e; }
+  .brand .new { stroke: #1a7f37; }
+  h1 { margin-top: auto; font-size: 57px; line-height: 1.14; font-weight: 780; letter-spacing: -2.7px; }
+  h1 b { display: block; width: fit-content; margin-left: -12px; padding: 0 12px 3px; background: #abf2bc; font-weight: inherit; }
+  h1 b:first-of-type { margin-top: 5px; border-radius: 10px 10px 10px 0; }
+  h1 b:last-of-type { border-radius: 0 0 10px 10px; }
+  p { margin-top: 26px; font-size: 24px; line-height: 1.4; letter-spacing: -.3px; color: #59636e; }
+  img { position: absolute; left: 610px; top: 92px; width: 930px; border: 1px solid #d1d9e0; border-radius: 14px; box-shadow: 0 24px 60px -24px rgb(31 35 40 / 35%); }
 </style>
 <div class="words">
-  <div class="brand"><svg viewBox="0 0 24 24"><path d="M7 11C3 3 6 1 8 4l3 6m3 0c0-7 4-9 5-6 1 2-1 5-3 7M20 16c0 4-3 6-8 6s-8-2-8-6 4-6 8-6 8 2 8 6Z"/><path d="M9 15v.1M15 15v.1m-5 3 2 1 2-1"/></svg>diffbun</div>
-  <h1>For the times you actually <span>need to look at the code.</span></h1>
+  <div class="brand"><svg viewBox="0 0 24 24"><path class="old" d="M7 11C3 3 6 1 8 4l3 6"/><path class="new" d="M14 10c0-7 4-9 5-6 1 2-1 5-3 7"/><path d="M20 16c0 4-3 6-8 6s-8-2-8-6 4-6 8-6 8 2 8 6ZM9 15v.1M15 15v.1m-5 3 2 1 2-1"/></svg>diffbun</div>
+  <h1>For the times you actually <b>need to look at</b><b>the code.</b></h1>
   <p>Pull requests on your own computer, with your agent beside the diff.</p>
 </div>
 <img src="{{page}}" alt="">

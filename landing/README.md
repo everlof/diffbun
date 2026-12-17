@@ -4,7 +4,11 @@ The landing **is the real review page**. A dismissible welcome panel introduces 
 
 Write the brand as **diffbun**, always lowercase. The slogan is “For the times you actually need to look at the code.”
 
-The welcome panel uses two columns on desktop and a single column on mobile, with a sticky mobile header for dismissal. PR rows extend their native links over the full row. Hover feedback changes color, borders and shadows without shifting the layout; transitions respect reduced motion. All type and controls keep the report's existing tokens.
+The welcome panel uses two columns on desktop and a single column on mobile, with a sticky mobile header for dismissal. PR rows extend their native links over the full row. Hover feedback changes color and borders without shifting the layout; transitions respect reduced motion.
+
+The panel has no palette of its own. Type, controls and colors are the report's tokens, and what is particular to diffbun takes the diff's red and green: the bunny's ears are a removed and an added line, and the slogan's second line is marked as added. The bunny is drawn in `welcome.html` (the page's icon is made from it), `demo.js`, `og.html` and `docs/img/diffbun.svg`; change them together.
+
+“Use on your PR” has three ways in: a prompt for an agent, commands for a terminal, and the Chrome extension with its commands and the steps in `chrome://extensions`. “Set it up” on the welcome leads straight to the extension.
 
 Closing the introduction starts a short spotlight tour once per browser session. Next and Back navigate between the files, expanded Filters section, diff, review tools, Visuals / Change map buttons and chat; the permission example adds an Analysis step. Filters opens with its real chips visible and explains including, excluding and clearing filters. Leaving that step or stopping restores the prior expansion and sidebar scroll position without changing any filters. Stop or Escape dismisses the tour immediately. “Show me around” replays it. The direct demo-chat button opens chat without the tour.
 
