@@ -1,0 +1,31 @@
+Offline preview renderers. Regenerate with npm ci && npm run vendor:previews.
+
+markdown: marked@18.4.1 (MIT)
+git+https://github.com/markedjs/marked.git
+lib/marked.umd.js
+SHA-256 37cbf86d5a315ddec5bfdbe48e4faa381d58f15bd1fc8d2b304d7dd72adff6bb
+
+mermaid: mermaid@12.4.1 (MIT)
+https://github.com/mermaid-js/mermaid
+dist/mermaid.min.js
+SHA-256 9b5293fd4b93ee841010d1089147c585d2a29a7f9605070d2a0d8d3c32f90820
+
+dot: @viz-js/viz@3.32.0 (MIT)
+git+https://github.com/mdaines/viz-js.git
+dist/viz-global.js
+SHA-256 b38fbaae1712eb5bf52e3e34da8f85d0b8cedff55f81bd4e2905f8e1ec77eb96
+
+pdf: pdfjs-dist@6.5.438 (Apache-2.0)
+git+https://github.com/mozilla/pdf.js.git
+build/pdf.min.mjs
+SHA-256 3a88402882cfa3e7e72c2c9b5149f52f0f88baf1c5b62aa11a41abdbc2072440
+
+pdf-worker: pdfjs-dist@6.5.438 (Apache-2.0)
+git+https://github.com/mozilla/pdf.js.git
+build/pdf.worker.min.mjs
+SHA-256 1e64c8240e54735ec5913b37acd5134747799cb8c6bb3777c70adbc01232d2aa
+
+typescript: typescript@5.9.3 (Apache-2.0)
+https://github.com/microsoft/TypeScript.git
+lib/typescript.js
+SHA-256 4fbb0464e0e53287a345ed914486c1f13056c267b6e03326247f4c0896ade41e

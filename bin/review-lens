@@ -1,0 +1,27 @@
+#!/bin/sh
+# Run the checkout's built command, including through an existing launcher symlink.
+set -eu
+
+launcher=$0
+case "$launcher" in
+  */*) ;;
+  *) launcher=$(command -v "$launcher") ;;
+esac
+links=0
+while [ -L "$launcher" ]; do
+  links=$((links + 1))
+  [ "$links" -le 40 ] || { printf '%s\n' 'review-lens: launcher symlink loop' >&2; exit 1; }
+  parent=$(CDPATH= cd -- "$(dirname -- "$launcher")" && pwd -P)
+  link=$(readlink "$launcher")
+  case "$link" in
+    /*) launcher=$link ;;
+    *) launcher="$parent/$link" ;;
+  esac
+done
+src=$(CDPATH= cd -- "$(dirname -- "$launcher")/.." && pwd -P)
+native="$src/.build/review-lens"
+if [ ! -f "$native" ] || [ ! -x "$native" ]; then
+  printf 'review-lens: no built command; run ./build.sh in %s\n' "$src" >&2
+  exit 1
+fi
+exec "$native" "$@"

@@ -1,0 +1,122 @@
+<p align="center"><img src="docs/img/diffbun.svg" width="64" alt=""></p>
+
+<h1 align="center">diffbun</h1>
+
+<p align="center">
+  <b>For the times you actually need to look at the code.</b><br>
+  A pull request as one page: what to read first, with your agent beside the diff.
+</p>
+
+<p align="center"><a href="https://everlof.github.io/diffbun/">Try it on a real pull request</a></p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/page-dark.webp">
+    <img src="docs/img/page-light.webp" width="880" alt="A pull request in diffbun: the files with their scores, the diff with six lines the agent marked, and the chat where it says why">
+  </picture>
+</p>
+
+Agents write much of the code now, and somebody still has to read the part that matters. diffbun shows where that is,
+with the agent beside it to answer your questions.
+
+- **What to read first.** Every changed line gets a score for how carefully to read it, from rules that run on your
+  computer. The page opens at the file that scores highest, and <kbd>n</kbd> goes to the next place to look. Moved
+  lines, imports, lock files and generated code score low. In 28 merged pull requests, a line that a reviewer had
+  commented on scored above one without a comment 75% of the time.
+- **Your agent in the page.** Claude Code, Codex or any agent with a shell can open a change and join its chat. Ask
+  about the whole change or about one line. It marks lines, hides files and drafts your comments, and can run code
+  before and after the change to settle a question.
+- **The whole pull request.** The description, reviewers, checks and conversation are there, and you comment, review
+  and merge from the page. A Chrome extension can open it in place of GitHub's.
+- **More than text.** Images, PDFs and diagrams are compared before and after. A map shows which changed files use
+  each other.
+- **What the diff doesn't say.** Who calls the function that changed, which tests touch it, and who gained access
+  when a workflow, an IAM policy or a security rule was edited.
+
+It works on branches, commits, patches and uncommitted changes too.
+
+## Quick start
+
+You need macOS, [Go](https://go.dev/dl/) 1.25 or newer, Git, and [GitHub's `gh`](https://cli.github.com), signed in
+with `gh auth login`.
+
+```sh
+git clone --depth 1 https://github.com/everlof/diffbun ~/.diffbun
+~/.diffbun/install.sh
+~/.local/bin/review-lens https://github.com/vitejs/vite/pull/21767
+```
+
+That builds one program and opens the pull request in your browser. The program is still called `review-lens`, the
+project's first name. With `~/.local/bin` in your `PATH`:
+
+| Command | What you review |
+|---|---|
+| `review-lens` | this branch against main |
+| `review-lens 717` | a pull request of this repository |
+| `review-lens owner/repo#717`, or its link | a pull request from any folder |
+| `review-lens --worktree` | what isn't committed yet |
+| `review-lens prs` | the pull requests that wait for you |
+
+A pull request is read best with a clone of its repository on your computer: then the page has the code around each
+change. [The guide](docs/guide.md) has the rest.
+
+### With your agent
+
+Paste this to Claude Code, Codex or another agent on your computer, with a pull request of your own:
+
+```
+Install diffbun from https://github.com/everlof/diffbun unless it's already here.
+Its AGENTS.md says how. Then open https://github.com/vitejs/vite/pull/21767 with it,
+show me the changes that matter most, and stay in its chat to answer my questions.
+```
+
+### In place of GitHub's page
+
+The Chrome extension opens the pull requests you click on GitHub in the same tab. It needs a small server on your
+computer, which this installs and starts at login:
+
+```sh
+~/.diffbun/install-extension-companion.sh
+```
+
+Then open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and pick `~/.diffbun/extension`.
+Its toolbar button turns it off, and every page has a link to the original on GitHub.
+
+## Where your code goes
+
+- The page is made on your computer and served to it alone, on `127.0.0.1`. diffbun has no account and no server, and
+  it sends no statistics.
+- GitHub is read and written with your own `gh`. Comments, reviews and merges go there when you press the button.
+- An agent in the chat reads the code as it does elsewhere, through its own provider.
+- Two kinds of AI scoring are off until you ask for them. `--ai` sends the changed code to Anthropic, and `--jev` and
+  `find` send it to TypeSafe. Both use your own API key and cost money. With `TYPESAFE_API_KEY` set, TypeSafe's Jev
+  also reads what you write in the chat.
+
+## Works on
+
+macOS, so far. It builds on Linux, where nobody has tried it, and it doesn't build on Windows. The sandbox that an
+agent's test runs happen in is macOS's own.
+
+## Update it, or take it away
+
+```sh
+git -C ~/.diffbun pull && ~/.diffbun/install.sh
+```
+
+To take it away, delete these. The last one holds your notes, drafts and chats.
+
+```sh
+rm -rf ~/.diffbun ~/.local/bin/review-lens ~/.cache/review-lens
+```
+
+With the Chrome extension, stop its server first, and remove the extension in `chrome://extensions`:
+
+```sh
+launchctl bootout gui/$(id -u)/com.review-lens.extension-server
+rm ~/Library/LaunchAgents/com.review-lens.extension-server.plist
+```
+
+## License
+
+[MIT](LICENSE). [NOTICES.md](NOTICES.md) lists other people's work in here. To work on diffbun itself, start with
+[CONTRIBUTING.md](CONTRIBUTING.md).

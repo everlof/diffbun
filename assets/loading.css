@@ -1,0 +1,29 @@
+body.loading .shell, body.loading .top-actions { pointer-events: none; }
+body.loading .main { overflow: hidden; }
+body.loading #view-seg { width: calc(5 * var(--ctl)); }
+body.loading .tight #view-seg { width: calc(2 * var(--ctl)); }
+body.loading lens-select { width: 7em; height: var(--ctl); border-radius: 5px; background: var(--bg3); }
+.load-bar {
+  display: block;
+  width: 100%;
+  height: 11px;
+  border-radius: 4px;
+  background-color: var(--bg3);
+  background-image: linear-gradient(90deg, transparent, var(--line2), transparent);
+  background-size: 200% 100%;
+  animation: load-shimmer 2.2s ease-in-out infinite;
+}
+.load-bar.tall { height: 18px; }
+.load-bar + .load-bar { margin-top: 12px; }
+.ov-head .load-bar { margin: 0; }
+.load-facet { margin: 10px 0 15px; }
+.load-facet .load-bar { margin: 0 0 9px; }
+.load-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.load-chips .load-bar { height: 25px; border: 1px solid var(--line); border-radius: 13px; margin: 0; }
+.load-tree-row { display: flex; align-items: center; height: 26px; padding: 0 12px; }
+.load-tree-row .load-bar { margin: 0; }
+.load-file-card { margin-bottom: 14px; border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+.load-file-card .load-bar { margin-bottom: 13px; }
+.load-progress { height: 6px; margin: 6px 0; }
+@keyframes load-shimmer { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .load-bar { animation: none; } }

@@ -1,0 +1,66 @@
+/* Sticky on the left, so the comparison stays in view while long code lines scroll sideways. */
+.image-compare { position: sticky; left: 0; width: 100cqw; padding: 10px 14px 12px; font: var(--fs-sm)/1.5 var(--sans); color: var(--fg); }
+.image-compare + .image-compare { border-top: 1px solid var(--line2); }
+.ic-loading, .image-compare.ic-pending { display: grid; place-items: center; color: var(--fg3); }
+.ic-loading { min-height: inherit; }
+.image-compare.ic-pending > :not(.ic-status), .image-compare.ic-failed > :not(.ic-status) { display: none !important; }
+.image-compare [hidden] { display: none !important; }
+
+.ic-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
+.ic-title { font-weight: 600; color: var(--fg2); }
+.ic-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.image-compare .seg button, .image-compare .btn { padding: 0 8px; }
+.image-compare .ic-icon, .ic-dialog-head .ic-icon { width: var(--ctl); padding: 0; }
+.ic-zoom button { min-width: 26px; }
+.ic-zoom .ic-zoom-level { min-width: 50px; font-variant-numeric: tabular-nums; }
+.image-compare .ic-backgrounds button { padding: 0 6px; }
+.ic-swatch { display: block; width: 12px; height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgb(128 128 128 / 0.55); }
+.ic-swatch.checker { background: repeating-conic-gradient(#b9bfc7 0 25%, #fff 0 50%) 0 0 / 6px 6px; }
+.ic-swatch.white { background: #fff; }
+.ic-swatch.black { background: #000; }
+.ic-swatch.changed { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; background: #ec008c; box-shadow: none; }
+.ic-pages { display: flex; align-items: center; gap: 4px; color: var(--fg2); }
+.ic-pages input { width: 3.4em; height: var(--ctl); padding: 0 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); text-align: right; font-variant-numeric: tabular-nums; }
+
+/* The captions, the canvas and the slider share the canvas's width, centred in the panel. */
+.ic-view { display: flex; flex-direction: column; align-items: center; }
+.ic-captions { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; min-width: 140px; max-width: 100%; margin-bottom: 5px; color: var(--fg2); font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; }
+.image-compare[data-layout="sideBySide"] .ic-captions { display: grid; gap: 0; text-align: center; }
+.image-compare[data-layout="difference"] .ic-captions { justify-content: center; }
+.ic-captions .ic-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 400; color: var(--fg3); }
+.ic-stage { position: relative; max-width: 100%; transition: opacity 0.15s; }
+.image-compare.ic-busy .ic-stage { opacity: 0.45; }
+.ic-paper { position: absolute; top: 0; height: 100%; border-radius: 3px; box-shadow: 0 0 0 1px var(--line); background: repeating-conic-gradient(var(--bg3) 0 25%, var(--bg) 0 50%) 0 0 / 16px 16px; }
+.ic-paper[data-background="white"], .ic-paper[data-background="paper"] { background: #fff; }
+.ic-paper[data-background="black"] { background: #000; }
+.ic-paper[data-background="plain"] { background: var(--bg2); }
+.ic-canvas { position: relative; display: block; border-radius: 3px; }
+.ic-canvas.panning { cursor: grabbing !important; }
+
+/* The slider is a thumb wider than the canvas, so the thumb sits right under the divider. */
+.ic-range { display: block; height: 18px; margin: 6px 0 0; padding: 0; background: none; cursor: pointer; -webkit-appearance: none; appearance: none; }
+.ic-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--line); }
+.ic-range::-moz-range-track { height: 4px; border-radius: 2px; background: var(--line); }
+.ic-range::-webkit-slider-thumb { box-sizing: border-box; width: 14px; height: 14px; margin-top: -5px; border: 2px solid var(--bg); border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1px var(--accent); -webkit-appearance: none; appearance: none; }
+.ic-range::-moz-range-thumb { box-sizing: border-box; width: 14px; height: 14px; border: 2px solid var(--bg); border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+.ic-meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 16px; margin-top: 8px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+.ic-meta > :empty { display: none; }
+.ic-meta .ic-changed { color: var(--fg); font-weight: 600; }
+.ic-meta .link { font-size: inherit; }
+.ic-stats.same { color: var(--ok); }
+.ic-status { margin-top: 10px; color: var(--fg2); overflow-wrap: anywhere; }
+.ic-status:empty { display: none; }
+.image-compare.ic-pending .ic-status, .image-compare.ic-failed .ic-status { margin-top: 0; }
+.ic-empty-title { margin: 0 0 6px; font-weight: 600; color: var(--fg); }
+.ic-issue + .ic-issue { margin-top: 6px; }
+.ic-issue b { font-weight: 600; color: var(--warn); }
+.ic-issue pre { margin: 4px 0 0; padding: 8px 10px; border: 1px solid var(--line2); border-radius: 6px; background: var(--bg2); color: var(--fg); font: var(--fs-sm)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.ic-dialog { width: min(96vw, 1800px); max-width: 96vw; max-height: 94vh; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); overflow: auto; box-shadow: var(--shadow); }
+.ic-dialog::backdrop { background: rgb(0 0 0 / 0.6); }
+.ic-dialog .image-compare { position: static; width: 100%; }
+.ic-dialog .ic-expand { display: none; }
+.ic-dialog-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line2); color: var(--fg2); font: var(--fs-md) var(--mono); }
+.ic-dialog-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-render-sandbox { position: fixed; left: -10000px; top: 0; width: 1600px; height: 1200px; visibility: hidden; border: 0; pointer-events: none; }

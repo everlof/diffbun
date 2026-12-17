@@ -1,0 +1,23 @@
+{
+  "name": "review-lens",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "./build.sh && node --test bench/*.test.mjs tests/*.test.mjs",
+    "test:browser": "./build.sh && node --test tests/browser.test.mjs",
+    "test:bench": "./build.sh && node --test bench/*.test.mjs",
+    "bench": "node bench/bench.mjs",
+    "vendor:previews": "node tools/vendor-previews.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@viz-js/viz": "3.32.0",
+    "marked": "18.4.1",
+    "mermaid": "12.4.1",
+    "pdfjs-dist": "6.5.438",
+    "playwright": "1.66.0",
+    "typescript": "5.9.3"
+  }
+}

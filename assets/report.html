@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="generator" content="review-lens">
+<title>__TITLE__</title>
+<style>
+__CSS__
+</style>
+</head>
+<body>
+<header class="top">
+  <button class="icon-btn only-narrow" id="menu" title="Files (b)" aria-label="Show files"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg></button>
+  <!-- What is said about the change goes under its title; at the right are only buttons: what the checks say, the
+       panels, and Review. -->
+  <div class="top-title">
+    <h1 id="title"></h1>
+    <div class="top-sub"><span id="subtitle"></span><span id="stats"></span><a class="link out" id="github-link" target="_blank" rel="noopener" title="The pull request on GitHub" hidden>GitHub<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5H3.5v9h9V10M9 2.5h4.5V7M13.5 2.5 7 9"/></svg></a><span class="ai-badge" id="ai-badge" hidden></span><span id="load-status" role="status" hidden></span></div>
+  </div>
+  <div class="top-actions">
+    <button class="btn" id="checks-btn" popovertarget="checks-menu" hidden></button>
+    <div popover id="checks-menu" aria-label="Checks on the pull request"></div>
+    <button class="btn" id="permissions-btn" hidden title="Review permission changes" aria-haspopup="dialog">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 14 4v3c0 3.4-2 5.7-6 7.5C4 12.7 2 10.4 2 7V4zM8 5v3.5M8 11v.01"/></svg>
+      <span class="lbl">Permissions</span><span class="count"></span>
+    </button>
+    <div class="tog-group" role="group" aria-label="Panels">
+      <button class="tog" id="chat-btn" title="Chat with the agent and Jev (c)" hidden><span class="dot"></span> Chat</button>
+      <button class="tog" id="threads-btn" title="Threads: what you, the agent and reviewers said at lines, and what waits for an answer" hidden><svg class="top-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2.5h12v8H7L3 14v-3.5H2zM5 5.5h6M5 8h3"/></svg><span class="top-label">Threads</span><span class="count" id="threads-count"></span></button>
+      <button class="tog" id="notes-btn" title="Your notes on this change"><svg class="top-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h10v9l-4 4H3zM9 14v-4h4M5.5 5h5M5.5 7.5h3"/></svg><span class="top-label">Notes</span><span class="count" id="notes-count"></span></button>
+    </div>
+    <button class="btn" id="review-btn" title="Post your drafts to GitHub as one review" hidden><svg class="top-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 9l4 4 8-10"/></svg><span class="top-label">Review</span><span class="count" id="review-count"></span></button>
+    <button class="icon-btn" id="help-btn" title="Keyboard shortcuts (?)" aria-label="Help"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M6.2 6.2a1.85 1.85 0 1 1 2.65 1.7c-.5.25-.85.7-.85 1.3v.2M8 11.6v.01"/></svg></button>
+  </div>
+</header>
+<div class="shell">
+  <aside class="side" id="side">
+    <div class="side-head">
+      <div class="search-wrap">
+        <input id="path-filter" type="search" placeholder="Filter files: onboarding  *.kt  !test" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="side-row">
+        <span class="field">Group <lens-select id="group-by" aria-label="Group files by">
+          <option value="tree">Folders</option><option value="module">Module</option><option value="kind">Kind</option>
+          <option value="ext">File type</option><option value="commit">Commit</option><option value="none">None</option>
+        </lens-select></span>
+        <span class="field">Sort <lens-select id="sort-by" aria-label="Sort files by">
+          <option value="path">Path</option><option value="risk">Importance</option><option value="size">Size</option>
+        </lens-select></span>
+      </div>
+      <div class="side-row checks">
+        <label title="Only files with at least one line at or above the focus threshold"><input type="checkbox" id="only-focus"> Focus files only</label>
+        <label><input type="checkbox" id="hide-reviewed"> Hide viewed</label>
+      </div>
+      <button class="btn" id="analysis-btn" aria-haspopup="dialog" title="Inspect behavior and permission changes" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="m11 11 3 3M4.5 7h1L7 5l1 4 1-2h1"/></svg>
+        Analysis <span id="analysis-count" aria-live="polite">Checking…</span>
+      </button>
+    </div>
+    <!-- One scroller for the sidebar: the Filters box and the file list scroll together. -->
+    <div class="side-scroll" id="side-scroll">
+      <div class="side-filters">
+        <!-- Clear sits over the summary's row, outside it, so it doesn't open or close the box and shows while it's closed. -->
+        <div class="facets-wrap">
+          <details class="facets" id="facets-box">
+            <summary title="Filter the files by type, commit, kind and more (F)">
+              <svg class="funnel" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6.2 7.4v5.4L10.2 20v-7.6z"/></svg>
+              <span class="lbl">Filters</span><span class="active-filters" id="active-filters"></span>
+              <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+            </summary>
+            <div id="facets"></div>
+          </details>
+          <button class="link facets-clear" id="facets-clear" data-clear="*" title="Clear all filters" hidden>Clear</button>
+        </div>
+        <div class="progress" id="progress"></div>
+        <button class="link since-link" id="since-review" hidden>Changes since last review</button>
+      </div>
+      <nav class="tree" id="tree" aria-label="Changed files"></nav>
+    </div>
+    <div id="map-tools" hidden>
+      <button class="btn" id="map-btn" aria-haspopup="dialog" title="Map references between the visible files (M)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="1.5" width="6" height="4" rx="1"/><rect x="1" y="10.5" width="5" height="4" rx="1"/><rect x="10" y="10.5" width="5" height="4" rx="1"/><path d="M8 5.5V8m-4.5 2.5V8h9v2.5"/></svg>
+        Change map
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2H2v4m8-4h4v4M2 10v4h4m4 0h4v-4"/></svg>
+      </button>
+      <button class="btn" id="visual-btn" aria-haspopup="dialog" title="Explore the visible changes (V)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="13" height="12" rx="1.5"/><path d="M7 2v12m0-7h7.5"/></svg>
+        Visuals
+      </button>
+      <button class="icon-btn" id="map-hide" title="Hide minimap" aria-label="Hide minimap" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
+      <nav id="map-mini" aria-label="Change minimap" hidden></nav>
+    </div>
+    <div class="side-resize" id="side-resize" title="Drag to resize"></div>
+  </aside>
+  <div class="review-center">
+  <main class="main" id="main">
+    <div class="toolbar" id="toolbar">
+      <!-- Each button has an icon and a word; short of room, the toolbar keeps the icons (fitToolbar). -->
+      <div class="tb-group" title="Lines at or above this importance count as focus lines ([ and ])">
+        <label class="tb-label" for="threshold"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.5"/></svg><span class="lbl">Focus ≥</span></label>
+        <input type="range" id="threshold" min="0" max="100" step="5">
+        <output id="threshold-out"></output>
+      </div>
+      <div class="tb-group">
+        <div class="seg" id="view-seg"></div>
+      </div>
+      <div class="tb-group toggles">
+        <button class="tog" id="fold-btn" title="Fold lines below the focus threshold, and leave out hunks without any line at it (f)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h11M2.5 13.5h11M5 5.5 8 8l3-2.5M5 10.5 8 8l3 2.5"/></svg><span class="lbl">Fold quiet</span></button>
+        <button class="tog" id="wrap-btn" title="Wrap long lines (w)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11M2.5 8h9a2.25 2.25 0 0 1 0 4.5H8.5M10 11l-1.5 1.5L10 14M2.5 12.5H6"/></svg><span class="lbl">Wrap</span></button>
+        <div class="tog-group quick-display" role="group" aria-label="Display shortcuts">
+          <button class="tog" id="whitespace-btn" title="Fold changes that only alter whitespace outside quoted literals"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 7.5v4h11v-4"/></svg><span class="lbl">Hide whitespace</span></button>
+          <button class="tog" id="invisibles-btn" title="Show spaces, tabs and trailing whitespace"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5v11M12.5 2.5v11M13.5 2.5H7.25a3 3 0 0 0 0 6H9.5"/></svg><span class="lbl">Invisibles</span></button>
+          <button class="tog" id="nums-btn" title="Show the score beside each line (#)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 2.5 5 13.5M11 2.5l-1.5 11M3 6h10.5M2.5 10H13"/></svg><span class="lbl">Scores</span></button>
+        </div>
+        <button class="btn" id="display-btn" popovertarget="display-menu" title="Display settings">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h4m3 0h5M2 11h7m3 0h2M6 3.5h3v3H6zM9 9.5h3v3H9z"/></svg><span class="lbl">Display</span>
+        </button>
+        <div popover id="display-menu" aria-label="Display settings">
+          <div class="tb-group" id="source-group" title="Where line importance comes from (a)">
+            <span class="tb-label"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 9.4 6.6 14.5 8 9.4 9.4 8 14.5 6.6 9.4 1.5 8 6.6 6.6Z"/></svg><span class="lbl">Score</span></span>
+            <div class="seg" id="source-seg"></div>
+          </div>
+          <button class="tog" id="imports-btn" title="Fold each run of import lines into one row, and leave out hunks that only change imports (i)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.75 13.5 4.5v7L8 14.25 2.5 11.5v-7Z"/><path d="M2.5 4.5 8 7.25l5.5-2.75M8 7.25v7"/></svg><span class="lbl">Hide imports</span></button>
+          <button class="tog" id="heat-btn" title="Importance colours: strip, full lines or off (h)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14.5c2.9 0 4.75-2 4.75-4.6 0-3.15-2.8-4.65-3.4-7.9-1.45 1.1-2.2 2.55-2.2 4-.95-.55-1.6-1.4-1.8-2.4-1.45 1.35-2.1 3-2.1 5.15 0 3.75 1.95 5.75 4.75 5.75Z"/></svg><span class="lbl">Heat</span></button>
+          <div class="tb-group" id="theme-group" title="Light, dark, or as the system has it (t)">
+            <span class="tb-label"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.75"/><path d="M8 2.25v11.5a5.75 5.75 0 0 0 0-11.5Z" fill="currentColor"/></svg><span class="lbl">Theme</span></span>
+            <div class="seg" id="theme-seg"><button data-v="auto">Auto</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="tb-group grow">
+        <div class="search-wrap code-search">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/></svg>
+          <input id="code-search" type="search" placeholder="Search code" spellcheck="false" autocomplete="off">
+          <span class="hits" id="search-hits"></span>
+        </div>
+      </div>
+      <div class="tb-group nav">
+        <span class="focus-pos" id="focus-pos" aria-live="polite"></span>
+        <button class="btn" id="prev-focus" title="Previous focus line (N, Shift+n)" aria-label="Previous focus line"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4"/></svg></button>
+        <button class="btn primary" id="next-focus" title="Next focus line (n)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4"/></svg><span class="lbl">Next focus</span></button>
+      </div>
+      <div class="lens-bar" id="lens-bar" hidden></div>
+      <div class="update-bar" id="update-bar" hidden></div>
+    </div>
+    <section class="overview" id="overview"></section>
+    <section class="conversation" id="reviewers" hidden></section>
+    <section class="conversation" id="conversation" hidden></section>
+    <div class="files" id="files"></div>
+    <div class="empty" id="empty" hidden>No files match the filters. <button class="link" id="clear-filters" title="Clear all filters and the code search (X)">Clear filters</button></div>
+    <section class="completion" id="completion" hidden></section>
+    <footer class="foot" id="foot"></footer>
+  </main>
+  <section id="symbol-dialog" aria-label="Symbol inspector" hidden>
+    <div class="symbol-head">
+      <button class="icon-btn" id="symbol-back" hidden title="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3m5-5L3 8l5 5"/></svg></button>
+      <button class="icon-btn" id="symbol-forward" hidden title="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8 3l5 5-5 5"/></svg></button>
+      <svg class="symbol-mark" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="8" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="12" cy="12" r="2"/><path d="m6 7 4-2M6 9l4 2"/></svg>
+      <h2 id="symbol-title" aria-live="polite">Inspect symbols</h2>
+      <div id="symbol-scope"></div>
+      <div class="symbol-actions">
+        <button class="btn" id="symbol-show" hidden title="Show in diff" aria-label="Show in diff"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5V2.5h12V13H2V10M1 7.5h8m-3-3 3 3-3 3"/></svg><span class="lbl">Show in diff</span></button>
+        <button class="icon-btn" id="symbol-expand" title="Expand inspector" aria-label="Expand inspector" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 10 5-5 5 5"/></svg></button>
+        <button class="icon-btn" id="symbol-close" title="Close inspector (Esc)" aria-label="Close symbol inspector"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+      </div>
+    </div>
+    <div id="symbol-body"></div>
+  </section>
+  </div>
+  <div class="rail" id="rail" aria-label="The whole change: focus lines and what's on screen; click to jump">
+    <canvas id="rail-canvas"></canvas>
+    <div class="rail-view" id="rail-view"></div>
+  </div>
+  <aside class="chat" id="chat" aria-label="Chat" hidden>
+    <div class="chat-head">
+      <h2>Chat</h2>
+      <span class="chat-status" id="chat-status"></span>
+      <button class="icon-btn" id="chat-close" aria-label="Close the chat"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+      <div class="seg" id="chat-to" title="Who gets what you write">
+        <button data-v="auto" title="Jev changes the page when that's what you ask for; anything else goes to the agent">Auto</button>
+        <button data-v="agent" title="Everything goes to the agent">Agent</button>
+        <button data-v="jev" title="Jev only: show, hide, mark and find lines, change the view">Jev</button>
+      </div>
+    </div>
+    <div class="chat-browser" id="chat-browser" hidden>
+      <span>Connected across browser PRs</span>
+      <button class="link" id="chat-disconnect" type="button" title="Stop listening across all browser PRs">Disconnect</button>
+    </div>
+    <div class="chat-connect" id="chat-connect" hidden>
+      <div class="seg" id="chat-connect-scope" role="group" aria-label="Connect an agent to" hidden>
+        <button type="button" data-scope="browser" class="on" aria-pressed="true">All browser PRs</button>
+        <button type="button" data-scope="page" aria-pressed="false">This PR only</button>
+      </div>
+      <div class="cc-title" id="chat-connect-title"></div>
+      <p id="chat-connect-text"></p>
+      <div class="cc-acts">
+        <button class="btn primary" id="chat-connect-copy" type="button"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></svg><span class="lbl">Copy the prompt</span></button>
+        <button class="link" id="chat-connect-show" type="button" aria-expanded="false" aria-controls="chat-connect-prompt">Show it</button>
+      </div>
+      <pre id="chat-connect-prompt" tabindex="0" aria-label="What to paste to an agent" hidden></pre>
+    </div>
+    <div class="chat-log" id="chat-log" aria-live="polite"></div>
+    <div class="chat-busy" id="chat-busy" hidden></div>
+    <form class="chat-form" id="chat-form">
+      <textarea id="chat-input" rows="1" spellcheck="true" aria-label="Message"></textarea>
+      <button class="btn primary" type="submit">Send</button>
+    </form>
+  </aside>
+</div>
+<aside class="drawer" id="notes-drawer" hidden>
+  <div class="drawer-head">
+    <h2>Notes</h2>
+    <div class="drawer-actions">
+      <button class="btn" id="notes-copy">Copy Markdown</button>
+      <button class="btn" id="notes-save">Save .md</button>
+      <button class="icon-btn" id="notes-close" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+    </div>
+  </div>
+  <div class="drawer-body" id="notes-list"></div>
+</aside>
+<aside class="drawer" id="threads-drawer" hidden>
+  <div class="drawer-head">
+    <h2>Threads</h2>
+    <div class="drawer-actions">
+      <button class="tog" id="threads-show" title="Hide the files without threads and fold the other rows; n and N step from thread to thread">Only threads in the diff</button>
+      <button class="icon-btn" id="threads-close" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+    </div>
+  </div>
+  <div class="threads-filter" id="threads-filter"></div>
+  <div class="drawer-body" id="threads-list"></div>
+</aside>
+<dialog id="map-dialog" class="modal-card" aria-labelledby="map-title">
+  <div class="drawer-head">
+    <h2 id="map-title">Change map</h2>
+    <div id="map-count"></div>
+    <div class="search-wrap"><input id="map-search" type="search" placeholder="Filter map by path" aria-label="Filter map by path" spellcheck="false" autocomplete="off"></div>
+    <div id="map-zoom">
+      <button class="icon-btn" id="map-out" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
+      <button class="btn" id="map-fit" title="Fit map to window" aria-label="Fit map to window">Fit</button>
+      <button class="icon-btn" id="map-in" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8 3v10"/></svg></button>
+    </div>
+    <button class="icon-btn" id="map-close" aria-label="Close change map" title="Close change map (Esc)" autofocus><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+  </div>
+  <div id="visual-controls">
+    <div id="visual-views" class="seg" role="group" aria-label="Change views"></div>
+    <div id="visual-key"></div>
+    <div id="map-boundaries" hidden>
+      <span>Boundaries</span>
+      <div class="seg" role="group" aria-label="Show boundaries"></div>
+    </div>
+  </div>
+  <div id="visual-body" hidden></div>
+  <div id="map-viewport">
+    <div id="map-frame"><div id="map-graph"></div></div>
+  </div>
+  <div class="map-foot"><span id="map-detail" role="status"></span><span id="map-key"></span></div>
+</dialog>
+<dialog id="analysis-dialog" class="modal-card" aria-labelledby="analysis-title">
+  <div class="drawer-head">
+    <h2 id="analysis-title">Static analysis</h2>
+    <button class="icon-btn" id="analysis-close" aria-label="Close analysis"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+  </div>
+  <div class="drawer-body" id="analysis-body"></div>
+  <div class="analysis-footer" hidden><button class="btn primary" id="analysis-show">Show in diff</button></div>
+</dialog>
+<dialog id="summary-dialog" class="modal-card" aria-labelledby="summary-title">
+  <div class="drawer-head">
+    <h2 id="summary-title">Review summary</h2>
+    <button class="icon-btn" id="summary-close" aria-label="Close summary"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+  </div>
+  <div id="summary-body" class="drawer-body"></div>
+</dialog>
+<dialog id="since-dialog" aria-labelledby="since-title">
+  <div class="drawer-head">
+    <h2 id="since-title">Changes since last review</h2>
+    <button class="btn" id="since-close">Back to full review</button>
+  </div>
+  <div id="since-content"></div>
+</dialog>
+<dialog id="merge-dialog" class="modal-card" aria-labelledby="merge-title"></dialog>
+<div class="modal" id="review-modal" hidden>
+  <div class="modal-card review-card" role="dialog" aria-labelledby="review-title" id="review-card"></div>
+</div>
+<div class="modal" id="help" hidden>
+  <div class="modal-card" role="dialog" aria-labelledby="help-title">
+    <div class="drawer-head"><h2 id="help-title">Keyboard</h2><button class="icon-btn" id="help-close" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+    <div class="help-grid" id="help-grid"></div>
+    <p class="help-foot" id="help-foot">Click a line number to write a note. In Filters, click a chip to include it and Shift-click to exclude it. Notes, flags, viewed files and settings stay in this browser.</p>
+  </div>
+</div>
+<div class="tip" id="tip" hidden></div>
+<div class="toast" id="toast" hidden></div>
+<script id="data" type="application/json">__DATA__</script>
+__CONTENTS__
+__PREVIEWS__
+<script>
+__JS__
+</script>
+</body>
+</html>

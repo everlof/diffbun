@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Review Lens</title>
+  <link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+  <header id="bar">
+    <strong>Review Lens</strong>
+    <span id="pr"></span>
+    <span class="grow"></span>
+    <a id="github" target="_self">GitHub</a>
+  </header>
+  <main id="status" role="status">
+    <h1 id="status-title">Opening review…</h1>
+    <p id="status-detail">The local companion is preparing this pull request.</p>
+    <button id="retry" hidden>Try again</button>
+  </main>
+  <iframe id="report" title="Review Lens report" hidden></iframe>
+  <script src="viewer.js"></script>
+</body>
+</html>

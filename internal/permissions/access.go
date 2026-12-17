@@ -1,0 +1,320 @@
+package permissions
+
+import (
+	"cmp"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Requests are evaluated against the captured declarations, never a cloud API.
+// No grant means this model found no matching allow. It is not a live denial.
+type Request struct {
+	Identity string            `json:"identity"`
+	Action   string            `json:"action"`
+	Resource string            `json:"resource"`
+	Context  map[string]string `json:"context,omitempty"`
+}
+
+type Evidence struct {
+	Path  string `json:"path"`
+	Line  int    `json:"line"`
+	Label string `json:"label"`
+}
+
+type Decision struct {
+	Result   string     `json:"result"`
+	Reason   string     `json:"reason"`
+	Evidence []Evidence `json:"evidence,omitempty"`
+}
+
+type Answer struct {
+	Before Decision `json:"before"`
+	After  Decision `json:"after"`
+}
+
+type truth uint8
+
+const (
+	no truth = iota
+	yes
+	unknown
+)
+
+func known(v bool) truth {
+	if v {
+		return yes
+	}
+	return no
+}
+
+// Keep user input and untrusted patterns out of regular expressions. The
+// search budget is shared by all comparisons for a single request.
+func glob(pattern, value string, budget *int) truth {
+	if !strings.ContainsAny(pattern, "*?") {
+		return known(pattern == value)
+	}
+	if pattern == "*" {
+		return yes
+	}
+	p, v := []rune(pattern), []rune(value)
+	i, j, star, restart := 0, 0, -1, 0
+	for j < len(v) {
+		*budget--
+		if *budget < 0 {
+			return unknown
+		}
+		switch {
+		case i < len(p) && p[i] == '*':
+			star = i
+			i++
+			restart = j
+		case i < len(p) && (p[i] == '?' || p[i] == v[j]):
+			i++
+			j++
+		case star >= 0:
+			i = star + 1
+			restart++
+			j = restart
+		default:
+			return no
+		}
+	}
+	for i < len(p) && p[i] == '*' {
+		i++
+	}
+	return known(i == len(p))
+}
+
+func matches(patterns []string, value string, except bool, budget *int) truth {
+	for _, p := range patterns {
+		switch glob(p, value, budget) {
+		case yes:
+			return known(!except)
+		case unknown:
+			return unknown
+		}
+	}
+	return known(except)
+}
+
+func filterMatch(op, value string, tests []string, budget *int) truth {
+	if len(tests) == 0 {
+		return unknown
+	}
+	negated := false
+	switch op {
+	case "StringNotEquals", "StringNotLike", "ArnNotLike", "ArnNotEquals", "NotIpAddress", "StringNotEqualsIgnoreCase":
+		op = strings.Replace(op, "Not", "", 1)
+		negated = true
+	}
+	for _, test := range tests {
+		if strings.Contains(test, "${") {
+			return unknown
+		}
+		var hit bool
+		switch op {
+		case "StringEquals":
+			hit = test == value
+		case "StringEqualsIgnoreCase":
+			hit = strings.EqualFold(test, value)
+		case "Bool":
+			if !slices.Contains([]string{"true", "false"}, strings.ToLower(value)) || !slices.Contains([]string{"true", "false"}, strings.ToLower(test)) {
+				return unknown
+			}
+			hit = strings.EqualFold(test, value)
+		case "StringLike", "ArnLike", "ArnEquals":
+			m := glob(test, value, budget)
+			if m == unknown {
+				return unknown
+			}
+			hit = m == yes
+		case "IpAddress":
+			prefix, err := netip.ParsePrefix(test)
+			ip, ipErr := netip.ParseAddr(value)
+			if err != nil || ipErr != nil {
+				return unknown
+			}
+			hit = prefix.Contains(ip)
+		case "NumericLessThan", "NumericLessThanEquals", "NumericGreaterThan", "NumericGreaterThanEquals", "NumericEquals":
+			x, err := strconv.ParseInt(value, 10, 64)
+			y, other := strconv.ParseInt(test, 10, 64)
+			if err != nil || other != nil {
+				return unknown
+			}
+			hit = x == y && strings.HasSuffix(op, "Equals") || x < y && strings.HasPrefix(op, "NumericLess") || x > y && strings.HasPrefix(op, "NumericGreater")
+		default:
+			return unknown
+		}
+		if hit {
+			return known(!negated)
+		}
+	}
+	return known(negated)
+}
+
+func guardMatch(g filters, ctx map[string]string, budget *int) truth {
+	result := yes
+	for k, raw := range g {
+		op, optional := strings.CutSuffix(k.operator, "IfExists")
+		value, provided := ctx[k.key]
+		if !provided {
+			if !optional {
+				result = unknown
+			}
+			continue
+		}
+		switch filterMatch(op, value, stringValues(raw), budget) {
+		case no:
+			return no
+		case unknown:
+			result = unknown
+		}
+	}
+	return result
+}
+
+type accessRule struct {
+	identities, actions, resources []string
+	except, deny, unresolved       bool
+	guard                          filters
+	evidence                       []Evidence
+}
+
+type model struct {
+	rules   []accessRule
+	partial bool
+}
+
+func (m *model) add(rule accessRule) {
+	if len(m.rules) >= 2048 {
+		m.partial = true
+		return
+	}
+	m.rules = append(m.rules, rule)
+}
+
+func (m model) decide(q Request, platform string, budget *int) Decision {
+	outcome := Decision{Result: "No grant", Reason: "No matching grant in this scope."}
+	var allow, missing []Evidence
+	uncertain := m.partial
+	for _, r := range m.rules {
+		*budget--
+		if *budget < 0 {
+			return Decision{Result: "Unknown", Reason: "Comparison limit reached."}
+		}
+		if !slices.Contains(r.identities, q.Identity) && !slices.Contains(r.identities, "*") {
+			continue
+		}
+		if r.unresolved {
+			uncertain = true
+			if missing == nil {
+				missing = r.evidence
+			}
+			continue
+		}
+		am := known(slices.Contains(r.actions, q.Action) || slices.Contains(r.actions, "*"))
+		if platform == iam {
+			am = matches(r.actions, q.Action, r.except, budget)
+		}
+		if am == no {
+			continue
+		}
+		rm := known(slices.Contains(r.resources, q.Resource) || slices.Contains(r.resources, "*"))
+		switch platform {
+		case iam:
+			rm = matches(r.resources, q.Resource, false, budget)
+		case kubernetes:
+			rm = kubeResource(r.resources, q.Resource)
+		}
+		if rm == no {
+			continue
+		}
+		condition := guardMatch(r.guard, q.Context, budget)
+		if condition == no {
+			continue
+		}
+		if condition == unknown || am == unknown || rm == unknown {
+			uncertain = true
+			if missing == nil {
+				missing = r.evidence
+			}
+			continue
+		}
+		if r.deny {
+			return Decision{Result: "Denied", Reason: "An explicit deny matches this request.", Evidence: r.evidence}
+		}
+		if allow == nil {
+			allow = r.evidence
+		}
+	}
+	if uncertain {
+		return Decision{Result: "Unknown", Reason: "A policy, binding or required context value could not be resolved.", Evidence: missing}
+	}
+	if allow != nil {
+		outcome = Decision{Result: "Allowed", Reason: "A grant matches and no explicit deny matched in this scope.", Evidence: allow}
+		if platform == googleIAM || platform == azureRBAC || platform == infrastructure {
+			outcome.Result = "Assigned"
+			outcome.Reason = "The captured declaration assigns this role. Operations inside the role are outside this model."
+		}
+	}
+	return outcome
+}
+
+func (s *Scope) Evaluate(q Request) Answer {
+	budget := 250000
+	return s.evaluate(q, &budget)
+}
+
+func (s *Scope) evaluate(q Request, budget *int) Answer {
+	if s.Platform == iam {
+		q.Action = strings.ToLower(q.Action)
+	}
+	if len(q.Context) > 0 {
+		normalized := make(map[string]string, len(q.Context))
+		for k, v := range q.Context {
+			normalized[strings.ToLower(k)] = v
+		}
+		q.Context = normalized
+	}
+	return Answer{Before: s.before.decide(q, s.Platform, budget), After: s.after.decide(q, s.Platform, budget)}
+}
+
+func (q Request) Valid() bool {
+	if len(q.Context) > 32 || len(q.Identity) > 1024 || len(q.Action) > 1024 || len(q.Resource) > 2048 {
+		return false
+	}
+	for _, v := range []string{q.Identity, q.Action, q.Resource} {
+		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "*?\r\n\x00") {
+			return false
+		}
+	}
+	seen := map[string]bool{}
+	for k, v := range q.Context {
+		key := strings.ToLower(k)
+		if k == "" || len(k) > 256 || len(v) > 2048 || seen[key] {
+			return false
+		}
+		seen[key] = true
+	}
+	return true
+}
+
+func (a Answer) Change() string {
+	if a.Before.Result == "Unknown" || a.After.Result == "Unknown" {
+		return "Unknown"
+	}
+	grant := func(d Decision) bool { return d.Result == "Allowed" || d.Result == "Assigned" }
+	if grant(a.Before) != grant(a.After) {
+		if grant(a.After) {
+			return "Gained"
+		}
+		return "Lost"
+	}
+	return "Unchanged"
+}
+
+func sortEvidence(a, b Evidence) int {
+	return cmp.Or(strings.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), strings.Compare(a.Label, b.Label))
+}

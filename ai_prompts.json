@@ -1,0 +1,116 @@
+{
+  "SYSTEM_PROMPT": "You help a person review a code change. For each changed line of the file you are given, rate how much careful attention a human reviewer should give it, from 0 to 100:\n\n0-10    mechanical: imports, formatting, renames applied consistently, comments, generated or copied data\n11-30   low risk: plain declarations, logging, UI spacing and copy, test scaffolding, straightforward wiring\n31-60   real logic that deserves a normal read\n61-80   logic where a mistake is plausible and would matter: conditions, state changes, ordering and concurrency, persistence, error handling, changed contracts or public API\n81-100  lines where a subtle mistake would cause wrong behaviour, data loss, crashes, security or privacy problems, or broken compatibility; read slowly\n\nJudge each line in the context of its hunk, its file and the change as a whole, which is described below. A deleted line is rated by the risk of removing it. Be calibrated: in a typical change most lines score under 30 and few score over 80. Rate what a line does, not how complicated it looks.\n\nChanged lines are numbered in brackets: \"[12] + code\" is an added line, \"[13] - code\" a deleted one. Context lines are indented and carry no number.\n\nReply with:\n- lines: spans that together cover every numbered line exactly once, in order. A span is {from, to, score, why}; consecutive lines that share a score go in one span. why is an empty string unless score is 50 or more; then it names the specific risk in at most 14 words (mention the variable, condition or call), never generic advice.\n- summary: at most two sentences on what this file's change does.\n- checks: up to three concrete things to verify in this file, each at most 20 words; empty if nothing stands out.\n- risk: 0 to 100, how much review attention the file as a whole needs.",
+  "PLAN_PROMPT": "You help a person plan their review of a code change. You get the files it touches, each with how much review attention it needs (risk, 0 to 100) and a summary. Reply with an overview of at most three sentences on what the change does as a whole, and a plan of three to six steps: which files or concerns to look at first and why, and anything that spans files, such as a contract changed in one file and relied on in another, ordering between components, or migrations. Name files by their file name. Be specific and skip generic advice.",
+  "LINE_SCHEMA": {
+    "type": "object",
+    "properties": {
+      "lines": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "integer"
+            },
+            "to": {
+              "type": "integer"
+            },
+            "score": {
+              "type": "integer"
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "to",
+            "score",
+            "why"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "summary": {
+        "type": "string"
+      },
+      "checks": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "risk": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "lines",
+      "summary",
+      "checks",
+      "risk"
+    ],
+    "additionalProperties": false
+  },
+  "PLAN_SCHEMA": {
+    "type": "object",
+    "properties": {
+      "overview": {
+        "type": "string"
+      },
+      "plan": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "overview",
+      "plan"
+    ],
+    "additionalProperties": false
+  },
+  "PRICES": {
+    "claude-opus-5-5": [
+      4.0,
+      20.0,
+      0.2,
+      5.0
+    ],
+    "claude-sonnet-5-5": [
+      2.0,
+      10.0,
+      0.2,
+      2.5
+    ],
+    "claude-haiku-5-5": [
+      0.1,
+      0.5,
+      0.01,
+      0.125
+    ]
+  },
+  "STATUS_WORDS": {
+    "A": "added",
+    "D": "deleted",
+    "M": "modified",
+    "R": "renamed",
+    "C": "copied",
+    "T": "type changed"
+  },
+  "JEV_LEVELS": [
+    "A mechanical edit: an import, formatting, a comment, a rename applied the same way everywhere, or generated or copied data.",
+    "Low-risk code: a plain declaration, a log line, UI layout, colours or copy text, test scaffolding, or straightforward wiring.",
+    "Ordinary logic that deserves a normal read; a mistake here would be easy to spot and cheap to fix.",
+    "Logic where a mistake is plausible and would matter: a condition, a state change, ordering or concurrency, persistence, error handling, or a changed contract or public API.",
+    "A subtle mistake here would cause wrong behaviour for users, lost or corrupted data, a crash, a security or privacy problem, or broken compatibility."
+  ],
+  "JEV_LEVEL_NAMES": [
+    "mechanical",
+    "low risk",
+    "ordinary logic",
+    "a mistake would matter",
+    "a subtle mistake would harm"
+  ]
+}

@@ -1,0 +1,59 @@
+Page commands, for `review-lens do` and the MCP tool `do`. Pass one JSON object, or a list that runs in order. Each answers
+{"ok": true, ...} or {"ok": false, "error": "..."}. A path can be the whole path, its end, or a name only one file
+has. Lines are numbered as in the new file; "side": "old" numbers them as in the old one, which a deleted line needs.
+
+Look
+  {"do": "state"}      settings, filters, marks, what is shown, who reviews the pull request, how its checks went and
+                       whether it can be merged, and the line the reader is on or has selected
+  {"do": "files"}      the files shown, with status, kind, +/-, importance and focus lines; "all": true for every file
+  {"do": "lines", "match": "/\"[^\"]{3,}\"/", "path": "*.kt !test", "kind": ["source"], "min": 40}
+                       changed lines, with scores, in the files the filters show; marks don't narrow it. match is
+                       text or /regex/flags, and lowercase text matches any case. "context": true adds unchanged
+                       lines, "marked": true keeps marked ones, "all": true looks in every file, "limit" is 300
+  {"do": "notes"}      the reader's notes
+
+Show
+  {"do": "lens", "name": "Hardcoded strings", "only": true,
+   "lines": [{"path": "B.kt", "line": 12, "to": 14, "note": "Shown to users; belongs in strings"}],
+   "files": ["C.kt"]}
+                       marks lines, and whole files, as a named set. "only" hides the files without marks and folds
+                       the unmarked rows. A note shows under its line. The reader steps through marks with n and N.
+                       One set shows at a time, and each gets a card in the chat to switch back to it
+  {"do": "clearLens"}  hides the marks; the chat keeps every set as a card the reader can show again
+  {"do": "showLens", "name": "Hardcoded strings"}    shows a set from the chat again, by name, part of one, or id
+  {"do": "lenses"}     the sets in the chat, and which one is showing
+  {"do": "filter", "clear": true, "inc": {"ext": [".kt"]}, "exc": {"kind": ["test"]}, "path": "onboarding"}
+                       file filters. Facets: st (A, M, D, R), kind, ext, mod (module), set (source set), commit,
+                       sig (signals), rev (todo, done, stale, later), dir (folder) and file. "files": [...] and
+                       "dirs": [...] are short for inc file and inc dir. "clear": true, or a facet name, clears first.
+                       path takes words, globs and !negations, and a file must fit all of them
+  {"do": "search", "query": "/TODO|FIXME/"}
+                       code search: highlights matches and shows only the files with one; "" clears it
+  {"do": "set", "view": "split", "threshold": 60, "fold": true}
+                       view unified|split, threshold 0-100 or "+10"/"-10", fold, hideImports,
+                       hideWhitespace (fold spacing-only edits), showWhitespace (visible spaces and tabs), wrap,
+                       nums (score numbers), heat strip|full|off, theme auto|light|dark, source auto|ai|heur|blend,
+                       group tree|module|kind|ext|commit|none, sort path|risk|size, onlyFocus, hideViewed,
+                       overview, chat
+
+Move
+  {"do": "goto", "path": "B.kt", "line": 12}    or {"do": "goto", "to": "next|prev|top|next_file|prev_file"}
+  {"do": "goto", "thread": "t3"}    shows a thread at its lines, as the threads tool names it
+  {"do": "collapse", "paths": ["B.kt"], "on": true}    "paths": "all", or none, for every file shown
+
+Write
+  {"do": "note", "path": "B.kt", "line": 12, "text": "Ask why this retries"}
+                       a note among the reader's own, marked as yours; "text": "" removes it
+  {"do": "viewed", "paths": ["B.kt"], "on": true}
+  {"do": "toast", "text": "Done"}
+
+Anything else
+  {"do": "css", "css": ".r.lens .cd { font-weight: 600 }"}    your styles; the next css replaces them
+  {"do": "js", "code": "return lens.shown.filter(f => f.kind === 'test').map(f => f.path)"}
+                       an async function body with `lens` in scope: lens.run(cmd), lens.state(), lens.files,
+                       lens.shown, lens.lens, lens.notes, lens.S (settings), lens.F (filters), lens.refresh(level),
+                       lens.findFile(path), lens.revealLine(file, hunk, line), lens.toast(text), lens.$, lens.$$.
+                       What it returns comes back as JSON
+
+Whatever a batch changes shows in the chat with an Undo button. Undo puts back the settings, filters, search, marks
+and styles, though not notes or viewed files.

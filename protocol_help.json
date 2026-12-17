@@ -1,0 +1,631 @@
+{
+  "instructions": "review-lens serves a review page for a code change, with a chat beside the diff.\n\nCall `open` with review-lens's command-line arguments, such as [\"--pr\", \"717\"], and give the reader the URL it returns.\nRunning review-lens on a change in your shell does the same: the page opens here, and these tools drive it.\nWhat they write in the chat comes to you: as <channel source=\"review-lens\" msg_id=\"…\"> events when this session loaded\nreview-lens as a channel, and from `wait` otherwise. Answer with `say`, passing the msg_id as reply_to, and change the\npage with `do`: show or hide files, mark lines, change the view. `lines`, `files` and `state` show what is there.\n\nEach set of lines you mark becomes a card in the chat that the reader can show again, so give every set a short name.\nAsk the reader before `open` with --jev or --ai, and before `find`: they send the code to TypeSafe or Anthropic and\ncost money.\n\nThe reader also asks at lines of the code, or about a comment there: Ask AI, or Write it for me for a comment\nthey post. Those come to you like messages, and name a thread. Answer with `reply` in that thread, or `draft` the\ncomment; `thread` shows the thread in full. When running code would settle a question, `run` it: review-lens runs\nit at the base and the head, each in a sandbox, and records what happened, so an answer can tell executed evidence\nfrom reasoning and assumptions. Posting to GitHub is the reader's: you draft, they post.",
+  "tools": [
+    {
+      "name": "open",
+      "description": "Make a review page for a change and serve it with a chat on 127.0.0.1. `args` are review-lens's command-line arguments: none for this branch against origin/HEAD, or [\"--pr\", \"717\"], [\"main...feature\"], [\"abc1234\"], [\"--worktree\"], [\"fix.patch\"], plus filters such as [\"--ext\", \"kt,swift\"] or [\"--no-tests\"]. Returns the URL to give the reader, and the most important files. [\"--jev\"] adds TypeSafe's line scores and [\"--ai\"] Claude's; both send the code out and cost money, so ask first. Opening another review stops the last one.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "review-lens's arguments (see review-lens --help)"
+          },
+          "cwd": {
+            "type": "string",
+            "description": "the repository's folder; the session's folder by default"
+          },
+          "open_browser": {
+            "type": "boolean",
+            "description": "also open the page in the reader's browser"
+          }
+        }
+      }
+    },
+    {
+      "name": "say",
+      "description": "Write in the page's chat, in Markdown. `File.kt:42` in backticks becomes a link to that line. Pass the msg_id of the message you answer as reply_to.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "reply_to": {
+            "type": "integer",
+            "description": "the msg_id you answer"
+          }
+        }
+      }
+    },
+    {
+      "name": "do",
+      "description": "Run page commands in the reader's page and return what each answered.\n\nPage commands, for `review-lens do` and the MCP tool `do`. Pass one JSON object, or a list that runs in order. Each answers\n{\"ok\": true, ...} or {\"ok\": false, \"error\": \"...\"}. A path can be the whole path, its end, or a name only one file\nhas. Lines are numbered as in the new file; \"side\": \"old\" numbers them as in the old one, which a deleted line needs.\n\nLook\n  {\"do\": \"state\"}      settings, filters, marks, what is shown, who reviews the pull request, how its checks went and\n                       whether it can be merged, and the line the reader is on or has selected\n  {\"do\": \"files\"}      the files shown, with status, kind, +/-, importance and focus lines; \"all\": true for every file\n  {\"do\": \"lines\", \"match\": \"/\\\"[^\\\"]{3,}\\\"/\", \"path\": \"*.kt !test\", \"kind\": [\"source\"], \"min\": 40}\n                       changed lines, with scores, in the files the filters show; marks don't narrow it. match is\n                       text or /regex/flags, and lowercase text matches any case. \"context\": true adds unchanged\n                       lines, \"marked\": true keeps marked ones, \"all\": true looks in every file, \"limit\" is 300\n  {\"do\": \"notes\"}      the reader's notes\n\nShow\n  {\"do\": \"lens\", \"name\": \"Hardcoded strings\", \"only\": true,\n   \"lines\": [{\"path\": \"B.kt\", \"line\": 12, \"to\": 14, \"note\": \"Shown to users; belongs in strings\"}],\n   \"files\": [\"C.kt\"]}\n                       marks lines, and whole files, as a named set. \"only\" hides the files without marks and folds\n                       the unmarked rows. A note shows under its line. The reader steps through marks with n and N.\n                       One set shows at a time, and each gets a card in the chat to switch back to it\n  {\"do\": \"clearLens\"}  hides the marks; the chat keeps every set as a card the reader can show again\n  {\"do\": \"showLens\", \"name\": \"Hardcoded strings\"}    shows a set from the chat again, by name, part of one, or id\n  {\"do\": \"lenses\"}     the sets in the chat, and which one is showing\n  {\"do\": \"filter\", \"clear\": true, \"inc\": {\"ext\": [\".kt\"]}, \"exc\": {\"kind\": [\"test\"]}, \"path\": \"onboarding\"}\n                       file filters. Facets: st (A, M, D, R), kind, ext, mod (module), set (source set), commit,\n                       sig (signals), rev (todo, done, stale, later), dir (folder) and file. \"files\": [...] and\n                       \"dirs\": [...] are short for inc file and inc dir. \"clear\": true, or a facet name, clears first.\n                       path takes words, globs and !negations, and a file must fit all of them\n  {\"do\": \"search\", \"query\": \"/TODO|FIXME/\"}\n                       code search: highlights matches and shows only the files with one; \"\" clears it\n  {\"do\": \"set\", \"view\": \"split\", \"threshold\": 60, \"fold\": true}\n                       view unified|split, threshold 0-100 or \"+10\"/\"-10\", fold, wrap, nums (score numbers),\n                       heat strip|full|off, theme auto|light|dark, source auto|ai|heur|blend,\n                       group tree|module|kind|ext|commit|none, sort path|risk|size, onlyFocus, hideViewed,\n                       overview, chat\n\nMove\n  {\"do\": \"goto\", \"path\": \"B.kt\", \"line\": 12}    or {\"do\": \"goto\", \"to\": \"next|prev|top|next_file|prev_file\"}\n  {\"do\": \"goto\", \"thread\": \"t3\"}    shows a thread at its lines, as the threads tool names it\n  {\"do\": \"collapse\", \"paths\": [\"B.kt\"], \"on\": true}    \"paths\": \"all\", or none, for every file shown\n\nWrite\n  {\"do\": \"note\", \"path\": \"B.kt\", \"line\": 12, \"text\": \"Ask why this retries\"}\n                       a note among the reader's own, marked as yours; \"text\": \"\" removes it\n  {\"do\": \"viewed\", \"paths\": [\"B.kt\"], \"on\": true}\n  {\"do\": \"toast\", \"text\": \"Done\"}\n\nAnything else\n  {\"do\": \"css\", \"css\": \".r.lens .cd { font-weight: 600 }\"}    your styles; the next css replaces them\n  {\"do\": \"js\", \"code\": \"return lens.shown.filter(f => f.kind === 'test').map(f => f.path)\"}\n                       an async function body with `lens` in scope: lens.run(cmd), lens.state(), lens.files,\n                       lens.shown, lens.lens, lens.notes, lens.S (settings), lens.F (filters), lens.refresh(level),\n                       lens.findFile(path), lens.revealLine(file, hunk, line), lens.toast(text), lens.$, lens.$$.\n                       What it returns comes back as JSON\n\nWhatever a batch changes shows in the chat with an Undo button. Undo puts back the settings, filters, search, marks\nand styles, though not notes or viewed files.\n",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "commands"
+        ],
+        "properties": {
+          "commands": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "page commands, run in order"
+          },
+          "reply_to": {
+            "type": "integer",
+            "description": "the msg_id this answers"
+          },
+          "label": {
+            "type": "string",
+            "description": "a few words the chat shows with the change"
+          },
+          "timeout": {
+            "type": "number",
+            "description": "seconds to wait for the page, 30 by default"
+          }
+        }
+      }
+    },
+    {
+      "name": "lines",
+      "description": "List changed lines with their scores, to pick the ones to mark, in the files the page's filters show.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "match": {
+            "type": "string",
+            "description": "text, or /regex/flags; lowercase text matches any case"
+          },
+          "path": {
+            "type": "string",
+            "description": "words, globs and !negations, as in the page's file filter"
+          },
+          "kind": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "kinds such as source, test, build, strings"
+          },
+          "min": {
+            "type": "integer"
+          },
+          "max": {
+            "type": "integer"
+          },
+          "side": {
+            "type": "string",
+            "enum": [
+              "new",
+              "old"
+            ],
+            "description": "only added or only removed lines"
+          },
+          "context": {
+            "type": "boolean",
+            "description": "unchanged lines too"
+          },
+          "marked": {
+            "type": "boolean",
+            "description": "only lines that are marked"
+          },
+          "all": {
+            "type": "boolean",
+            "description": "every file, not only those the filters show"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "300 by default"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "state",
+      "description": "The page as the reader sees it: settings, filters, marks, the sets in the chat, who reviews the pull request, how its checks went and whether it can be merged, and the line they are on.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "files",
+      "description": "The files the page shows, with status, kind, lines added and removed, importance and focus lines.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "all": {
+            "type": "boolean",
+            "description": "every file"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "notes",
+      "description": "The reader's notes on lines of the change.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "find",
+      "description": "Have TypeSafe's Jev check every changed line in the files shown against a description, and mark the ones that fit as a set. Needs TYPESAFE_API_KEY, sends the code to TypeSafe and costs about a cent per 1,000 lines: ask the reader first.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "what to look for, such as \"user-facing strings\""
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "only files matching these globs"
+          },
+          "name": {
+            "type": "string",
+            "description": "the set's name; the question by default"
+          },
+          "mark": {
+            "type": "boolean",
+            "description": "mark them among the other files instead of showing only them"
+          }
+        }
+      }
+    },
+    {
+      "name": "threads",
+      "description": "The threads on the change, one line each with its id and what it waits for. A thread is a place in the code, or the change as a whole, with what GitHub's reviewers, the reader and you said there, the experiments you ran, and the reader's draft for GitHub. On a pull request, GitHub's review threads are threads too, with whether they are resolved or outdated and whether they wait for the author, and so is its conversation, which opens with the pull request's description. state \"open\" leaves out resolved threads, \"unanswered\" keeps the threads waiting for the pull request's author and the reader's questions waiting for you, and \"drafts\" the threads with a draft.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "all",
+              "open",
+              "unanswered",
+              "drafts"
+            ]
+          },
+          "refresh": {
+            "type": "boolean",
+            "description": "read the pull request's conversation on GitHub again first"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "thread",
+      "description": "One thread in full: its lines with the code around them, every comment, question, answer and experiment, the newest experiment's output, and the draft.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "the thread's id, such as t3"
+          },
+          "wait": {
+            "type": "number",
+            "description": "seconds to wait for its runs to finish first"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "reply",
+      "description": "Answer in a thread, in Markdown, where the reader asked with Ask AI. Give each claim in evidence with what backs it: \"executed\" with the id of a finished run of this thread, \"reasoned\" for what you read in the code, \"assumed\" for what you took for granted or mocked. A claim said to be executed without such a run shows as reasoned. Say plainly when the code doesn't back the reader's point or a commenter's.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "thread",
+          "text"
+        ],
+        "properties": {
+          "thread": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "about": {
+            "type": "string",
+            "description": "the ask you answer, by its entry id; every waiting ask in the thread by default"
+          },
+          "evidence": {
+            "type": "array",
+            "description": "each claim of the answer and what backs it",
+            "items": {
+              "type": "object",
+              "required": [
+                "kind",
+                "text"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "executed",
+                    "reasoned",
+                    "assumed"
+                  ],
+                  "description": "executed: a run of this thread shows it; reasoned: you read it in the code; assumed: you took it for granted or mocked it"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "run": {
+                  "type": "string",
+                  "description": "for executed: the run's id, such as r4"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "draft",
+      "description": "Write the reader's comment for GitHub in a thread, when they ask for it with Write it for me, or start a thread at lines with a comment you suggest. The reader edits the draft and posts it with their review; you can't post. Drafting again replaces it, and an empty body drops it.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "body"
+        ],
+        "properties": {
+          "thread": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "without a thread: the file to start one in"
+          },
+          "line": {
+            "type": "integer",
+            "description": "without a thread: the line, or the last line of a range"
+          },
+          "start": {
+            "type": "integer",
+            "description": "the first line of a range"
+          },
+          "side": {
+            "type": "string",
+            "enum": [
+              "new",
+              "old"
+            ],
+            "description": "\"old\" numbers the lines as in the old file"
+          },
+          "body": {
+            "type": "string",
+            "description": "Markdown, as GitHub shows it; a ```suggestion block proposes replacement lines"
+          },
+          "resolve": {
+            "type": "boolean",
+            "description": "resolve the GitHub thread when the reply is posted"
+          },
+          "general": {
+            "type": "boolean",
+            "description": "without a thread or a path: a comment on the change as a whole, which goes into the review's summary"
+          }
+        }
+      }
+    },
+    {
+      "name": "run",
+      "description": "Run code to answer a question in a thread: a command at the change's base and its head, each in a checkout of its own at that commit, and recorded. Use the project's type check, an existing test, or a harness you write in files, which go into the checkout first. The command runs with sh at the checkout's root. On macOS it runs in a sandbox: it may write only to the checkout, temporary folders and build caches, can't read credentials, and reaches no other computer unless network is true. A harness can write what it tried to the file $REVIEW_LENS_RESULT as JSON, {\"cases\": [{\"name\", \"input\", \"output\", \"error\", \"trace\"}]}, and the page shows the cases at the base beside the head. Returns the output when the runs finish within wait seconds; `thread` with wait gives it later. Running again in a thread adds an attempt to its newest experiment.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "thread",
+          "command"
+        ],
+        "properties": {
+          "thread": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string",
+            "description": "a shell command, such as \"./gradlew :app:test --tests 'RepoTest' --offline\""
+          },
+          "files": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "files to write first, by path in the checkout: a harness, a test"
+          },
+          "at": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "base",
+                "head"
+              ]
+            },
+            "description": "both by default; only the head when the code is new"
+          },
+          "name": {
+            "type": "string",
+            "description": "a short name, such as \"load(\\\"\\\")\""
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "typecheck",
+              "test",
+              "harness",
+              "other"
+            ]
+          },
+          "assumptions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "what the harness mocks or takes for granted; the page shows them as assumed"
+          },
+          "timeout": {
+            "type": "number",
+            "description": "seconds for each run, 120 by default and up to 1800"
+          },
+          "network": {
+            "type": "boolean",
+            "description": "let it reach other computers, such as to download dependencies"
+          },
+          "wait": {
+            "type": "number",
+            "description": "seconds to wait for the result, 50 by default"
+          },
+          "new": {
+            "type": "boolean",
+            "description": "start another experiment instead of adding an attempt to the newest"
+          },
+          "experiment": {
+            "type": "string",
+            "description": "the experiment to add an attempt to, by its entry id"
+          }
+        }
+      }
+    },
+    {
+      "name": "wait",
+      "description": "Wait until the reader writes in the chat, and return what they wrote and where they are on the page. Use it when their messages don't arrive by themselves as <channel source=\"review-lens\"> events. In Claude Code a long wait moves to the background and comes back when they write.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "timeout": {
+            "type": "number",
+            "description": "seconds, 1200 by default"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "history",
+      "description": "The chat so far, oldest first.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "type": "integer",
+            "description": "30 by default"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "close",
+      "description": "Stop serving the page.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ],
+  "page_about": "A page for reviewing one code change: the changed files in a list, and each file's diff, with a score on every changed line for how carefully to read it. Lines at or above the focus threshold count as worth focus.",
+  "routes": {
+    "find_lines": "Show or mark the changed lines that fit a description, such as hardcoded strings, error handling, TODO comments, null checks, magic numbers, or code that calls some API.",
+    "show_files": "Show only some files, or hide some: by language or file extension, folder, module, kind (tests, build files, strings, docs) or name.",
+    "change_view": "Change how the page shows the change: unified or side-by-side diff, wrapping, theme, heat colours, folding quiet lines, the focus threshold, where scores come from, score numbers, or how the file list is grouped or sorted.",
+    "go_to": "Go to a file, to the next or previous important change, or back to the top.",
+    "reset": "Clear what is marked, filtered or searched, to see the whole change again.",
+    "ask_agent": "Anything else: a question about the code or the change, a request to explain, summarise, review, fix or write something, or conversation. These need an assistant that answers in words."
+  },
+  "route_labels": {
+    "find_lines": "find lines",
+    "show_files": "show files",
+    "change_view": "change the view",
+    "go_to": "go to",
+    "reset": "reset",
+    "ask_agent": "for the agent"
+  },
+  "views": {
+    "view": [
+      "Which diff layout does the message ask for?",
+      {
+        "unified": "One column, removed lines above added ones",
+        "split": "Side by side: old left, new right"
+      }
+    ],
+    "theme": [
+      "Which colour theme does the message ask for?",
+      {
+        "light": "Light",
+        "dark": "Dark",
+        "auto": "Follow the system"
+      }
+    ],
+    "wrap": [
+      "Does the message ask to wrap long lines, or to stop wrapping them?",
+      {
+        "on": "Wrap long lines",
+        "off": "Don't wrap; scroll sideways"
+      }
+    ],
+    "fold": [
+      "Does the message ask to fold the quiet lines, those below the focus threshold, or to unfold them?",
+      {
+        "on": "Fold quiet lines",
+        "off": "Show every line"
+      }
+    ],
+    "hideImports": [
+      "Does the message ask to hide the import lines, those that bring in other code, or to show them again?",
+      {
+        "on": "Hide imports",
+        "off": "Show imports"
+      }
+    ],
+    "hideWhitespace": [
+      "Does the message ask to hide whitespace-only changes, or to show them again?",
+      {
+        "on": "Fold whitespace-only changes",
+        "off": "Show whitespace-only changes"
+      }
+    ],
+    "showWhitespace": [
+      "Does the message ask to mark spaces and tabs visibly, or to hide those markers?",
+      {
+        "on": "Show whitespace characters",
+        "off": "Leave whitespace characters unmarked"
+      }
+    ],
+    "heat": [
+      "How does the message ask for line importance to be coloured?",
+      {
+        "strip": "A coloured strip beside each line",
+        "full": "Colour whole lines",
+        "off": "No colours"
+      }
+    ],
+    "nums": [
+      "Does the message ask to show or hide each line's score as a number?",
+      {
+        "on": "Show the scores",
+        "off": "Hide the scores"
+      }
+    ],
+    "source": [
+      "Where does the message ask line scores to come from?",
+      {
+        "auto": "AI where scored, heuristics elsewhere",
+        "ai": "Only the AI",
+        "heur": "Only the heuristics",
+        "blend": "A blend of AI and heuristics"
+      }
+    ],
+    "group": [
+      "How does the message ask for the file list to be grouped?",
+      {
+        "tree": "As a folder tree",
+        "module": "By module",
+        "kind": "By kind",
+        "ext": "By file extension",
+        "commit": "By commit",
+        "none": "Not grouped"
+      }
+    ],
+    "sort": [
+      "How does the message ask for files to be sorted?",
+      {
+        "path": "By path",
+        "risk": "Most important first",
+        "size": "Biggest first"
+      }
+    ],
+    "onlyFocus": [
+      "Does the message ask to list only the files that have focus lines, or all files again?",
+      {
+        "on": "Only files with focus lines",
+        "off": "All files"
+      }
+    ],
+    "hideViewed": [
+      "Does the message ask to hide the files already marked viewed, or to show them again?",
+      {
+        "on": "Hide viewed files",
+        "off": "Show viewed files"
+      }
+    ]
+  },
+  "kinds": {
+    "source": "Production source code",
+    "test": "Tests",
+    "build": "Build files: Gradle, Xcode projects, xcconfig, Package.swift",
+    "ci": "CI configuration",
+    "script": "Scripts",
+    "data": "Data and config files: JSON, YAML, XML",
+    "strings": "Translations and string resources",
+    "docs": "Documentation",
+    "asset": "Images and other assets",
+    "gen": "Generated code and lock files",
+    "other": "Anything else"
+  },
+  "file_dims": {
+    "ext": [
+      "language or file extension",
+      "ext"
+    ],
+    "kind": [
+      "kind",
+      "kind"
+    ],
+    "module": [
+      "module",
+      "mod"
+    ],
+    "folder": [
+      "folder",
+      "dir"
+    ],
+    "name": [
+      "name or path",
+      "file"
+    ]
+  }
+}

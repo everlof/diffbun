@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Review Lens",
+  "version": "0.2.3",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnzqNNVLkCQXjms6XqkMooFBpcAgzBAMeoSmL/b3lyzx5EWJ+zjntnIcfvcUsuWDwT9gNOvye+OSaTgGNPJ7qoO0I+dKZcXbq6XwuiLmWqffJJL+A0pN88ZVzu0rlmWXKzww/Tu+SRV4t12F/cetkV9F96ZD0QUqDESelKGb342iPuLD+bpBXxVJcg8e0LBz9NsC8IWHnlxd9muoD2PWEvHtMvCuMn2Dde+y2JXIc0dI4T/jBTAiBj/QOoHNidd+2O3isW23NSnHFx3+FkmGDcPJ++vFhj5XpE3696YitsHGgz/MYB4i82vZj2NJm01DkV09mYxpP5PnAtTZcDdF2GQIDAQAB",
+  "description": "Open GitHub pull requests in Review Lens.",
+  "permissions": ["storage", "webNavigation", "scripting"],
+  "host_permissions": ["https://github.com/*", "http://127.0.0.1:7716/*"],
+  "background": {"service_worker": "background.js"},
+  "content_scripts": [{
+    "matches": ["https://github.com/*"],
+    "js": ["pr.js", "redirect.js"],
+    "run_at": "document_start"
+  }],
+  "web_accessible_resources": [{
+    "resources": ["viewer.html"],
+    "matches": ["https://github.com/*"]
+  }],
+  "action": {"default_title": "Review Lens", "default_popup": "popup.html"},
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; frame-src http://127.0.0.1:*; frame-ancestors 'none'"
+  }
+}
