@@ -1,10 +1,44 @@
 // End-to-end checks against the generated real reports, including the native Undo path.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
 
 const origin = process.argv[2] || 'http://127.0.0.1:64305/';
 const examples = JSON.parse(await readFile(new URL('./examples.json', import.meta.url), 'utf8'));
+
+// What a shared link shows, read the way Slack reads a page: the first 32 KB of it, without running it.
+const get = async address => {
+  const response = await fetch(new URL(address, origin));
+  assert.equal(response.status, 200, address);
+  return {type: response.headers.get('content-type'), bytes: Buffer.from(await response.arrayBuffer())};
+};
+const size = ({type, bytes}) => (assert.equal(type, 'image/png'), [bytes.readUInt32BE(16), bytes.readUInt32BE(20)]);
+const text = value => value.replace(/&(amp|lt|gt|quot|#x27);/g, (_, name) => ({amp: '&', lt: '<', gt: '>', quot: '"', '#x27': "'"})[name]);
+for (const name of ['index', ...examples.map(example => example.id)]) {
+  const {bytes} = await get(`${name}.html`);
+  // Apple's previews (Messages, Mail, Notes) show nothing for a page over 1 MB.
+  assert.ok(bytes.length < 1024 * 1024, `${name}.html is ${bytes.length} bytes`);
+  const start = bytes.subarray(0, 32768).toString();
+  const tags = Object.fromEntries([...start.matchAll(/<meta (?:property|name)="([^"]+)" content="([^"]*)">/g)].map(([, key, value]) => [key, text(value)]));
+  for (const key of ['description', 'og:type', 'og:site_name', 'og:title', 'og:description', 'og:url', 'og:image', 'og:image:type',
+    'og:image:width', 'og:image:height', 'og:image:alt', 'twitter:card', 'twitter:image:alt']) assert.ok(tags[key], `${name}.html: ${key}`);
+  assert.equal(tags['og:title'], text(start.match(/<title>(.*?)<\/title>/)[1]));
+  assert.equal(start.match(/<link rel="canonical" href="([^"]+)">/)?.[1], tags['og:url']);
+  assert.ok(tags['og:url'].endsWith(['index', 'vite'].includes(name) ? '/' : `/${name}.html`), tags['og:url']);
+  assert.equal(tags['twitter:card'], 'summary_large_image');
+  // The picture's address is absolute and changes with the picture.
+  const address = new URL(tags['og:image']);
+  assert.equal(address.protocol, 'https:');
+  const picture = await get(address.pathname.split('/').pop() + address.search);
+  assert.equal(address.searchParams.get('v'), createHash('sha256').update(picture.bytes).digest('hex').slice(0, 12));
+  assert.deepEqual(size(picture), [Number(tags['og:image:width']), Number(tags['og:image:height'])]);
+  // Meta's limit for WhatsApp is 600 KB, and WhatsApp is reported to leave out pictures over 300.
+  assert.ok(picture.bytes.length < 300 * 1024, `the picture is ${picture.bytes.length} bytes`);
+  assert.deepEqual(size(await get(start.match(/<link rel="icon" href="([^"]+\.png)" sizes="32x32">/)[1])), [32, 32]);
+  assert.deepEqual(size(await get(start.match(/<link rel="apple-touch-icon" href="([^"]+)">/)[1])), [180, 180]);
+}
+console.log('Shared links: every page is under 1 MB and has its tags in its first 32 KB, and the picture and the icons are there.');
 const browser = await chromium.launch({channel: 'chrome', headless: true});
 try {
   for (const example of examples) {
@@ -15,11 +49,7 @@ try {
     page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/')) apiRequests.push(request.url()); });
     await page.goto(new URL(`${example.id}.html`, origin).href);
     await page.locator('#demo-welcome').waitFor({state: 'visible'});
-    // What a shared link and a search result show, the way to the source, and whose pull request it is.
-    const meta = name => page.locator(`meta[property="${name}"], meta[name="${name}"]`).getAttribute('content');
-    for (const name of ['description', 'og:title', 'og:description', 'twitter:card']) assert.ok(await meta(name), name);
-    const picture = new URL(new URL(await meta('og:image')).pathname.split('/').pop(), origin);
-    assert.equal((await context.request.get(picture.href)).headers()['content-type'], 'image/png');
+    // The way to the source, and whose pull request it is.
     const repository = await page.locator('.demo-repository').getAttribute('href');
     assert.match(repository, /^https:\/\/github\.com\/[\w-]+\/diffbun$/);
     assert.ok(await page.evaluate(() => lens.META.pr.author), 'the person who opened it');

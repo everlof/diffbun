@@ -6,7 +6,7 @@ Write the brand as **diffbun**, always lowercase. The slogan is “For the times
 
 The welcome panel uses two columns on desktop and a single column on mobile, with a sticky mobile header for dismissal. PR rows extend their native links over the full row. Hover feedback changes color and borders without shifting the layout; transitions respect reduced motion.
 
-The panel has no palette of its own. Type, controls and colors are the report's tokens, and what is particular to diffbun takes the diff's red and green: the bunny's ears are a removed and an added line, and the slogan's second line is marked as added. The bunny is drawn in `welcome.html` (the page's icon is made from it), `demo.js`, `og.html` and `docs/img/diffbun.svg`; change them together.
+The panel has no palette of its own. Type, controls and colors are the report's tokens, and what is particular to diffbun takes the diff's red and green: the bunny's ears are a removed and an added line, and the slogan's second line is marked as added. The bunny is drawn in `welcome.html` (the tab's icon is made from it), `demo.js`, `og.html` and `docs/img/diffbun.svg` (the icons beside a shared link are made from it); change them together.
 
 “Use on your PR” has three ways in: a prompt for an agent, commands for a terminal, and the Chrome extension with its commands and the steps in `chrome://extensions`. “Set it up” on the welcome leads straight to the extension.
 
@@ -29,7 +29,9 @@ The site is static and needs no server tokens or AI credentials. For the permiss
 
 Each example shows who opened it and their own description, read from GitHub's public API once and kept in `.build/landing-sources`. `licenses.txt` holds the licenses of the example projects and of the libraries in the page.
 
-`node landing/pictures.mjs` draws the picture a shared link shows (`landing/og.png`) and the README's two (`docs/img`) from the served page. It needs Inter and JetBrains Mono, and `cwebp`. Look at each picture before committing it.
+`node landing/pictures.mjs` draws the picture a shared link shows (`landing/og.png`), the icons beside it and the README's two pictures (`docs/img`) from the served page. It needs Inter and JetBrains Mono, and `cwebp`. Look at each picture before committing it, and put back a README picture that only changed in its bytes.
+
+What a shared link shows comes first in each page's head, before the report's style, since Slack reads only the first 32 KB of a page. Apple's previews (Messages, Mail, Notes) show nothing for a page over 1 MB, so the review's data and the files' contents go to `<example>.data.js`, which puts them back before the report's script reads them. The picture's address changes with the picture (`og.png?v=…`), so an app that kept the old one fetches the new one. `check.mjs` reads every page the way Slack does and checks all of this.
 
 All snapshots contain complete file diffs and source previews. Lucide includes its complete pinned two-commit history and attribution so the timeline is meaningful; the builder verifies ancestry, expected count and absence of shallow boundaries within that range. The other examples omit commit history and attribution because their shallow snapshots do not contain the full history.
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the landing from real, pinned public PR reports. No service or AI key needed."""
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -145,8 +146,25 @@ def script_json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
 
 
+def detach(page, name):
+    """Apple's link previews (Messages, Mail, Notes) show nothing for a page over 1 MB, and a big review's data is most
+    of its page. The data and the files' contents go to <name>.data.js, which comes right after them and puts their
+    text back, so the report's script, after it, finds them as before."""
+    blocks = list(re.finditer(r'<script id="(data|contents)" type="[^"]+">(.*?)</script>', page, re.S))
+    if [block[1] for block in blocks] not in (["data"], ["data", "contents"]):
+        raise ValueError("The report's data changed; inspect the renderer before rebuilding")
+    script = "".join(f'document.getElementById("{block[1]}").textContent = {json.dumps(block[2])};\n' for block in blocks)
+    (OUTPUT / f"{name}.data.js").write_text(script)
+    end = blocks[-1].end()
+    page = page[:end] + f'\n<script src="{name}.data.js?v={hashlib.sha256(script.encode()).hexdigest()[:12]}"></script>' + page[end:]
+    for block in reversed(blocks):
+        page = page[:block.start(2)] + page[block.end(2):]
+    return page
+
+
 def head_tags(example, front):
-    """What a search result and a shared link show, and the page's icon."""
+    """What a shared link and a search result show, and the page's icon. They go first in the head, before the report's
+    style: Slack reads only the first 32 KB of a page, and the style alone is bigger than that."""
     title = f"diffbun: {SLOGAN[0].lower()}{SLOGAN[1:-1]}" if front else f'diffbun · {example["name"]} #{example["number"]}'
     about = ABOUT if front else example["description"]
     address = PAGE if front or example["id"] == "vite" else f'{PAGE}{example["id"]}.html'
@@ -155,15 +173,20 @@ def head_tags(example, front):
     icon = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>.old{stroke:#cf222e}.new{stroke:#1a7f37}</style>'
             '<rect width="24" height="24" rx="5.5" fill="#fff"/><g fill="none" stroke="#1f2328" stroke-width="1.8" '
             f'stroke-linecap="round" stroke-linejoin="round">{mark}</g></svg>')
+    # The picture's address changes with the picture, so an app that keeps what it fetched once shows the new one.
+    picture = f'{PAGE}og.png?v={hashlib.sha256((SOURCE / "og.png").read_bytes()).hexdigest()[:12]}'
+    alt = f"diffbun: {SLOGAN} Beside the words, a pull request open in diffbun."
     tags = [("name", "description", about), ("property", "og:type", "website"), ("property", "og:site_name", "diffbun"),
-            ("property", "og:title", "diffbun" if front else title), ("property", "og:description", SLOGAN if front else about),
-            ("property", "og:url", address), ("property", "og:image", PAGE + "og.png"),
-            ("property", "og:image:width", "1200"), ("property", "og:image:height", "630"),
-            ("property", "og:image:alt", f"diffbun. {SLOGAN}"), ("name", "twitter:card", "summary_large_image")]
+            ("property", "og:title", title), ("property", "og:description", about), ("property", "og:url", address),
+            ("property", "og:image", picture), ("property", "og:image:type", "image/png"),
+            ("property", "og:image:width", "1200"), ("property", "og:image:height", "630"), ("property", "og:image:alt", alt),
+            ("name", "twitter:card", "summary_large_image"), ("name", "twitter:image:alt", alt)]
     return title, "\n".join(
         [f'<meta {kind}="{name}" content="{html.escape(value)}">' for kind, name, value in tags] +
-        [f'<link rel="canonical" href="{address}">', f'<link rel="icon" href="data:image/svg+xml,{urllib.parse.quote(icon)}">',
-         '<link rel="stylesheet" href="demo.css">'])
+        # The apps that show a site's icon beside a shared link take a picture; browsers take the SVG.
+        [f'<link rel="canonical" href="{address}">', '<link rel="icon" href="icon.png" sizes="32x32">',
+         f'<link rel="icon" href="data:image/svg+xml,{urllib.parse.quote(icon)}" type="image/svg+xml">',
+         '<link rel="apple-touch-icon" href="apple-touch-icon.png">'])
 
 
 def licenses():
@@ -252,11 +275,11 @@ window.lensDemo = {
     if example.get("analysis"):
         payload["analysis"] = json.loads((REPORTS / f'{example["id"]}.analysis.json').read_text())
     extra = (SOURCE / "welcome.html").read_text().replace("{{repository}}", REPOSITORY) + '\n<script id="demo-data" type="application/json">' + script_json(payload) + '</script>\n<script src="tour.js"></script>\n<script src="demo.js"></script>\n'
-    page = page.replace("</body>", extra + "</body>", 1)
+    page = detach(page.replace("</body>", extra + "</body>", 1), example["id"])
     for name, front in [(example["id"], False)] + ([("index", True)] if example["id"] == "vite" else []):
         title, tags = head_tags(example, front)
-        named = re.sub(r"<title>.*?</title>", lambda _: f"<title>{html.escape(title)}</title>", page, count=1)
-        (OUTPUT / f"{name}.html").write_text(named.replace("</head>", tags + "\n</head>", 1))
+        named = re.sub(r"<title>.*?</title>", lambda _: f"<title>{html.escape(title)}</title>\n{tags}", page, count=1)
+        (OUTPUT / f"{name}.html").write_text(named.replace("</head>", '<link rel="stylesheet" href="demo.css">\n</head>', 1))
     print(f'{example["name"]}: {len(data["files"])} real files, {len(page.encode()) / 1048576:.2f} MiB', flush=True)
 
 
@@ -272,7 +295,7 @@ def main():
         if not args.reuse_reports:
             render(example)
         decorate(example)
-    for name in ("demo.js", "tour.js", "demo.css", "og.png"):
+    for name in ("demo.js", "tour.js", "demo.css", "og.png", "icon.png", "apple-touch-icon.png"):
         shutil.copyfile(SOURCE / name, OUTPUT / name)
     (OUTPUT / "licenses.txt").write_text(licenses())
     print(f'Preview: python3 -m http.server 64305 --bind 127.0.0.1 --directory {OUTPUT}')
