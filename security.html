@@ -317,13 +317,11 @@ a.vis-strip:hover svg { box-shadow: 0 0 0 1px var(--bg), 0 0 0 2px var(--accent)
 .move-link { margin-left: 14px; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg2); color: var(--fg2); font: var(--fs-xs)/1.5 var(--sans); cursor: pointer; white-space: normal; }
 .move-link.edited { color: var(--fg); border-color: var(--accent); font-weight: 600; }
 .formatted-diff { width: 100cqw; padding: 12px 14px; font: var(--fs-md)/1.6 var(--sans); border-bottom: 1px solid var(--line); }
-.formatted-diff > summary { display: flex; align-items: center; gap: 6px; height: var(--ctl); cursor: pointer; list-style: none; color: var(--fg2); font-weight: 600; }
-.formatted-diff > summary::-webkit-details-marker { display: none; }
-/* The page's chevron (uiIcon's), turning down while open */
-.formatted-diff > summary::before { content: ""; width: 14px; height: 14px; flex: none; background: currentColor; transition: transform 0.12s;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 3.5 4.5 4.5L6 12.5'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 3.5 4.5 4.5L6 12.5'/%3E%3C/svg%3E") center / contain no-repeat; }
-.formatted-diff[open] > summary::before { transform: rotate(90deg); }
+/* Raw: the header alone, over the source diff */
+.formatted-diff.fd-raw { padding-block: 8px; }
+.fd-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.fd-title { color: var(--fg2); font-weight: 600; }
+.fd-tools { display: flex; gap: 14px; margin-left: auto; }
 .format-note { color: var(--fg3); font-size: var(--fs-sm); }
 .format-markdown-pair { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 16px; margin-top: 12px; }
 .format-markdown-pair > div > b { color: var(--fg2); font-size: var(--fs-sm); font-weight: 500; }
@@ -334,11 +332,72 @@ a.vis-strip:hover svg { box-shadow: 0 0 0 1px var(--bg), 0 0 0 2px var(--accent)
 .markdown-body code { font: var(--fs-sm) var(--mono); }.markdown-body blockquote { margin-left: 0; border-left: 3px solid var(--line); padding-left: 12px; }
 .markdown-body table, .format-table { border-collapse: collapse; width: 100%; }
 .markdown-body td, .markdown-body th, .format-table td, .format-table th { padding: 6px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
-.format-table-wrap { overflow: auto; margin: 10px 0; max-height: 600px; }
+.format-scroll { overflow: auto; margin: 10px 0; max-height: 600px; }
 .format-table { font: var(--fs-sm)/1.5 var(--mono); table-layout: fixed; }
 .format-table th { font-weight: 500; overflow-wrap: anywhere; }
 .format-table td { white-space: pre-wrap; overflow-wrap: anywhere; }.format-table code { font: inherit; }
 .format-old { background: #e5484d10; }.format-new { background: #30a46c10; }
+/* A JSON tree: rows like the file list's folders, with the diff's colours and signs */
+.jt { padding: 3px; font: var(--fs-sm)/20px var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; }
+.jt-r {
+  display: flex;
+  align-items: flex-start;
+  min-height: 20px;
+  padding-right: 12px;
+  white-space: nowrap;
+  /* A faint line under each object or array a row is in, from its chevron down */
+  background-image: repeating-linear-gradient(to right, transparent 0 7px, var(--line2) 7px 8px, transparent 8px 14px);
+  background-size: calc(var(--d, 0) * 14px) 100%;
+  background-position: 18px 0;
+  background-repeat: no-repeat;
+  /* Only the rows in sight of the box are laid out: an expanded tree can have thousands. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 20px;
+}
+.jt-r[aria-expanded] { cursor: pointer; }
+.jt-r.add { background-color: var(--add-bg); }
+.jt-r.del { background-color: var(--del-bg); }
+.jt-sg { flex: none; width: 18px; text-align: center; color: var(--fg3); user-select: none; }
+.jt-r.add .jt-sg { color: var(--ok); }
+.jt-r.del .jt-sg { color: var(--bad); }
+.jt-r.mod .jt-sg { color: var(--st-m); }
+/* The page's chevron (uiIcon's), turning down while open; a mask, as a tree can have thousands of them */
+.jt-r .chev { flex: none; width: 14px; height: 20px; margin: 0 4px 0 calc(var(--d, 0) * 14px); }
+.jt-r[aria-expanded] .chev { background: var(--fg3); transition: transform 0.12s;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 3.5 4.5 4.5L6 12.5'/%3E%3C/svg%3E") center / 14px 14px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 3.5 4.5 4.5L6 12.5'/%3E%3C/svg%3E") center / 14px 14px no-repeat; }
+.jt-r[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.jt-r[aria-expanded]:hover .chev { background: var(--fg2); }
+.jt-k { flex: none; color: var(--sy-y); }
+.jt-i { flex: none; color: var(--fg3); }
+.jt-p { flex: none; margin-right: 8px; color: var(--fg3); }
+.jt-v { display: flex; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.jt-v > * { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.jt-old > *, .jt-new > * { border-radius: 2px; }
+.jt-old > * { background: var(--del-word); }
+.jt-new > * { background: var(--add-word); }
+.jt-v > .jt-to, .jt-v > .jt-n { flex: none; color: var(--fg3); }
+.jt-v > .jt-pv { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); }
+.jt-meta, .jt-more .jt-v { color: var(--fg3); }
+.jt-n { font-variant-numeric: tabular-nums; }
+/* Bytes as xxd shows them: an offset, sixteen bytes in hex in pairs, and as text, in rows like the diff's */
+.hx { padding: 3px 0; font: var(--fs-sm)/20px var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; }
+.hx-r { display: flex; width: max-content; min-width: 100%; min-height: 20px; padding-right: 12px; white-space: pre; }
+.hx-r.add { background: var(--add-bg); }
+.hx-r.del { background: var(--del-bg); }
+.hx-sg { flex: none; width: 18px; text-align: center; color: var(--fg3); user-select: none; }
+.hx-r.add .hx-sg { color: var(--ok); }
+.hx-r.del .hx-sg { color: var(--bad); }
+.hx-o { flex: none; width: 8ch; margin-right: 2ch; color: var(--fg3); }
+.hx-h { flex: none; width: 39ch; margin-right: 2ch; }
+.hx-t { flex: none; width: 16ch; color: var(--fg2); }
+.hx-r i { font-style: normal; border-radius: 2px; }
+.hx-r.del i { background: var(--del-word); }
+.hx-r.add i { background: var(--add-word); }
+/* What didn't change, folded as the diff folds it */
+.hx-fold { display: block; width: 100%; height: var(--ctl); padding: 0 12px; text-align: left; font: var(--fs-sm)/1 var(--sans); color: var(--fg2);
+  background: repeating-linear-gradient(135deg, var(--bg2) 0 6px, var(--bg) 6px 12px); border: 0; border-block: 1px dashed var(--line); cursor: pointer; }
+.hx-fold:hover { color: var(--accent); }
 @media (max-width: 700px) { .format-markdown-pair { grid-template-columns: minmax(0,1fr); } }
 
 /* Sticky on the left, so the comparison stays in view while long code lines scroll sideways. */
@@ -785,9 +844,11 @@ a.check:hover { background: var(--bg3); text-decoration: none; }
 }
 .side-head { padding: 12px 12px 10px; border-bottom: 1px solid var(--line2); display: flex; flex-direction: column; gap: 8px; }
 /* The sidebar scrolls as one, the Filters box and then the file list: no scroller inside another. The file list
-   draws the rows this scroller shows (renderTreeWindow). */
+   draws the rows this scroller shows (renderTreeWindow). Closed, the Filters box and the progress under it stay at the
+   top while the list scrolls under them. Open, the box can be taller than the pane, so it scrolls with the list. */
 .side-scroll { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; }
-.side-filters { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 8px; border-bottom: 1px solid var(--line2); }
+.side-filters { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 8px; border-bottom: 1px solid var(--line2); background: var(--bg2); }
+.side-filters:has(.facets[open]) { position: static; }
 .search-wrap { position: relative; }
 .search-wrap input {
   width: 100%;
@@ -1280,6 +1341,12 @@ table.mods .num { text-align: right; font-variant-numeric: tabular-nums; }
 .fb.drawn { overflow-x: auto; container-type: inline-size; }
 .fi { width: max-content; min-width: 100%; font: var(--fs-sm)/20px var(--mono); tab-size: 4; }
 .wrap .fi, .split .fi { width: auto; }
+@supports (contain-intrinsic-block-size: 1lh) {
+  body:not(.wrap) .row-block {
+    content-visibility: auto;
+    contain-intrinsic-block-size: calc(var(--rows) * 1lh);
+  }
+}
 .placeholder { color: var(--fg3); padding: 14px; font-size: var(--fs-md); }
 .placeholder .btn { margin-left: 8px; }
 .binary { padding: 12px 14px; color: var(--fg2); font-size: var(--fs-md); }
@@ -1307,6 +1374,9 @@ table.mods .num { text-align: right; font-variant-numeric: tabular-nums; }
 .shifted .r .sg { position: sticky; left: calc(var(--nw) * 2 + var(--scw) + 5px); z-index: 1; }
 .shifted .hh, .shifted .fold, .shifted .note, .shifted .lnote { position: sticky; left: 0; }
 .wrap .ln, .wrap .r .sc, .wrap .r .im, .wrap .r .sg { position: static; }
+.ln[data-lcov="hit"] { box-shadow: inset 3px 0 var(--ok); }
+.ln[data-lcov="partial"] { box-shadow: inset 3px 0 var(--accent); text-decoration: underline dashed; }
+.ln[data-lcov="miss"] { box-shadow: inset 3px 0 var(--bad); text-decoration: underline dotted; }
 .ln:hover { color: var(--accent); text-decoration: underline; }
 .sc {
   overflow: hidden;
@@ -2381,6 +2451,47 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
   #map-detail { max-width: 100%; }
 }
 
+#firmware-btn { justify-content: flex-start; }
+#firmware-count { margin-left: auto; font-size: var(--fs-sm); color: var(--fg2); font-variant-numeric: tabular-nums; }
+#firmware-dialog[open] { display: flex; flex-direction: column; width: min(840px, 100%); }
+#firmware-body { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#firmware-body h3 { font-size: var(--fs-md); margin: 16px 0 6px; }
+#firmware-body .fw-muted { color: var(--fg2); font-size: var(--fs-sm); }
+#firmware-body .fw-box { background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+#firmware-body .fw-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0; }
+#firmware-body .fw-row > * { min-width: 0; max-width: 100%; }
+#firmware-body lens-select, #firmware-body .lens-select-btn { max-width: 100%; }
+#firmware-body .lens-select-btn span { overflow: hidden; text-overflow: ellipsis; }
+#firmware-body .fw-bad { color: var(--bad); }
+#firmware-body pre, #firmware-body code { font: var(--fs-sm)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+#firmware-body summary { cursor: pointer; color: var(--accent); margin: 8px 0; }
+#firmware-body .fw-plot { display: flex; gap: 3px; align-items: stretch; height: 110px; margin: 12px 0; }
+#firmware-body .fw-bar { background: transparent; padding: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; flex: 1; min-width: 0; border: 0; color: var(--fg); cursor: pointer; }
+#firmware-body .fw-bar i { background: var(--accent); opacity: .7; width: 100%; min-height: 2px; border-radius: 3px 3px 0 0; }
+#firmware-body .fw-bar:hover i, #firmware-body .fw-bar[aria-pressed=true] i { opacity: 1; }
+#firmware-body .fw-bar.partial i { background: repeating-linear-gradient(45deg, var(--accent) 0 3px, transparent 3px 6px); }
+#firmware-body .fw-map { display: flex; flex-wrap: wrap; gap: 2px; }
+#firmware-body .fw-tile { background: var(--accent-bg); color: var(--accent); border: 0; padding: 6px; min-width: 0; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.fw-inline { position: sticky; left: 0; width: fit-content; max-width: min(94%, 75ch); margin: 4px 12px; padding: 5px 10px; white-space: normal; overflow-wrap: anywhere; background: var(--bg2); border-left: 2px solid var(--accent); color: var(--fg); font: var(--fs-sm)/1.5 var(--sans); user-select: none; }
+.fw-inline > strong, .fw-inline > span { display: block; }
+.fw-inline > span { color: var(--fg2); font-size: var(--fs-xs); }
+.fw-inline summary { cursor: pointer; }
+.fw-inline .fw-bad { color: var(--bad); }
+
+#firmware-body .fw-contribution { padding: 6px 0; border-top: 1px solid var(--line); }
+#firmware-body .fw-contribution p, #firmware-body .fw-contribution .fw-row { margin: 2px 0; }
+#firmware-body .fw-symbol {
+  width: 100%; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) auto; align-items: center;
+  gap: 12px; min-height: var(--ctl); padding: 0; background: transparent; border: 0; cursor: pointer; color: var(--fg);
+  font: inherit; text-align: left; font-variant-numeric: tabular-nums;
+}
+#firmware-body .fw-symbol code { white-space: normal; overflow-wrap: anywhere; }
+#firmware-body .fw-symbol:hover code { text-decoration: underline; }
+#firmware-body .fw-track { height: 8px; background: var(--bg2); border-radius: 2px; }
+#firmware-body .fw-track i { display: block; min-width: 1px; height: 100%; background: var(--accent); border-radius: inherit; }
+#firmware-body .fw-track i.shrink { background: var(--ok); }
+
 /* File icons */
 :where(.ico),.ic-file{--icl:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23818B98' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5'/%3E%3C/svg%3E");--icd:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236E7681' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5'/%3E%3C/svg%3E")}
 .ic-githubactions{--icl:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%232088FF'%3E%3Cpath d='M10.984 13.836a.5.5 0 0 1-.353-.146l-.745-.743a.5.5 0 1 1 .706-.708l.392.391 1.181-1.18a.5.5 0 0 1 .708.707l-1.535 1.533a.504.504 0 0 1-.354.146zm9.353-.147l1.534-1.532a.5.5 0 0 0-.707-.707l-1.181 1.18-.392-.391a.5.5 0 1 0-.706.708l.746.743a.497.497 0 0 0 .706-.001zM4.527 7.452l2.557-1.585A1 1 0 0 0 7.09 4.17L4.533 2.56A1 1 0 0 0 3 3.406v3.196a1.001 1.001 0 0 0 1.527.85zm2.03-2.436L4 6.602V3.406l2.557 1.61zM24 12.5c0 1.93-1.57 3.5-3.5 3.5a3.503 3.503 0 0 1-3.46-3h-2.08a3.503 3.503 0 0 1-3.46 3 3.502 3.502 0 0 1-3.46-3h-.558c-.972 0-1.85-.399-2.482-1.042V17c0 1.654 1.346 3 3 3h.04c.244-1.693 1.7-3 3.46-3 1.93 0 3.5 1.57 3.5 3.5S13.43 24 11.5 24a3.502 3.502 0 0 1-3.46-3H8c-2.206 0-4-1.794-4-4V9.899A5.008 5.008 0 0 1 0 5c0-2.757 2.243-5 5-5s5 2.243 5 5a5.005 5.005 0 0 1-4.952 4.998A2.482 2.482 0 0 0 7.482 12h.558c.244-1.693 1.7-3 3.46-3a3.502 3.502 0 0 1 3.46 3h2.08a3.503 3.503 0 0 1 3.46-3c1.93 0 3.5 1.57 3.5 3.5zm-15 8c0 1.378 1.122 2.5 2.5 2.5s2.5-1.122 2.5-2.5-1.122-2.5-2.5-2.5S9 19.122 9 20.5zM5 9c2.206 0 4-1.794 4-4S7.206 1 5 1 1 2.794 1 5s1.794 4 4 4zm9 3.5c0-1.378-1.122-2.5-2.5-2.5S9 11.122 9 12.5s1.122 2.5 2.5 2.5 2.5-1.122 2.5-2.5zm9 0c0-1.378-1.122-2.5-2.5-2.5S18 11.122 18 12.5s1.122 2.5 2.5 2.5 2.5-1.122 2.5-2.5zm-13 8a.5.5 0 1 0 1 0 .5.5 0 0 0-1 0zm2 0a.5.5 0 1 0 1 0 .5.5 0 0 0-1 0zm12 0c0 1.93-1.57 3.5-3.5 3.5a3.503 3.503 0 0 1-3.46-3.002c-.007.001-.013.005-.021.005l-.506.017h-.017a.5.5 0 0 1-.016-.999l.506-.017c.018-.002.035.006.052.007A3.503 3.503 0 0 1 20.5 17c1.93 0 3.5 1.57 3.5 3.5zm-1 0c0-1.378-1.122-2.5-2.5-2.5S18 19.122 18 20.5s1.122 2.5 2.5 2.5 2.5-1.122 2.5-2.5z'/%3E%3C/svg%3E");--icd:var(--icl)}
@@ -2433,12 +2544,17 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
         <label title="Only files with at least one line at or above the focus threshold"><input type="checkbox" id="only-focus"> Focus files only</label>
         <label><input type="checkbox" id="hide-reviewed"> Hide viewed</label>
       </div>
+      <button class="btn" id="firmware-btn" aria-haspopup="dialog" title="Inspect C source, target settings and firmware builds" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2"/><path d="M6 1v2m4-2v2M6 13v2m4-2v2M1 6h2m-2 4h2m10-4h2m-2 4h2M6 6h4v4H6z"/></svg>
+        C &amp; firmware <span id="firmware-count" aria-live="polite">Checking…</span>
+      </button>
       <button class="btn" id="analysis-btn" aria-haspopup="dialog" title="Inspect behavior and permission changes" hidden>
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="m11 11 3 3M4.5 7h1L7 5l1 4 1-2h1"/></svg>
         Analysis <span id="analysis-count" aria-live="polite">Checking…</span>
       </button>
     </div>
-    <!-- One scroller for the sidebar: the Filters box and the file list scroll together. -->
+    <!-- One scroller for the sidebar. The file list scrolls under the Filters box and the progress, which stay at its
+         top while the box is closed; open, the box scrolls with the list. -->
     <div class="side-scroll" id="side-scroll">
       <div class="side-filters">
         <!-- Clear sits over the summary's row, outside it, so it doesn't open or close the box and shows while it's closed. -->
@@ -2636,6 +2752,13 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
   </div>
   <div class="map-foot"><span id="map-detail" role="status"></span><span id="map-key"></span></div>
 </dialog>
+<dialog id="firmware-dialog" class="modal-card" aria-labelledby="firmware-title">
+  <div class="drawer-head">
+    <h2 id="firmware-title">C &amp; firmware</h2>
+    <button class="icon-btn" id="firmware-close" aria-label="Close firmware"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+  </div>
+  <div id="firmware-body" class="drawer-body"></div>
+</dialog>
 <dialog id="analysis-dialog" class="modal-card" aria-labelledby="analysis-title">
   <div class="drawer-head">
     <h2 id="analysis-title">Static analysis</h2>
@@ -2673,7 +2796,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
 <div class="toast" id="toast" hidden></div>
 <script id="data" type="application/json"></script>
 <script id="contents" type="application/x-ndjson"></script>
-<script src="security.data.js?v=e987b66a378d"></script>
+<script src="security.data.js?v=3eff2c8b697b"></script>
 
 <script>
 // All six views share the review's filtered files and path search. Keep the
@@ -3153,7 +3276,7 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
   // This is a diff-local index, not a package export resolver. Keep matching
   // conservative and bound signature continuation to the current hunk.
   const apiSource = f => !f.bin && f.kind !== "gen" && f.kind !== "test" && f.changed.length &&
-    /^(?:js|ts|go|swift|kotlin|rust|python|java|csharp|php)$/.test(f.lang);
+    /^(?:js|ts|go|swift|kotlin|rust|python|java|csharp|php|c)$/.test(f.lang);
   function declarationName(lang, text) {
     switch (lang) {
       case "js": case "ts":
@@ -3178,6 +3301,20 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
   const apiCache = new WeakMap();
   function declarations(f) {
     if (apiCache.has(f)) return apiCache.get(f);
+    if (f.lang === "c") {
+      const rows = [];
+      for (const change of f.c?.changes || []) {
+        const anchor = (d, side) => d && f.changed.find(l => l.t === side &&
+          (side === 2 ? l.o : l.n) >= d.start && (side === 2 ? l.o : l.n) <= d.end);
+        const from = anchor(change.before, 2), to = anchor(change.after, 1);
+        if (!from && !to) continue;
+        rows.push({f, name: change.name, old: change.before ? change.before.text.split("\n") : [],
+          now: change.after ? change.after.text.split("\n") : [], from, to,
+          kind: !change.before ? "added" : !change.after ? "removed" : "modified"});
+      }
+      if (f.c) apiCache.set(f, rows);
+      return rows;
+    }
     const symbols = new Map();
     function add(name, side, l, text) {
       if (!symbols.has(name)) symbols.set(name, {name, before: [], after: []});
@@ -3244,7 +3381,8 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
     const api = matches.filter(apiSource).flatMap(declarations);
     const kinds = Object.keys(apiKinds);
     if (!api.length) {
-      body.innerHTML = empty("No public declarations detected in these diff hunks.");
+      body.innerHTML = empty(matches.some(f => f.lang === "c" && (!f.c || f.c.partial)) ?
+        "No public declaration changes available. C source coverage is incomplete." : "No public declarations detected in these diff hunks.");
       return;
     }
     const selected = apiKind ? api.filter(r => r.kind === apiKind) : api;
@@ -3277,7 +3415,9 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
       `<strong>${groups.get(f).length}</strong>${bar(groups.get(f), groups.get(sorted[0]).length)}</a>`).join("");
     const reset = apiFile ? '<button class="link" data-reset-api>All files</button>' : "";
     body.innerHTML = `<section class="vis-main"><div class="vis-head">Public declarations${reset}</div><div class="vis-scroll vis-code">${groupsHTML}</div>` +
-      `<div class="vis-note">Inferred from the diff. Some exports may be missed.</div>${pager(rows.length, size)}</section>` +
+      `<div class="vis-note">${matches.some(f => f.lang === "c") ?
+        "C declarations use parsed snapshots; conditional compilation and target types are unresolved. " +
+          (matches.some(f => f.lang === "c" && (!f.c || f.c.partial)) ? "C source coverage is incomplete. " : "") : ""}Inferred from the diff. Some exports may be missed.</div>${pager(rows.length, size)}</section>` +
       list("Changes by file", `<div class="vis-summary">${bar(selected, selected.length)}<div class="vis-kinds">` +
         kinds.map(k => {
           const n = selected.filter(t => t.kind === k).length;
@@ -3376,7 +3516,16 @@ function changeMapData(files, tokens) {
     const path = old && f.old || f.path;
     const names = new Set(), uses = new Set(), imports = new Set(), changed = new Set();
     const info = {f, path, names, uses, imports};
-    if (!allowance) return info;
+    if (!allowance) { if (f.lang === "c") partial = true; return info; }
+    if (f.lang === "c") {
+      const doc = f.c?.[old ? "old" : "new"];
+      partial ||= !doc || !!f.c?.partial;
+      for (const name of doc?.names || []) names.add(name);
+      for (const name of doc?.uses || []) uses.add(name);
+      for (const include of doc?.includes || []) imports.add(include);
+      if (names.size) labels.set(f, [...names].slice(0, 3));
+      return info;
+    }
     const project = f.lang === "pbxproj";
     const matchNames = family(f) !== "js";
     const localImports = /^(?:c|cpp|objc|css|dart)$/.test(f.lang);
@@ -3444,7 +3593,7 @@ function changeMapData(files, tokens) {
     const allowance = code ? Math.min(160000, Math.floor(budget / 2)) : 0;
     const full = allowance ? f.content : null;
     const lines = full && full.length < allowance ? full.split("\n") : null;
-    if (code && (!allowance || !lines && f.st !== "A" && f.st !== "D")) partial = true;
+    if (code && f.lang !== "c" && (!allowance || !lines && f.st !== "A" && f.st !== "D")) partial = true;
     if (f.st !== "A" && f.st !== "C") before.push(scan(f, true, lines, allowance));
     if (f.st !== "D") after.push(scan(f, false, lines, allowance));
   }
@@ -3475,14 +3624,22 @@ function changeMapData(files, tokens) {
         if (side === before) edge.before ||= via;
         else edge.after ||= via;
       }
-      for (const spec of imports) {
+      for (const imported of imports) {
+        const spec = typeof imported === "string" ? imported : imported.path;
         const parts = path.split("/").slice(0, -1);
         for (const bit of spec.split("/")) {
           if (bit === ".." && parts.length) parts.pop();
           else if (bit !== ".") parts.push(bit);
         }
         const key = parts.join("/");
-        let target = paths.get(key);
+        let target = imported.angle ? null : paths.get(key);
+        if (!target && f.lang === "c") {
+          target = paths.get(spec);
+          if (!target) {
+            const matches = [...paths.keys()].filter(p => p.endsWith("/" + spec));
+            if (matches.length === 1) target = paths.get(matches[0]);
+          }
+        }
         if (!target && family(f) === "js") {
           const base = key.replace(web, "");
           target = modules.has(base) ? modules.get(base) : modules.get(base + "/index");
@@ -3942,9 +4099,10 @@ function createChangeMap({$, esc, plural, pathHTML, pathTerms, goFile, currentFi
       else choose(view);
     }
   }
-  function attributed() {
+  function attributed(cChanged) {
+    if (cChanged) { sample = null; hideMini(); }
     if (!dialog.open) return;
-    if (view === "timeline") choose(view);
+    if (view === "timeline" || cChanged && (view === "graph" || view === "api")) choose(view);
     else visuals.select(view, shown);
   }
   for (const root of [graph, mini]) {
@@ -3993,6 +4151,501 @@ function createChangeMap({$, esc, plural, pathHTML, pathTerms, goFile, currentFi
   $("#map-fit").addEventListener("click", () => zoom(0));
   search.addEventListener("input", render);
   return {open, explore, update, mark, attributed};
+}
+
+// Source and artifact work start independently. The selected record and
+// baseline are immutable IDs. Opening a view never resolves a branch again.
+function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural, fmt, BY_PATH, BY_OLD_PATH, rowsAt, pathHTML, byPath, changeRowsHTML, goFile, revealLine }) {
+  const button = $("#firmware-btn"), dialog = $("#firmware-dialog"), body = $("#firmware-body");
+  const count = $("#firmware-count");
+  const checks = new Map(), details = new Map();
+  let sides, report, tab = "Source", side = 1, base = "", metric = "flash", selected = "", filter = "*";
+  let message = "", page = 0, digestPage = 0;
+  const pending = new Map();
+  const unit = ["", ""];
+  button.hidden = false;
+  const list = a => a || [];
+  const muted = s => `<p class="fw-muted">${esc(s)}</p>`;
+  const box = html => `<div class="fw-box">${html}</div>`;
+  const row = html => `<div class="fw-row">${html}</div>`;
+  const btn = (key, value, text) => `<button class="btn" data-${key}="${esc(value)}">${esc(text)}</button>`;
+  const disclosure = (label, html) => html ? `<details><summary>${esc(label)}</summary>${html}</details>` : "";
+  const limits = a => list(a).map(muted).join("");
+  const pick = (id, name, choices, choice) => {
+    if (!choices.length) return "";
+    const sorted = [...choices].sort(([a],[b]) => Number(b === choice) - Number(a === choice));
+    return `<lens-select id="fw-${id}" aria-label="${name}">` + sorted.map(([v,t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("") + "</lens-select>";
+  };
+  const id = () => selected + ":" + base;
+  const build = key => report?.Builds?.[report.IDs.indexOf(key)];
+  function revisionEvidence(b) {
+    let html=muted(b.Commit || "Exact checkout unconfirmed · historical evidence only");
+    const v=b.Revision;
+    if (!v?.SHA) return html;
+    html+=muted("GitHub commit and committer time match the build manifest · "+b.RevisionHint);
+    if (v.Head) {
+      html+=muted("Merge parents · "+v.Base+" and "+v.Head);
+      if (v.SameTree) html+=muted("The merge and the PR head have identical Git trees. The build remains attributed to the merge.");
+    }
+    return html;
+  }
+  const label = b => [b.Kind, b.Release || (b.Branch !== b.Kind && b.Branch), b.Board, b.Component, b.Variant, b.Commit.slice(0,10) || b.RevisionHint, b.Run ? "#"+b.Run+"."+b.Attempt : b.Artifact].filter(Boolean).join(" · ");
+  async function get(part, params = {}, post = false) {
+    const query = new URLSearchParams({part, build: host.build, since: host.since || "", ...params});
+    const response = await fetch("/api/analysis/firmware?" + query, {
+      method: post ? "POST" : "GET", headers: {"X-Lens-Token": host.token, "Content-Type":"application/json"}
+    });
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || "Firmware unavailable");
+    return data;
+  }
+  function countSummary() {
+    const n = list(sides?.[1].Notes).length + list(sides?.[0].Notes).length;
+    const issues = list(report?.Deltas?.["Exact base"]).filter(d => d.Regression).length;
+    count.textContent = issues ? plural(issues, "regression") : selected ? "Build ready" : n ? plural(n, "note") : report && sides ? "Review" : message ? "Unavailable" : "Checking…";
+  }
+  function location(p, old, revision, repository, captured = false) {
+    if (!p.Path) return "";
+    const f = (old && BY_OLD_PATH.get(p.Path)) || BY_PATH.get(p.Path);
+    const text = p.Line ? (old ? "Old line " : "Line ") + p.Line : "Open file";
+    const title = esc(p.Path + (p.Line ? ":"+p.Line : ""));
+    const isDiff = revision == null || revision === (old ? report.Base : report.Head);
+    if (f && isDiff && (!p.Line || rowsAt(f,p.Line,p.Line,old?"old":"new").length))
+      return `<button class="link" data-fpath="${esc(f.path)}" data-line="${p.Line || 0}" data-old="${+old}" title="${title}">${text}</button>`;
+    if (captured && p.Line)
+      return `<button class="link" data-excerpt="${esc(p.Path)}" data-line="${p.Line}" data-side="${old?0:1}" title="${title}" aria-expanded="false">${text}</button>`;
+    if (revision && repository && !repository.startsWith("local/"))
+      return `<a target="_blank" rel="noreferrer" title="${title}" href="https://github.com/${esc(repository)}/blob/${revision}/${esc(p.Path.split("/").map(encodeURIComponent).join("/"))}${p.Line ? "#L"+p.Line : ""}">${text}</a>`;
+    return p.Line ? esc(text) : "";
+  }
+  function notes(items, old) {
+    const sourceLink = p => location(p,old,null,null,true);
+    return [...byPath(list(items), n => n.Path)].map(([name,group]) => `<div class="file-group">${pathHTML(name)}` +
+      group.map(n => box(row(sourceLink(n)+`<strong>${esc(n.Kind)}</strong>`)+`<code>${esc(n.Text)}</code>`+muted(n.Explanation)+
+        list(n.Related).filter(p => p.Path!==name || p.Line!==n.Line).map(p=>row(pathHTML(p.Path)+sourceLink(p)+`<code>${esc(p.Text)}</code>`)).join(""))).join("")+"</div>").join("");
+  }
+  async function excerpt(button) {
+    const {excerpt:path,line,side}=button.dataset;
+    const target=button.closest(".fw-row");
+    if (button.getAttribute("aria-expanded")==="true") {
+      button.setAttribute("aria-expanded","false");
+      target.nextElementSibling?.remove();
+      return;
+    }
+    const pre=document.createElement("pre");
+    pre.textContent="Reading captured lines…";
+    target.after(pre);
+    button.setAttribute("aria-expanded","true");
+    try {
+      const rows=await get("excerpt",{path,line,side});
+      pre.innerHTML=rows.map(p=>{
+        const code=esc(String(p.Line).padStart(4)+"  "+p.Text);
+        return p.Line===+line ? "<strong>"+code+"</strong>" : code;
+      }).join("\n");
+    } catch (e) { pre.textContent=e.message; }
+  }
+  // Only group observations by their actual diff hunk. A similarly named
+  // check elsewhere is not evidence that a removed check was replaced.
+  function sourceComparison() {
+    const hunks=new Map();
+    sides.forEach((s,i)=>{
+      for (const n of list(s.Notes)) {
+        const f=(!i && BY_OLD_PATH.get(n.Path)) || BY_PATH.get(n.Path);
+        const l=f && rowsAt(f,n.Line,n.Line,i?"new":"old")[0];
+        if (!l) continue;
+        const h=f.hunks[l.hi];
+        if (!hunks.has(h)) hunks.set(h,{path:f.path,rows:[new Map(),new Map()]});
+        hunks.get(h).rows[i].set(n.Line,n);
+      }
+    });
+    const groups=[...hunks.values()].filter(g=>g.rows.every(m=>m.size));
+    if (!groups.length) return "";
+    return disclosure("Compare changed expressions",groups.map(({path,rows})=>{
+      const [a,b]=rows.map(m=>[...m.values()].sort((x,y)=>x.Line-y.Line));
+      return box(row(pathHTML(path)+location(a[0],true)+location(b[0],false))+
+        changeRowsHTML(a.map(n=>n.Text),b.map(n=>n.Text)));
+    }).join(""));
+  }
+  function layoutComparison() {
+    const chosen = sides.map((s,i) => list(s.Units).find(u => u.Key === unit[i]));
+    if (chosen.some(u => !u)) return "";
+    const [a,b] = chosen;
+    const before = checks.get(a.Key), after = checks.get(b.Key);
+    if (!before?.Layouts || !after?.Layouts || a.File !== b.File) return "";
+    const changed = changeRowsHTML(before.Layouts,after.Layouts);
+    if (!changed || JSON.stringify(before.Layouts) === JSON.stringify(after.Layouts)) return "";
+    return disclosure("Changed record layouts",muted("Clang output for the two selected translation units. Check their targets and options before interpreting offsets.")+changed);
+  }
+  function source() {
+    if (!sides) return muted("Reading revision snapshots…");
+    const s = sides[side], units = list(s.Units);
+    const u = units.find(x => x.Key === unit[side]) || units[0];
+    let html = row([0,1].map((x) => `<button class="chip${x===side?" inc":""}" aria-pressed="${x===side}" data-side="${x}">${x?"After":"Before"}</button>`).join("")+
+      `<code>${esc(s.Revision || "Source unavailable")}</code>`);
+    html += limits(s.Limits);
+    if (u) {
+      unit[side] = u.Key;
+      const checked = checks.get(u.Key);
+      const touched = list(u.Headers).filter(path=>(side?BY_PATH:BY_OLD_PATH).has(path) || !side && BY_PATH.has(path));
+      html += "<h3>Translation unit and build variant</h3>" +
+        row(pick("unit","Translation unit",units.map(x=>[x.Key,[x.File,x.Board,x.Variant,x.Target,x.Config.slice(0,7)].filter(Boolean).join(" · ")]),u.Key)) +
+        box(row(`<strong>${esc([u.Compiler,u.CompilerID,u.Standard,u.Target,u.CPU,u.ABI,u.Optimization].filter(Boolean).join(" · "))}</strong>`)+
+        muted([u.Database,"directory "+u.Directory,...list(u.Defines),...list(u.Options)].join(" · "))+
+        (touched.length ? row("<strong>Changed headers</strong>"+touched.map(pathHTML).join("")) : "")+
+        disclosure("Include paths and captured headers", [...list(u.Quote),...list(u.Includes),...list(u.System),...list(u.Headers)].map(p=>row(pathHTML(p))).join(""))+
+        limits(u.Limits)+(u.Missing?.length ? muted("Missing or conditional includes · "+u.Missing.join(", ")) : "")+
+        (!u.Limits?.length && !checked ? btn("check",u.Key,"Check with Clang") : "")+
+        (checked ? muted([checked.Compiler,checked.Status].filter(Boolean).join(" · "))+
+          disclosure("Record layouts",list(checked.Layouts).map(x=>`<pre>${esc(x)}</pre>`).join(""))+
+          layoutComparison()+disclosure("Types, conversions and bindings",notes(checked.Notes,!side)) : ""));
+    }
+    const outputs=list(report?.Builds).filter(b=>b.Commit && b.Commit===s.Revision && b.Kind!=="merge" &&
+      (!u?.Board || b.Board===u.Board) && (!u?.Variant || b.Variant===u.Variant));
+    if (outputs.length) html+=disclosure(u?.Board && u.Variant ? "Builds for this revision, board and variant" : "Builds for this revision",
+      outputs.map(b=>row(btn("output",report.IDs[report.Builds.indexOf(b)],label(b)))).join(""));
+    html+="<h3>Changed expressions and checks</h3>"+muted("Source spellings include conditional branches. Follow related lines to check which path applies.")+sourceComparison();
+    return html + (notes(s.Notes,!side) || muted("No supported expressions found on this side."));
+  }
+  function tests() {
+    const functions=[], files=[], partial=[];
+    let executed=0, measured=0, added=0, taken=0, branches=0;
+    for (const f of BY_PATH.values()) {
+      if (f.lang!=="c") continue;
+      for (const fn of list(f.c?.functions)) {
+        if (!fn.new) continue;
+        const outcomes=list(f._evidence?.get(fn.line)?.Tests).filter(t=>t.Function===fn.name);
+        functions.push({Path:f.path,Line:fn.line,fn,outcomes,hit:functionHit(f,fn)});
+      }
+      if (!report?.Execution) continue;
+      const misses=[];
+      let hits=0;
+      for (const hunk of f.hunks) for (const l of hunk.lines) {
+        if (l.t!==1) continue;
+        added++;
+        const hit=f._execution?.Lines[l.n];
+        if (hit===true) hits++;
+        if (hit===false) misses.push(l.n);
+        const counts=f._execution?.Branches?.[l.n];
+        if (counts) {
+          taken+=counts.Hit;
+          branches+=counts.Total;
+          if (counts.Hit<counts.Total) partial.push({Path:f.path,Line:l.n,...counts});
+        }
+      }
+      measured+=hits+misses.length;
+      executed+=hits;
+      if (misses.length) files.push({path:f.path,misses});
+    }
+    let html="";
+    if (report?.Execution) {
+      const evidence=report.LocalCoverage?"Local LCOV · "+report.Head.slice(0,12):"LCOV · "+label(build(selected));
+      html+="<h3>Changed C lines</h3>"+muted(evidence)+
+        box(measured?`<strong>${fmt(executed)} of ${fmt(measured)} measured lines executed</strong>`:muted("No changed lines have execution counts."))+
+        (branches?muted(fmt(taken)+" of "+fmt(branches)+" reported branches taken."):"")+
+        (added>measured?muted(plural(added-measured,"added line")+" without counts, including any comments and declarations."):"")+
+        (report.Execution.Skipped?muted(plural(report.Execution.Skipped,"unmatched coverage record")+" skipped."):"");
+      if (partial.length) {
+        html+="<h3>Untaken branches</h3>";
+        for (const [path,items] of byPath(partial.slice(0,100),x=>x.Path)) {
+          html+=`<div class="file-group">${pathHTML(path)}`+items.map(x=>row(location(x,false)+
+            `<span>${fmt(x.Hit)} of ${fmt(x.Total)} taken</span>`)).join("")+"</div>";
+        }
+        if (partial.length>100) html+=muted("Showing the first 100 locations.");
+      }
+      if (files.length) html+="<h3>Lines with zero executions</h3>"+files.slice(0,100).map(({path,misses})=>
+        `<div class="file-group">${pathHTML(path)}`+row(misses.slice(0,25).map(Line=>location({Path:path,Line},false)).join("")+
+        (misses.length>25?muted(fmt(misses.length-25)+" more"):""))+"</div>").join("")+
+        (files.length>100?muted("Showing the first 100 files."):"");
+    }
+    if (functions.length) {
+      html+="<h3>New functions · "+fmt(functions.length)+"</h3>"+muted("Execution counts show which functions ran. A passing test requires a separate result.");
+      const groups=byPath(functions.slice(0,250),x=>x.Path);
+      for (const [path,items] of groups) {
+        html+=`<div class="file-group">${pathHTML(path)}`+items.map(x=>{
+          const status=x.hit===false?"Not executed":x.hit?"Executed":x.outcomes.length?"":"No test data";
+          return box(row(location(x,false)+`<code>${esc(x.fn.name)}</code><strong class="${x.hit===false?"fw-bad":""}">${status}</strong>`)+
+            x.outcomes.map(t=>row(`<span class="${t.Result==="failed"||t.Result==="uncovered"?"fw-bad":""}">${esc(t.Name)} · ${esc(t.Result)}</span>`)).join(""));
+        }).join("")+"</div>";
+      }
+      if (functions.length>250) html+=muted("Showing the first 250 functions.");
+    }
+    const issues=list(report?.Inline?.Issues);
+    if (issues.length) html+="<h3>Reported diagnostics</h3>"+issues.slice(0,100).map(x=>box(
+      row(pathHTML(x.Path)+location(x,false))+`<strong>${esc(x.Tool||x.ID)}</strong> · ${esc(x.Text)}`)).join("")+
+      (issues.length>100?muted("Showing the first 100 diagnostics."):"");
+    return html;
+  }
+
+  function builds() {
+    if (!report) return muted("Looking for compatible firmware…");
+    const choices=list(report.Choices), loaded=new Set(list(report.Loaded));
+    let html=row(btn("refresh",1,"Refresh builds")+`<span class="fw-muted">${esc(report.Head?.slice(0,12))}</span>`)+limits(report.Limits);
+    if (report.Catalog) html+=row(btn("catalog",1,"Import local history")+muted("Verify cached reports and images · up to 128 MiB"));
+    if (report.IDs?.length) html+=row(pick("build","Current build",[...(!selected?[["","Select a build"]]:[]),...report.IDs.map(key=>[key,label(build(key))])],selected));
+    if (selected) {
+      const b=build(selected);
+      html+=box(`<strong>${esc(label(b))}</strong>`+muted([b.Toolchain,b.Optimization,b.Config,b.Workflow,b.Artifact].join(" · "))+
+        (!b.Run || b.Repository.startsWith("local/") ? "" : `<a target="_blank" rel="noreferrer" href="https://github.com/${esc(b.Repository)}/actions/runs/${b.Run}/attempts/${b.Attempt}">Open workflow attempt</a>`)+
+        disclosure("Build provenance",revisionEvidence(b)+muted("Image SHA-256 · "+b.Digest)+muted([b.Time,b.Analyzer,b.Adapter].join(" · "))));
+      if (b.Run && !b.Repository.startsWith("local/") && choices.some(c=>loaded.has(c.ID)&&c.Run===b.Run&&c.Name===b.Artifact)) {
+        html+=row(btn("earlier",1,"Load earlier builds")+muted("Up to five matching archives · 64 MiB total"));
+      }
+      for (const [k,v] of Object.entries(report.Defaults || {})) {
+        const a=build(v);
+        html+=box(row(`<strong>${esc(k)}</strong> ${esc(label(a))}`+btn("compare",v,"Compare"))+
+          list(report.Deltas[k]).map(d=>row(`<span class="${d.Regression?"fw-bad":""}">${esc(d.Name)} · ${esc(d.Removed?"Removed (was "+d.Before+")":d.After)}</span>`)).join(""));
+      }
+    }
+    const groups=new Map();
+    for (const key of list(report.IDs)) {
+      const b=build(key);
+      if (b.Kind==="merge") continue;
+      const fields=[b.Board,b.Component,b.Variant,b.Config,b.Analyzer,b.Adapter];
+      const group=JSON.stringify(fields);
+      if (!groups.has(group)) groups.set(group,{key,fields,n:0});
+      groups.get(group).n++;
+    }
+    const trends=[...groups.values()].filter(g=>g.n>1).sort((a,b)=>b.n-a.n);
+    if (trends.length) html+="<h3>Available trends</h3>"+trends.map(g=>row(
+      `<span>${esc(g.fields.join(" · "))}</span>`+btn("history",g.key,"View "+plural(g.n,"build")))).join("");
+    if (choices.length) html+="<h3>Discovered artifacts</h3>"+choices.map(c=>row(`<span>${esc(c.Name)} · ${esc(c.Commit.slice(0,10))} · ${fmt(c.Bytes)} B</span>`+
+      (loaded.has(c.ID) ? "Loaded" : c.Expired ? "Expired" : c.Bytes>32*1024*1024 ? "Too large" : btn("import",c.ID,"Load")))).join("");
+    if (report.Older) html+=row(btn("older",1,"Find older artifacts"));
+    return html;
+  }
+  function trend() {
+    const history=list(report.History);
+    if (!history.length) return muted("No compatible history for this target.");
+    const keys=[...new Set(history.flatMap(p=>Object.keys(p.Metrics)))].sort();
+    if (!keys.length) return muted("No size measurements available.");
+    if (!keys.includes(metric)) metric=keys[0];
+    const points=history.slice(0,48).reverse(), max=Math.max(1,...points.map(p=>p.Metrics[metric]||0));
+    const name=p=>[p.Release||p.Kind,p.Commit.slice(0,10),new Date(p.Time*1000).toISOString().slice(0,10),p.Metrics[metric]==null?"Gap":fmt(p.Metrics[metric])+" B",p.Partial?.includes(metric)?"partial estimate":""].filter(Boolean).join(" · ");
+    const delta=(p,previous)=>{
+      const x=p.Metrics[metric], y=previous?.Metrics[metric];
+      if (x==null || y==null || p.Partial?.includes(metric) || previous.Partial?.includes(metric)) return "";
+      const d=x-y;
+      return (d>0?"+":"")+fmt(d)+" B"+(y>0?" ("+(d>0?"+":"")+(100*d/y).toFixed(1)+"%)":"");
+    };
+    const growth=points.map((p,i)=>({p,prev:points[i-1],change:p.Metrics[metric]-points[i-1]?.Metrics[metric]}))
+      .filter(x=>x.change>0&&!x.p.Partial?.includes(metric)&&!x.prev.Partial?.includes(metric)).sort((a,b)=>b.change-a.change)[0];
+    return row(pick("metric","Trend metric",keys.map(k=>[k,k]),metric))+
+      muted(label(build(selected)))+
+      (growth?box(row("<strong>Largest recorded increase</strong> "+esc(delta(growth.p,growth.prev))+
+        `<button class="btn" data-pair="${esc(growth.p.ID)}" data-from="${esc(growth.prev.ID)}">Inspect change</button>`)+muted(name(growth.prev)+" → "+name(growth.p))):"")+
+      muted("Recorded builds, oldest first. Stripes indicate partial stack estimates. Select a build to compare it.")+
+      '<div class="fw-plot">'+points.map(p=>`<button class="fw-bar${p.Partial?.includes(metric)?" partial":""}" title="${esc(name(p))}" aria-label="${esc(name(p))}" aria-pressed="${base===p.ID}" data-compare="${p.ID}">${p.Kind==="release"?"R":p.Kind==="main"?"M":""}${p.Metrics[metric]==null?"–":`<i style="height:${Math.max(1,90*p.Metrics[metric]/max)}%"></i>`}</button>`).join("")+
+      "</div>"+history.map((p,i)=>row(btn("compare",p.ID,name(p))+muted(delta(p,history[i+1]))+(!p.URL || build(p.ID).Repository.startsWith("local/") ? "" : `<a href="${esc(p.URL)}" target="_blank" rel="noreferrer">Run</a>`)+muted(p.Toolchain+" "+p.Optimization))).join("");
+  }
+
+
+  function symbolContributors(d,link) {
+    const up=list(d.Comparison.Increases), down=list(d.Comparison.Decreases);
+    if (!up.length && !down.length) return "";
+    const scale=Math.max(up[0]?.Change||0, -(down[0]?.Change||0));
+    const sizes=n=>n==null?"absent":fmt(n)+" B";
+    const render=(x)=>{
+      const diff=(x.Change>0?"+":"")+fmt(x.Change)+" B";
+      const detail=[x.Section,sizes(x.Before)+" → "+sizes(x.After)].join(" · ");
+      const key=["symbol",x.Path,x.Scope,x.Name].join("/");
+      const title="History for "+x.Name+" · "+detail;
+      return `<div class="fw-contribution">
+        <button class="fw-symbol" data-series="${esc(key)}" title="${esc(title)}">
+          <code>${esc(x.Name)}</code>
+          <span class="fw-track"><i class="${x.Change<0?"shrink":""}" style="width:${100*Math.abs(x.Change)/scale}%"></i></span>
+          <strong>${esc(diff)}</strong>
+        </button>${muted(detail)}${link(x,x.After==null?d.Baseline?.Build:d.Current.Build)}</div>`;
+    };
+    return "<h3>Largest symbol changes</h3>"+muted("Select a bar for its history. Symbols can share space, so their changes may differ from region totals.")+
+      up.map(render).join("")+down.map(render).join("");
+  }
+
+  function changes() {
+    const d=details.get(id()), history=list(report.History);
+    const select=row(pick("base","Pinned baseline",[["","No baseline"],...history.filter(p=>p.ID!==selected).map(p=>[p.ID,label(build(p.ID))])],base));
+    if (!d) return select+muted("Loading comparison…");
+    const r=d.Current, b=r.Build;
+    const link=(x,a)=>x.Path&&a ? row(pathHTML(x.Path)+(a.Commit?location(x,a.Commit===report.Base,a.Commit,a.Repository):"")) : "";
+    let html=select+muted("Current · "+label(b))+limits(r.Limits)+limits(d.Comparison.Limits);
+    if (d.Baseline) {
+      const a=d.Baseline.Build;
+      html+=disclosure("Baseline evidence",revisionEvidence(a)+
+        muted([a.Time,a.Config,a.Toolchain,a.Optimization,a.Workflow,a.Artifact].join(" · "))+
+        muted("Image SHA-256 · "+a.Digest)+limits(d.Baseline.Limits));
+    }
+    const delta=list(d.Comparison.Changes);
+    const digests=list(d.Comparison.DigestChanges);
+    const renderDelta=x=>box(`<strong class="${x.Regression?"fw-bad":""}">${esc(x.Kind)} · ${esc(x.Name)}</strong>`+
+      changeRowsHTML(x.Before?[x.Before]:[],x.After?[x.After]:[])+link(x,x.Removed?d.Baseline?.Build:b));
+    const groups=[["Regressions",delta.filter(x=>x.Regression)],["Other changes",delta.filter(x=>!x.Regression && x.Kind!=="instruction")],["Instruction changes",delta.filter(x=>x.Kind==="instruction")]];
+    for (const [title,items] of groups) {
+      if (title==="Other changes") html+=symbolContributors(d,link);
+      if (!items.length) continue;
+      html+=`<h3>${title} · ${fmt(items.length)}</h3>`;
+      const start=Math.min(page*50,Math.floor((items.length-1)/50)*50);
+      html+=items.slice(start,start+50).map(renderDelta).join("");
+    }
+    const pages=Math.ceil(Math.max(...groups.map(x=>x[1].length))/50);
+    if (pages>1) html+=row((page?btn("page",page-1,"Previous"):"")+(page+1<pages?btn("page",page+1,"Next"):""));
+    if (digests.length) {
+      const start=digestPage*50;
+      const controls=digests.length>50 ? row((start ? btn("digest-page",digestPage-1,"Previous") : "")+
+        `<span>${fmt(start+1)}–${fmt(Math.min(start+50,digests.length))} of ${fmt(digests.length)}</span>`+
+        (start+50<digests.length ? btn("digest-page",digestPage+1,"Next") : "")) : "";
+      html+=disclosure("Same-size symbols with changed bytes · "+fmt(digests.length),
+        muted("Size and section stayed the same. Relinking can change addresses in the image.")+
+        controls+digests.slice(start,start+50).map(renderDelta).join(""));
+    }
+    if (d.Baseline && !delta.length && !digests.length) html+=muted(d.Comparison.Limits?.length || r.Limits?.length || d.Baseline.Limits?.length ?
+      "No differences established. Some evidence is unavailable or incomplete." : "No differences in comparable evidence.");
+    html+="<h3>Memory</h3>"+list(r.Regions).map(x=>row(`<strong>${esc(x.Space)} · ${esc(x.Name)}</strong> ${fmt(x.Used)} B`+
+      (x.Capacity==null?" · capacity unknown":` / ${fmt(x.Capacity)} B · `+(x.Used>x.Capacity ?
+        `<strong class="fw-bad">${fmt(x.Used-x.Capacity)} B over</strong>` : `${fmt(x.Capacity-x.Used)} B free`)))).join("")+
+      row(Object.entries(r.Sections||{}).map(([k,n])=>`<span>${esc(k)} · ${fmt(n)} B</span>`).join(""));
+    const symbols=list(r.Symbols), files=new Map();
+    for (const x of symbols) files.set(x.Path,(files.get(x.Path)||0)+x.Bytes);
+    if (symbols.length) {
+      const tiles=[...files].sort((a,b)=>b[1]-a[1]).slice(0,32);
+      html+="<h3>Attributed symbols</h3>"+muted("Select a file to see its symbols. Aliases can overlap. Equal sizes alone do not establish equal code.")+
+        '<div class="fw-map">'+tiles.map(([path,n])=>`<button class="fw-tile" style="flex:${n} 1 5%" data-filter="${esc(path)}" title="${esc(path||"Unknown source")} · ${fmt(n)} B">${esc(path||"Unknown")} · ${fmt(n)}</button>`).join("")+"</div>"+
+        row(pick("filter","Filter symbols",[["*","All files"],...[...files.keys()].map(p=>[p,p||"Unknown source"])],filter))+(filter&&filter!=="*"?btn("series","file/"+filter,"File history"):"")+
+        disclosure("Source and symbol sizes", symbols.filter(x=>filter==="*"||filter===x.Path).sort((a,b)=>b.Bytes-a.Bytes).slice(0,200).map(x=>row(`<code>${esc(x.Name)}</code> ${fmt(x.Bytes)} B · ${esc(x.Scope)} · ${esc(x.Section)}`+link(x,b)+btn("series",["symbol",x.Path,x.Scope,x.Name].join("/"),"Trend"))).join(""));
+    }
+    if (r.Stacks?.length) html+="<h3>Stack paths</h3>"+muted("Estimates from reported frames. Partial paths cannot establish an upper bound or stack safety.")+
+      r.Stacks.map(x=>{
+        const frames=list(x.Frames), bytes=x.Depth??frames.reduce((n,f)=>n+(f.Bytes||0),0);
+        const partial=!x.Complete||x.Recursive||x.Unresolved?.length||!frames.length||frames.some(f=>!f.Origin||f.Bytes==null);
+        return box(`<strong>${esc(x.Context)} · ${esc(x.Name)}</strong> · ${x.Depth!=null||frames.some(f=>f.Bytes!=null)?fmt(bytes)+" B":"Unknown"}${x.Allocation!=null?" / "+fmt(x.Allocation)+" B allocated":""} · ${partial?"Partial":"Reported complete"}`+
+          (x.Recursive?muted("Recursion reported"):"")+(x.Unresolved?.length?muted("Unresolved · "+x.Unresolved.join(", ")):"")+
+          disclosure("Frame evidence",frames.map(f=>row(`<code>${esc(f.Name)}</code> ${f.Bytes==null?"Unknown":fmt(f.Bytes)+" B"} · ${esc(f.Origin||"Unknown origin")}`)).join("")));
+      }).join("");
+    if (r.Package) html+="<h3>Package</h3>"+box(esc(r.Integrity)+" · "+esc(r.Signature)+muted("Debug · "+(r.Package.Debug??"unknown")+" · Hardware · "+(r.Package.Hardware?.join(", ")||"unknown"))+muted("SHA-256 · "+r.Package.Digest));
+    const issues=record=>list(record?.Issues).map(x=>box(esc(x.Tool||x.ID)+" · "+esc(x.Text)+link(x,record.Build))).join("");
+    return html+disclosure("Function tests",list(r.Tests).map(t=>row(esc([t.Function,t.Name,t.Result].join(" · "))+link(t,b))).join(""))+
+      disclosure("Platform entries and protocol values",list(r.Entries).map(e=>row(`<strong>${esc(e.Kind)} · ${esc(e.Group)}</strong> ${esc([e.Name,e.Value,e.Handler].filter(Boolean).join(" · "))}`+link(e,b))).join(""))+
+      disclosure("All current findings",issues(r))+disclosure("Existing baseline findings",issues(d.Baseline))+
+      disclosure("Artifact identity",muted("Archive SHA-256 · "+r.ArchiveDigest)+muted("Schema "+r.Schema+" · "+(r.ArtifactID||"Local import")));
+  }
+  function draw() {
+    countSummary();
+    if (!dialog.open) return;
+    const hasTests=report?.Execution || report?.Inline?.Issues?.length || [...BY_PATH.values()].some(f=>f.c?.functions?.some(fn=>fn.new));
+    const tabs=["Source",...(hasTests?["Tests"]:[]),"Builds",...(selected?["Changes","History"]:[])];
+    if (!tabs.includes(tab)) tab="Builds";
+    const scroll=body.scrollTop;
+    const open = new Set([...body.querySelectorAll("details[open] > summary")].map(s=>s.textContent));
+    body.innerHTML='<div class="analysis-filters">'+tabs.map(t=>`<button class="chip${t===tab?" inc":""}" aria-pressed="${t===tab}" data-tab="${t}">${t}</button>`).join("")+"</div>"+
+      (pending.size?muted("Working…"):"")+(message?muted(message):"")+({Source:source,Tests:tests,Builds:builds,Changes:changes,History:trend})[tab]();
+    for (const summary of body.querySelectorAll("details > summary")) if (open.has(summary.textContent)) summary.parentElement.open=true;
+    body.scrollTop=scroll;
+  }
+  async function load(part, params = {}, {compareFrom, showHistory} = {}) {
+    const group = part==="check" ? params.key : part==="details" ? "details" : "history";
+    const token = Symbol();
+    pending.set(group,token);
+    message=""; draw();
+    try {
+      const result=await get(part,params,["refresh","import","check","older","catalog","earlier"].includes(part));
+      if (token!==pending.get(group)) return;
+      if (part==="check") checks.set(params.key,result);
+      else if (part==="series") {
+        if (selected!==params.selected) return;
+        for (const p of list(report.History)) {
+          for (const k of Object.keys(p.Metrics)) if (k.startsWith("file/")||k.startsWith("symbol/")) delete p.Metrics[k];
+          if (Object.hasOwn(result,p.ID)) p.Metrics[params.metric]=result[p.ID];
+        }
+        if (!Object.keys(result).length) {
+          message="No unambiguous measurements for this series.";
+          return;
+        }
+        metric=params.metric;
+        navigate("History");
+      }
+      else if (part==="details") {
+        if (details.size>=4) details.delete(details.keys().next().value);
+        details.set(params.selected+":"+params.base,result);
+      }
+      else {
+        const keep=selected===result.Selected && part!=="refresh";
+        // Settings and imported coverage can change independently of the
+        // image digest. Never reuse an earlier comparison after a refresh.
+        if (part==="refresh" || part==="catalog") {
+          details.clear();
+          pending.delete("details");
+        }
+        report=result; selected=result.Selected;
+        if (!keep || base && !list(report.IDs).includes(base)) {
+          base=report.Defaults?.["Exact base"] || report.Defaults?.["Merge base"] || "";filter="*";page=digestPage=0;
+        }
+        setFirmwareEvidence(report.Inline,selected?label(build(selected)):"", report.Execution,report.LocalCoverage?"Local LCOV":"LCOV");
+        if (showHistory && selected) { metric="flash"; navigate("History"); }
+        if (compareFrom && list(report.History).some(p=>p.ID===compareFrom)) {
+          base=compareFrom; navigate("Changes");
+        } else if (tab==="Changes" && selected && !details.has(id())) {
+          load("details",{selected,base});
+        }
+      }
+    } catch(e) { if (token===pending.get(group)) message=e.message; }
+    finally { if (token===pending.get(group)) {pending.delete(group); draw();} }
+  }
+  function navigate(t) {
+    tab=t; body.scrollTop=0; page=digestPage=0;
+    if (tab==="Changes" && !details.has(id())) load("details",{selected,base});
+    else draw();
+  }
+  body.addEventListener("change",e=>{
+    const v=e.target.value;
+    switch(e.target.id){
+      case "fw-unit": unit[side]=v;break;
+      case "fw-build": return load("history",{selected:v});
+      case "fw-base": base=v;return navigate("Changes");
+      case "fw-metric":metric=v;break;
+      case "fw-filter":filter=v;break;
+      default:return;
+    }
+    draw();
+  });
+  body.addEventListener("click",e=>{
+    const control=e.target.closest("button"), d=control?.dataset;
+    if (!d) return;
+    if (d.excerpt) return excerpt(control);
+    if (d.tab) return navigate(d.tab);
+    if (d.output) {
+      navigate("Builds");
+      return load("history",{selected:d.output});
+    }
+    if (d.check) return load("check",{key:d.check});
+    if (d.import) return load("import",{id:d.import,selected});
+    if (d.refresh) return load("refresh");
+    if (d.earlier) return load("earlier",{selected});
+    if (d.older) return load("older",{selected});
+    if (d.catalog) return load("catalog",{selected});
+    if (d.series) return load("series",{selected,metric:d.series});
+    if (d.history) return load("history",{selected:d.history},{showHistory:true});
+    if (d.pair) return load("history",{selected:d.pair},{compareFrom:d.from});
+    if (d.compare) {
+      if (d.compare===selected) return navigate("Builds");
+      base=d.compare;return navigate("Changes");
+    }
+    if (d.fpath) {
+      const f=BY_PATH.get(d.fpath), l=rowsAt(f,+d.line,+d.line,+d.old?"old":"new")[0];
+      dialog.close();goFile(f);if(l)revealLine(f,l.hi,l.li,false);
+      return;
+    }
+    if (d.side!=null) side=+d.side;
+    else if (d.digestPage!=null) digestPage=+d.digestPage;
+    else if (d.page!=null) {page=+d.page;body.scrollTop=0;}
+    else if (d.filter!=null) filter=d.filter;
+    else return;
+    draw();
+  });
+  $("#firmware-close").onclick=()=>dialog.close();
+  button.onclick=()=>{dialog.showModal();draw();};
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    get("source").then(result=>{sides=result;draw();}).catch(e=>{message=e.message;draw();});
+    load("history");
+  }));
+  return draw;
 }
 
 // The diff keeps its original markup. Resolve a UTF-16 column only on
@@ -4261,7 +4914,7 @@ function symbolInspector(host, {esc, tokenizeFile, tokens, paint, mainEl, fileAt
     const p = result.preview;
     const kind = point.peek ? "Usage" : result.resolved ? "Declaration" : groups.Declarations ? "Multiple declarations" : "No local declaration";
     const path = esc(p.path) + ":" + p.line;
-    const info = result.inferred ? point.name + ": " + result.inferred : family === "js" ? result.info : "";
+    const info = result.inferred ? point.name + ": " + result.inferred : family === "js" || family === "c" ? result.info : "";
     let action = "";
     if (current.checkFailed) {
       action = '<span role="status" title="This folder could not be checked as a standalone module. Showing syntax matches.">Type check unavailable</span>';
@@ -4322,8 +4975,8 @@ function symbolInspector(host, {esc, tokenizeFile, tokens, paint, mainEl, fileAt
     const target = locate(p, side);
     show.hidden = !target;
     show.onclick = target && (() => { close(); target(); });
-    const mode = current.family === "js" ? "TypeScript" : result.confirmed ? "Swift compiler" : "Possible matches";
-    const method = current.family === "js" ? "TypeScript · local sources and standard library" :
+    const mode = current.family === "c" ? "C syntax" : current.family === "js" ? "TypeScript" : result.confirmed ? "Swift compiler" : "Possible matches";
+    const method = current.family === "c" ? "Syntax only; conditional compilation and target types unresolved" : current.family === "js" ? "TypeScript · local sources and standard library" :
       result.checked ? `Swift checked ${result.checked} file${result.checked === 1 ? "" : "s"} in this folder. ` +
         (result.confirmed ? "Declaration matched by compiler ID." : "Navigation uses syntax.") : "Syntax only";
     const count = result.count + (result.count === 1 ? " file" : " files");
@@ -4426,9 +5079,300 @@ function symbolInspector(host, {esc, tokenizeFile, tokens, paint, mainEl, fileAt
   return {supports, click, choose, key};
 }
 
-// Format-specific summaries supplement the source diff and use text-only values.
+// A binary file's versions as xxd shows bytes: each row an offset, sixteen bytes in hex in pairs, and those bytes as
+// text. The versions are lined up the way a diff lines up lines, so a byte put in or taken out is one change and not
+// a change to every byte after it. A changed row shows before (−) and after (+), with the bytes that changed marked,
+// and what didn't change is folded.
+const HexDiff = (() => {
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const ROW = 16, CONTEXT = 2, FIRST = 400, MORE = 400, UNFOLD = 256;
+  const HEX = Array.from({length: 256}, (_, i) => i.toString(16).padStart(2, '0'));
+  const CHAR = Array.from({length: 256}, (_, i) => i >= 0x20 && i < 0x7f ? esc(String.fromCharCode(i)) : '.');
+  const count = n => n.toLocaleString('en');
+  const bytesText = n => `${count(n)} ${n === 1 ? 'byte' : 'bytes'}`;
+
+  // Both versions' bytes, from the page's base64, once. A side the file doesn't have is null.
+  function bytesOf(file) {
+    if (file._bytes) return file._bytes;
+    const b = file.formatted?.bytes || {};
+    const decode = text => {
+      if (text == null) return null;
+      const raw = atob(text), out = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+      return out;
+    };
+    return file._bytes = {old: decode(b.old), new: decode(b.new)};
+  }
+  const has = file => !!file.formatted?.bytes;
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Lining the versions up
+
+  // What changed from a to b, in order: each change takes da bytes out of a at a and puts db bytes of b in at b, and
+  // the bytes between two changes are the same. The shortest such list (Myers) when it is quick to find; when it
+  // isn't, bytes are compared at the same offsets, which lines up changes made in place, and lined is false when the
+  // versions' lengths differ too.
+  function align(a, b) {
+    const n = a.length, m = b.length;
+    let s = 0, e = 0;
+    while (s < n && s < m && a[s] === b[s]) s++;
+    while (e < n - s && e < m - s && a[n - 1 - e] === b[m - 1 - e]) e++;
+    const N = n - s - e, M = m - s - e;
+    if (!N && !M) return {changes: [], lined: true};
+    if (!N || !M) return {changes: [{a: s, da: N, b: s, db: M}], lined: true};
+    const changes = shortest(a, b, s, N, M);
+    return changes ? {changes: joined(changes, a, b), lined: true} : {changes: inPlace(a, b, s, N, M), lined: N === M};
+  }
+
+  // A shortest list can split one change around a byte that happens to match, as eight bytes taken out showing as
+  // six and two. A run of bytes only taken out, or only put in, slides along while the byte it gives up is the one
+  // it takes on; two changes a few bytes apart join when one can slide up to the other.
+  function joined(changes, a, b) {
+    const out = [];
+    for (const next of changes) {
+      const prev = out[out.length - 1];
+      if (prev) {
+        const gap = next.a - prev.a - prev.da;
+        if (gap > 0 && gap <= 8) {
+          // The bytes a run of one side (bytes, from at, length) would give up and take on, sliding by gap.
+          const slides = (bytes, at, length, by) => {
+            for (let k = 1; k <= Math.abs(by); k++) {
+              const give = by < 0 ? at + length - k : at + k - 1, take = by < 0 ? at - k : at + length + k - 1;
+              if (bytes[give] !== bytes[take]) return false;
+            }
+            return true;
+          };
+          const pure = c => c.da === 0 ? [b, c.b, c.db] : c.db === 0 ? [a, c.a, c.da] : null;
+          if (pure(next) && slides(...pure(next), -gap)) { next.a -= gap; next.b -= gap; }
+          else if (pure(prev) && slides(...pure(prev), gap)) { prev.a += gap; prev.b += gap; }
+        }
+        if (next.a === prev.a + prev.da && next.b === prev.b + prev.db) { prev.da += next.da; prev.db += next.db; continue; }
+      }
+      out.push({...next});
+    }
+    return out;
+  }
+
+  // The move into diagonal k at step d, from the furthest points of step d - 1 (get): down from k + 1, a byte put in,
+  // or right from k - 1, a byte taken out, whichever gets further without leaving the versions. Null when neither
+  // can.
+  function move(get, k, d, N, M) {
+    const right = k > -d ? get(k - 1) : -1, down = k < d ? get(k + 1) : -1;
+    const rightOK = right >= 0 && right < N, downOK = down >= 0 && down - k <= M;
+    if (downOK && (!rightOK || right < down)) return {x: down, down: true};
+    return rightOK ? {x: right + 1, down: false} : null;
+  }
+  const MAX_D = 1000, MAX_WORK = 2e7;
+  function shortest(a, b, s, N, M) {
+    const limit = Math.min(N + M, MAX_D), off = limit + 1, V = new Int32Array(2 * limit + 3).fill(-1), trace = [];
+    const get = k => V[off + k];
+    let work = 0;
+    for (let d = 0; d <= limit; d++) {
+      trace.push(V.slice(off - d - 1, off + d + 2));
+      for (let k = -d; k <= d; k += 2) {
+        const step = d === 0 ? {x: 0} : move(get, k, d, N, M);
+        if (!step) { V[off + k] = -1; continue; }
+        let x = step.x, y = x - k;
+        const from = x;
+        while (x < N && y < M && a[s + x] === b[s + y]) { x++; y++; }
+        work += x - from + 1;
+        V[off + k] = x;
+        if (x === N && y === M) return walkBack(trace, d, N, M, s);
+      }
+      if (work > MAX_WORK) return null;
+    }
+    return null;
+  }
+  // The changes on the way to (N, M), from the furthest points each step reached.
+  function walkBack(trace, D, N, M, s) {
+    const same = [];
+    let x = N, y = M;
+    for (let d = D; d > 0; d--) {
+      const T = trace[d], k = x - y, step = move(j => T[j + d + 1], k, d, N, M);
+      const mx = step.x, my = mx - k;
+      if (x > mx) same.push([mx, my, x - mx]);
+      if (step.down) { x = mx; y = my - 1; } else { x = mx - 1; y = my; }
+    }
+    if (x > 0) same.push([0, 0, x]);
+    const changes = [];
+    let cx = 0, cy = 0;
+    for (const [sx, sy, length] of same.reverse()) {
+      if (sx > cx || sy > cy) changes.push({a: s + cx, da: sx - cx, b: s + cy, db: sy - cy});
+      cx = sx + length;
+      cy = sy + length;
+    }
+    if (cx < N || cy < M) changes.push({a: s + cx, da: N - cx, b: s + cy, db: M - cy});
+    return changes;
+  }
+  function inPlace(a, b, s, N, M) {
+    const changes = [], L = Math.min(N, M);
+    for (let i = 0; i < L;) {
+      if (a[s + i] === b[s + i]) { i++; continue; }
+      let j = i + 1;
+      while (j < L && a[s + j] !== b[s + j]) j++;
+      changes.push({a: s + i, da: j - i, b: s + i, db: j - i});
+      i = j;
+    }
+    if (N !== M) changes.push({a: s + L, da: N - L, b: s + L, db: M - L});
+    return changes;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Rows
+
+  // The file's rows, worked out once: for a changed file, its blocks of changed rows in order and the rows between
+  // them; for an added or a deleted one, the rows of the side it has.
+  function model(file) {
+    if (file._hex) return file._hex;
+    const {old: a, new: b} = bytesOf(file);
+    if (!a || !b) {
+      const side = a ? 'old' : 'new', bytes = a || b;
+      return file._hex = {plain: side, bytes, rows: Math.ceil(bytes.length / ROW),
+        note: `${side === 'old' ? 'Deleted' : 'Added'} file: ${bytesText(bytes.length)}.`};
+    }
+    const {changes, lined} = align(a, b), cut = new Uint8Array(a.length), put = new Uint8Array(b.length);
+    let removed = 0, added = 0;
+    const blocks = [];
+    for (const c of changes) {
+      cut.fill(1, c.a, c.a + c.da);
+      put.fill(1, c.b, c.b + c.db);
+      removed += c.da;
+      added += c.db;
+      // The rows a change is in: those with bytes it took out or put in, and a row it split in two.
+      const rows = (at, length) => length ? [Math.floor(at / ROW), Math.floor((at + length - 1) / ROW)] : at % ROW ? [Math.floor(at / ROW), Math.floor(at / ROW)] : null;
+      const old = rows(c.a, c.da), cur = rows(c.b, c.db);
+      // Where the change is among the after version's rows, which the rows that didn't change are counted in.
+      const lo = cur ? cur[0] : c.b / ROW, hi = cur ? cur[1] + 1 : lo;
+      const last = blocks[blocks.length - 1];
+      if (last && (lo <= last.hi || old && last.old && old[0] <= last.old[1] + 1)) {
+        if (old) last.old = last.old ? [Math.min(last.old[0], old[0]), Math.max(last.old[1], old[1])] : old;
+        if (cur) last.cur = last.cur ? [Math.min(last.cur[0], cur[0]), Math.max(last.cur[1], cur[1])] : cur;
+        last.hi = Math.max(last.hi, hi);
+      } else blocks.push({old, cur, lo, hi});
+    }
+    const places = blocks.length;
+    const what = [removed && `${count(removed)} removed`, added && `${count(added)} added`].filter(Boolean).join(' and ');
+    const note = !changes.length ? 'No byte changes.'
+      : `${count(a.length)} → ${bytesText(b.length)}: ${what}, in ${count(places)} ${places === 1 ? 'place' : 'places'}.` +
+        (lined ? ' What didn’t change is folded.' : ' Too different to line up: bytes are compared at the same offsets.');
+    return file._hex = {a, b, cut, put, blocks, rows: Math.ceil(b.length / ROW), note};
+  }
+
+  // What shows, in order: rows of the after version that didn't change (same), a block's rows before (old) and after
+  // (new) in pairs, and folds where many rows didn't change, each with its id and the rows it hides.
+  function items(m, unfolded) {
+    const out = [];
+    if (m.plain) {
+      for (let r = 0; r < m.rows; r++) out.push({t: 'plain', r});
+      return out;
+    }
+    const same = (from, to, id, lead, tail) => {
+      // A gap shows CONTEXT rows next to a change on either side of it, and folds the rest; what the reader unfolded
+      // shows from its top.
+      const shown = unfolded[id] || 0;
+      const head = lead ? 0 : CONTEXT, foot = tail ? 0 : CONTEXT;
+      if (to - from <= head + foot + 1 + shown) { for (let r = from; r < to; r++) out.push({t: 'same', r}); return; }
+      for (let r = from; r < from + head + shown; r++) out.push({t: 'same', r});
+      out.push({t: 'fold', id, from: from + head + shown, to: to - foot});
+      for (let r = to - foot; r < to; r++) out.push({t: 'same', r});
+    };
+    let at = 0;
+    m.blocks.forEach((block, i) => {
+      same(at, Math.ceil(block.lo), `g${i}`, i === 0, false);
+      const old = block.old ? block.old[1] - block.old[0] + 1 : 0, cur = block.cur ? block.cur[1] - block.cur[0] + 1 : 0;
+      for (let k = 0; k < Math.max(old, cur); k++) {
+        if (k < old) out.push({t: 'old', r: block.old[0] + k});
+        if (k < cur) out.push({t: 'new', r: block.cur[0] + k});
+      }
+      at = Math.ceil(block.hi);
+    });
+    same(at, m.rows, `g${m.blocks.length}`, false, true);
+    return out;
+  }
+
+  // One row: its sign, its offset, its bytes in hex in pairs, and as text, with the marked bytes in runs.
+  function rowHTML(kind, bytes, marked, r) {
+    const from = r * ROW, to = Math.min(from + ROW, bytes.length);
+    let hex = '', text = '', on = false;
+    for (let i = from; i < to; i++) {
+      const x = marked ? marked[i] : 0;
+      if (i > from && i % 2 === 0) {
+        if (on) { hex += '</i>'; text += '</i>'; on = false; }
+        hex += ' ';
+      }
+      if (x && !on) { hex += '<i>'; text += '<i>'; on = true; }
+      else if (!x && on) { hex += '</i>'; text += '</i>'; on = false; }
+      hex += HEX[bytes[i]];
+      text += CHAR[bytes[i]];
+    }
+    if (on) { hex += '</i>'; text += '</i>'; }
+    const sign = kind === 'old' ? '−' : kind === 'new' ? '+' : '';
+    return `<div class="hx-r${kind === 'old' ? ' del' : kind === 'new' ? ' add' : ''}"><span class="hx-sg">${sign}</span>` +
+      `<span class="hx-o">${from.toString(16).padStart(8, '0')}</span><span class="hx-h">${hex}</span><span class="hx-t">${text}</span></div>`;
+  }
+
+  function rowsHTML(file, state) {
+    const m = model(file), list = items(m, state.unfolded), shown = Math.min(list.length, state.shown);
+    let html = '';
+    for (let i = 0; i < shown; i++) {
+      const it = list[i];
+      if (it.t === 'fold') {
+        // A click shows UNFOLD rows at most: a longer fold says how much of it.
+        const bytes = Math.min(it.to * ROW, m.b.length) - it.from * ROW, part = it.to - it.from > UNFOLD ? `${count(UNFOLD * ROW)} of ` : '';
+        html += `<button type="button" class="hx-fold" data-hx-gap="${it.id}">Show ${part}${bytesText(bytes)} that didn’t change</button>`;
+      }
+      else if (it.t === 'plain') html += rowHTML('plain', m.bytes, null, it.r);
+      else if (it.t === 'old') html += rowHTML('old', m.a, m.cut, it.r);
+      else html += rowHTML(it.t, m.b, m.put, it.r);
+    }
+    if (shown < list.length) {
+      const rest = list.length - shown;
+      html += `<button type="button" class="hx-fold" data-hx-more>Show ${count(rest)} more ${rest === 1 ? 'row' : 'rows'}</button>`;
+    }
+    return html;
+  }
+
+  // The view: what changed, then the rows. state keeps what the reader unfolded while the card is drawn again.
+  function html(file, state, title) {
+    if (!state.hex) state.hex = {unfolded: {}, shown: FIRST};
+    const m = model(file);
+    return `<p class="format-note">${esc(m.note)}</p><div class="format-scroll hx" role="region" aria-label="${esc(title)}" tabindex="0">${rowsHTML(file, state.hex)}</div>`;
+  }
+
+  function mount(section, file, state) {
+    const list = section.querySelector('.hx');
+    if (!list) return;
+    list.addEventListener('click', e => {
+      const fold = e.target.closest('.hx-fold');
+      if (!fold) return;
+      const hex = state.hex, gap = fold.dataset.hxGap;
+      if (gap) hex.unfolded[gap] = (hex.unfolded[gap] || 0) + UNFOLD;
+      else hex.shown += MORE;
+      // What was unfolded stays where it was, and the next fold takes the focus the button had.
+      const top = list.scrollTop, index = [...list.querySelectorAll('.hx-fold')].indexOf(fold), focused = document.activeElement === fold;
+      list.innerHTML = rowsHTML(file, hex);
+      list.scrollTop = top;
+      if (focused) (list.querySelectorAll('.hx-fold')[index] || list).focus({preventScroll: true});
+    });
+  }
+
+  return {has, html, mount, bytesOf, align};
+})();
+
+// Format-specific views of a file beside its source diff, with text-only values: a JSON change as a table of paths
+// or as a tree, Markdown rendered, a lock file's package versions. Raw leaves the source diff on its own. A binary
+// file has no source diff: Hex (HexDiff) shows its bytes, and MessagePack is a table or a tree as JSON is.
 const FormattedDiff = (() => {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const RAW = ['raw', 'Raw', 'Only the source diff'], HEX = ['hex', 'Hex', 'The bytes, as xxd shows them'];
+  // Each kind's views, its default first; the third part is the button's tooltip.
+  const VIEWS = {
+    json: [['table', 'Table', 'Each changed value by its JSON Pointer path'], ['tree', 'Tree', 'The JSON as a tree, folded where nothing changed'], RAW],
+    markdown: [['rendered', 'Rendered', 'Before and after, rendered'], RAW],
+    lock: [['table', 'Table', 'Package versions before and after'], RAW],
+    msgpack: [['table', 'Table', 'Each changed value by its path'], ['tree', 'Tree', 'The values as a tree, folded where nothing changed'], HEX],
+    bytes: [HEX],
+  };
   // Rebuild an allowlisted DOM in a detached fragment. No source attributes,
   // embedded resources, styles, IDs, handlers or executable HTML survive.
   function safeMarkdown(html) {
@@ -4455,24 +5399,564 @@ const FormattedDiff = (() => {
     if (nodes > 30000) { const note=document.createElement('p');note.textContent='Rendered preview truncated; the complete source diff is below.';result.append(note); }
     return result;
   }
-  function html(file) {
+
+  // The views this file has: a tree needs both versions (sides), Hex their bytes, and MessagePack that doesn't decode
+  // has only its bytes.
+  const hasSides = file => file.formatted?.kind === 'msgpack' ? HexDiff.has(file)
+    : file.st === 'A' || file.st === 'D' || file.content != null && file.hunks.length > 0;
+  const viewsOf = file => (VIEWS[file.formatted?.kind] || []).filter(([v]) =>
+    v === 'hex' ? HexDiff.has(file) : !file.formatted.invalid && (v !== 'tree' || hasSides(file)));
+  // The view to draw: the reader's choice for this kind of file, when this file has it.
+  function view(file, chosen) {
+    const list = viewsOf(file);
+    return (list.find(([v]) => v === chosen) || list[0] || [])[0];
+  }
+  // What the reader did in a view, by file and version, so drawing the card again keeps it: its scroll, and a tree's
+  // open objects and arrays and the row it was on.
+  const states = new Map();
+  const stateOf = file => {
+    const key = `${file.path}\n${file.hash || ''}`;
+    if (!states.has(key)) states.set(key, {scroll: {}, open: null, at: null});
+    return states.get(key);
+  };
+
+  function html(file, chosen) {
     const p = file.formatted;
     if (!p) return '';
-    let content;
-    if (p.note) content = `<p class="format-note">${esc(p.note)}</p>`;
-    else if (p.kind === 'markdown') content = '<div class="format-markdown-pair"><div><b>Before</b><div class="markdown-body" data-markdown="old" role="region" aria-label="Before Markdown">Loading…</div></div><div><b>After</b><div class="markdown-body" data-markdown="new" role="region" aria-label="After Markdown">Loading…</div></div></div>';
-    else {
-      const rows = p.rows || [];
-      content = p.kind === 'lock' ? '<p class="format-note">Package versions; integrity, source and resolution changes remain in the source diff.</p>' : '<p class="format-note">JSON Pointer paths. Object key order and formatting are ignored; array order is preserved.</p>';
-      content += rows.length ? `<div class="format-table-wrap"><table class="format-table"><thead><tr><th>${p.kind === 'lock' ? 'Package' : 'Path'}</th><th>Before</th><th>After</th></tr></thead><tbody>${rows.map(row => `<tr><th scope="row">${esc(row.path)}</th><td class="format-old">${row.before == null ? '<em>Absent</em>' : `<code>${esc(row.before)}</code>`}</td><td class="format-new">${row.after == null ? '<em>Absent</em>' : `<code>${esc(row.after)}</code>`}</td></tr>`).join('')}</tbody></table></div>` : `<p>No ${p.kind === 'lock' ? 'package version' : 'JSON value'} changes.</p>`;
-      if (p.truncated) content += '<p class="format-note">Showing the first 1,000 changes. The complete source diff is below.</p>';
+    const head = extra => `<div class="fd-head"><span class="fd-title">${esc(p.title)}</span>${extra}</div>`;
+    if (p.note) return `<section class="formatted-diff" aria-label="${esc(p.title)}">${head('')}<p class="format-note">${esc(p.note)}</p></section>`;
+    const current = view(file, chosen), views = viewsOf(file);
+    // One view is no choice: the header has the title alone.
+    const seg = views.length < 2 ? '' : `<div class="seg" role="group" aria-label="${esc(p.title)}: view">${views.map(([v, name, tip]) =>
+      `<button type="button" data-fview="${v}" title="${esc(tip)}" aria-pressed="${v === current}"${v === current ? ' class="on"' : ''}>${name}</button>`).join('')}</div>`;
+    let content = '', tools = '';
+    if (current === 'rendered') content = '<div class="format-markdown-pair"><div><b>Before</b><div class="markdown-body" data-markdown="old" role="region" aria-label="Before Markdown">Loading…</div></div><div><b>After</b><div class="markdown-body" data-markdown="new" role="region" aria-label="After Markdown">Loading…</div></div></div>';
+    else if (current === 'table') content = tableHTML(p);
+    else if (current === 'hex') content = (p.invalid ? `<p class="format-note">${esc(p.invalid)}</p>` : '') + HexDiff.html(file, stateOf(file), p.title);
+    else if (current === 'tree') {
+      const t = tree(file);
+      if (t.error) content = `<p class="format-note">No tree: ${esc(t.error)}</p>`;
+      else {
+        const rows = rowsHTML(t);
+        tools = `<span class="fd-tools">${toolsHTML(rows)}</span>`;
+        content = `<p class="format-note">${esc(t.note)}</p><div class="format-scroll jt" role="tree" aria-label="${esc(p.title)}">${rows.html}</div>`;
+      }
     }
-    return `<details class="formatted-diff" open><summary>${esc(p.title)}</summary>${content}</details>`;
+    return `<section class="formatted-diff${current === 'raw' ? ' fd-raw' : ''}" aria-label="${esc(p.title)}">${head(seg + tools)}${content}</section>`;
   }
-  function mount(container, file) {
-    const p = file.formatted;
-    if (p?.kind !== 'markdown' || p.note) return;
-    const roots = [...container.querySelectorAll('[data-markdown]')];
+
+  const TABLE_NOTES = {
+    lock: 'Package versions; integrity, source and resolution changes remain in the source diff.',
+    json: 'JSON Pointer paths. Object key order and formatting are ignored; array order is preserved.',
+    msgpack: 'Paths into the value, as JSON Pointers. Map key order and how a value is written are ignored; array order is preserved.',
+  };
+  function tableHTML(p) {
+    const rows = p.rows || [], lock = p.kind === 'lock';
+    let content = `<p class="format-note">${TABLE_NOTES[p.kind]}</p>`;
+    if (!rows.length) return content + `<p>No ${lock ? 'package version' : p.kind === 'msgpack' ? 'MessagePack value' : 'JSON value'} changes.</p>`;
+    // A side that no row has, as in an added or a deleted file, would say Absent in every row: its column goes.
+    const before = rows.some(row => row.before != null), after = rows.some(row => row.after != null);
+    const cell = (value, cls) => `<td class="${cls}">${value == null ? '<em>Absent</em>' : `<code>${esc(value)}</code>`}</td>`;
+    content += `<div class="format-scroll"><table class="format-table"><thead><tr><th>${lock ? 'Package' : 'Path'}</th>${before ? '<th>Before</th>' : ''}${after ? '<th>After</th>' : ''}</tr></thead><tbody>` +
+      rows.map(row => `<tr><th scope="row">${esc(row.path)}</th>${before ? cell(row.before, 'format-old') : ''}${after ? cell(row.after, 'format-new') : ''}</tr>`).join('') + '</tbody></table></div>';
+    if (p.truncated) content += `<p class="format-note">Showing the first 1,000 changes. ${p.kind === 'msgpack' ? 'Hex shows every byte.' : 'The complete source diff is below.'}</p>`;
+    return content;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // The tree
+
+  // Both versions' text, from what the page has: an added or a deleted file is all in its hunks, and a changed file's
+  // new text and hunks give back its old text. Null when the page doesn't have a changed file's new text.
+  function sides(file) {
+    if (file._sides !== undefined) return file._sides;
+    const lines = skip => file.hunks.flatMap(h => h.lines.filter(l => l.t !== skip).map(l => l.x)).join('\n');
+    let result = null;
+    if (!hasSides(file)) result = null;
+    else if (file.st === 'A') result = {old: null, new: lines(2)};
+    else if (file.st === 'D') result = {old: lines(1), new: null};
+    else {
+      const next = file.content.split('\n'), old = [];
+      let n = 1;
+      for (const h of file.hunks) {
+        for (const first = h.nl > 0 ? h.ns : h.ns + 1; n < first; n++) old.push(next[n - 1]);
+        for (const l of h.lines) if (l.t !== 1) old.push(l.x);
+        n = h.nl > 0 ? h.ns + h.nl : h.ns + 1;
+      }
+      for (; n <= next.length; n++) old.push(next[n - 1]);
+      result = {old: old.join('\n'), new: file.content};
+    }
+    return file._sides = result;
+  }
+
+  // A JSON value as written: an object keeps its keys' order and a number its digits. {t: 'o', keys, vals},
+  // {t: 'a', vals}, or a string {t: 's', v} with its value, a number {t: 'n', v} or true, false or null {t: 'l', v},
+  // with their text.
+  function parse(text) {
+    const n = text.length, NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+    let i = 0;
+    const fail = () => { throw new SyntaxError(i < n ? `unexpected “${text[i]}” at character ${i + 1}` : 'unexpected end'); };
+    const space = () => { for (let c = text.charCodeAt(i); c === 32 || c === 10 || c === 13 || c === 9; c = text.charCodeAt(++i)); };
+    function string() {
+      let j = i + 1, escaped = false;
+      for (;;) {
+        if (j >= n) { i = n; fail(); }
+        const c = text.charCodeAt(j);
+        if (c === 34) break;
+        if (c === 92) { escaped = true; j += 2; continue; }
+        if (c < 32) { i = j; fail(); }
+        j++;
+      }
+      const raw = text.slice(i, j + 1);
+      i = j + 1;
+      return escaped ? JSON.parse(raw) : raw.slice(1, -1);
+    }
+    function value(depth) {
+      if (depth > 1000) throw new SyntaxError('nested too deeply');
+      space();
+      const c = text[i];
+      if (c === '{' || c === '[') {
+        const object = c === '{', close = object ? '}' : ']', node = object ? {t: 'o', keys: [], vals: []} : {t: 'a', vals: []};
+        const at = new Map();
+        i++;
+        space();
+        if (text[i] === close) { i++; return node; }
+        for (;;) {
+          if (object) {
+            space();
+            if (text[i] !== '"') fail();
+            const key = string();
+            space();
+            if (text[i] !== ':') fail();
+            i++;
+            const v = value(depth + 1);
+            // A key written twice keeps its first place and its last value, as JSON.parse gives it.
+            if (at.has(key)) node.vals[at.get(key)] = v;
+            else { at.set(key, node.keys.length); node.keys.push(key); node.vals.push(v); }
+          } else node.vals.push(value(depth + 1));
+          space();
+          if (text[i] === ',') { i++; continue; }
+          if (text[i] === close) { i++; return node; }
+          fail();
+        }
+      }
+      if (c === '"') return {t: 's', v: string()};
+      for (const word of ['true', 'false', 'null']) if (text.startsWith(word, i)) { i += word.length; return {t: 'l', v: word}; }
+      NUMBER.lastIndex = i;
+      const number = NUMBER.exec(text);
+      if (!number) fail();
+      i = NUMBER.lastIndex;
+      return {t: 'n', v: number[0]};
+    }
+    const result = value(0);
+    space();
+    if (i < n) fail();
+    return result;
+  }
+
+  // MessagePack, read into the same nodes, as msgpack.go reads it for the summary: a map keeps its keys' order, a key
+  // that isn't a string is named by its value's text, a float keeps a point (1.0), and binary data, extensions and
+  // timestamps are values of their own, {t: 'x'}, shown short (v) and compared whole (c).
+  const HEX2 = Array.from({length: 256}, (_, i) => i.toString(16).padStart(2, '0'));
+  const groups = (raw, from, to) => {
+    let text = '';
+    for (let j = from; j < to; j++) text += (j > from && (j - from) % 4 === 0 ? ' ' : '') + HEX2[raw[j]];
+    return text;
+  };
+  // Binary data as <0a1b2c3d 4e5f>, in groups of four bytes. Past 32 bytes, 32 of them and how many there are: the
+  // first, or those around at, the first byte that differs from the other version's, when that is further on. As
+  // msgpack.go writes it.
+  function shortBytes(raw, at) {
+    let from = 0, to = raw.length;
+    if (raw.length > 32) {
+      if (at >= 24) from = Math.max(0, Math.min(Math.floor(at / 4) * 4 - 8, raw.length - 32));
+      to = from + 32;
+    }
+    return `<${from ? '… ' : ''}${groups(raw, from, to)}${to < raw.length ? ' …' : ''}>${to - from < raw.length ? ` ${raw.length.toLocaleString('en')} bytes` : ''}`;
+  }
+  // What a row shows of a value beside its other version's: binary data that changed shows from where it first
+  // differs, so the two never read the same.
+  function shown(v, other) {
+    if (v.t !== 'x' || !v.raw) return v.v;
+    let at = 0;
+    if (other?.raw && other.prefix === v.prefix) while (at < v.raw.length && at < other.raw.length && v.raw[at] === other.raw[at]) at++;
+    return v.prefix + shortBytes(v.raw, at);
+  }
+  function msgpack(bytes) {
+    const n = bytes.length, view = new DataView(bytes.buffer, bytes.byteOffset, n), utf8 = new TextDecoder();
+    let i = 0;
+    if (!n) throw new SyntaxError('the file is empty');
+    const take = k => {
+      if (k > n - i) throw new SyntaxError(`the data ends inside a value, at byte ${n}`);
+      i += k;
+      return i - k;
+    };
+    const binary = (prefix, at, k) => { const raw = bytes.subarray(at, at + k); return {t: 'x', prefix, raw, v: prefix + shortBytes(raw, 0)}; };
+    const num = v => ({t: 'n', v: String(v)});
+    const str = k => { const at = take(k); return {t: 's', v: utf8.decode(bytes.subarray(at, at + k))}; };
+    const float = (x, bits) => {
+      let text;
+      if (Number.isNaN(x)) return num('NaN');
+      if (!Number.isFinite(x)) return num(x > 0 ? 'Infinity' : '-Infinity');
+      if (Object.is(x, -0)) text = '-0';
+      else if (bits === 32) {
+        // The fewest digits that read back as the same 32-bit float.
+        for (let p = 1; p <= 9; p++) { text = String(+x.toPrecision(p)); if (Math.fround(+text) === x) break; }
+      } else text = String(x);
+      return num(/[.e]/.test(text) ? text : text + '.0');
+    };
+    function stamp(sec, nsec) {
+      const ms = Number(sec) * 1000;
+      if (!Number.isSafeInteger(ms) || Math.abs(ms) > 8.64e15) return `${sec} s ${nsec} ns`;
+      const iso = new Date(ms).toISOString(), fraction = nsec ? '.' + String(nsec).padStart(9, '0').replace(/0+$/, '') : '';
+      return iso.slice(0, iso.lastIndexOf('.')) + fraction + 'Z';
+    }
+    function ext(type, k) {
+      const at = take(k);
+      if (type === -1 && (k === 4 || k === 8 || k === 12)) {
+        let sec, nsec = 0;
+        if (k === 4) sec = view.getUint32(at);
+        else if (k === 8) { const v = view.getBigUint64(at); nsec = Number(v >> 34n); sec = v & 0x3ffffffffn; }
+        else { nsec = view.getUint32(at); sec = view.getBigInt64(at + 4); }
+        const text = stamp(sec, nsec);
+        return {t: 'x', v: text, c: text};
+      }
+      return binary(`ext ${type} `, at, k);
+    }
+    function list(k, depth, pairs) {
+      if (k * (pairs ? 2 : 1) > n - i) throw new SyntaxError(`${pairs ? `a map of ${k} ${k === 1 ? 'key' : 'keys'}` : `an array of ${k} ${k === 1 ? 'value' : 'values'}`} doesn’t fit in the ${n - i} bytes after byte ${i}`);
+      const node = pairs ? {t: 'o', keys: [], vals: []} : {t: 'a', vals: []}, at = new Map();
+      for (let j = 0; j < k; j++) {
+        if (!pairs) { node.vals.push(value(depth + 1)); continue; }
+        const key = value(depth + 1), name = key.t === 's' ? key.v : canon(key), v = value(depth + 1);
+        // A key written twice keeps its first place and its last value, as a map in msgpack.go keeps its last.
+        if (at.has(name)) node.vals[at.get(name)] = v;
+        else { at.set(name, node.keys.length); node.keys.push(name); node.vals.push(v); }
+      }
+      return node;
+    }
+    function value(depth) {
+      if (depth > 1000) throw new SyntaxError('values are nested too deeply');
+      const c = bytes[take(1)];
+      if (c <= 0x7f) return num(c);
+      if (c >= 0xe0) return num(c - 256);
+      if (c >= 0xa0 && c <= 0xbf) return str(c & 0x1f);
+      if (c >= 0x90 && c <= 0x9f) return list(c & 0x0f, depth, false);
+      if (c >= 0x80 && c <= 0x8f) return list(c & 0x0f, depth, true);
+      switch (c) {
+        case 0xc0: return {t: 'l', v: 'null'};
+        case 0xc2: return {t: 'l', v: 'false'};
+        case 0xc3: return {t: 'l', v: 'true'};
+        case 0xc4: { const k = bytes[take(1)]; return binary('', take(k), k); }
+        case 0xc5: { const k = view.getUint16(take(2)); return binary('', take(k), k); }
+        case 0xc6: { const k = view.getUint32(take(4)); return binary('', take(k), k); }
+        case 0xc7: { const k = bytes[take(1)]; return ext(view.getInt8(take(1)), k); }
+        case 0xc8: { const k = view.getUint16(take(2)); return ext(view.getInt8(take(1)), k); }
+        case 0xc9: { const k = view.getUint32(take(4)); return ext(view.getInt8(take(1)), k); }
+        case 0xca: return float(view.getFloat32(take(4)), 32);
+        case 0xcb: return float(view.getFloat64(take(8)), 64);
+        case 0xcc: return num(bytes[take(1)]);
+        case 0xcd: return num(view.getUint16(take(2)));
+        case 0xce: return num(view.getUint32(take(4)));
+        case 0xcf: return num(view.getBigUint64(take(8)));
+        case 0xd0: return num(view.getInt8(take(1)));
+        case 0xd1: return num(view.getInt16(take(2)));
+        case 0xd2: return num(view.getInt32(take(4)));
+        case 0xd3: return num(view.getBigInt64(take(8)));
+        case 0xd4: case 0xd5: case 0xd6: case 0xd7: case 0xd8: return ext(view.getInt8(take(1)), 1 << (c - 0xd4));
+        case 0xd9: return str(bytes[take(1)]);
+        case 0xda: return str(view.getUint16(take(2)));
+        case 0xdb: return str(view.getUint32(take(4)));
+        case 0xdc: return list(view.getUint16(take(2)), depth, false);
+        case 0xdd: return list(view.getUint32(take(4)), depth, false);
+        case 0xde: return list(view.getUint16(take(2)), depth, true);
+        case 0xdf: return list(view.getUint32(take(4)), depth, true);
+      }
+      throw new SyntaxError(`byte ${i - 1} is 0xc1, which MessagePack never uses`);
+    }
+    const result = value(0);
+    if (i < n) throw new SyntaxError(`${(n - i).toLocaleString('en')} ${n - i === 1 ? 'byte' : 'bytes'} after the value, which ends at byte ${i}`);
+    return result;
+  }
+
+  const box = v => v != null && (v.t === 'o' || v.t === 'a');
+  // A value's text with its keys sorted: two values are the same when these are, whatever their key order and format.
+  function canon(v) {
+    if (v.c == null) {
+      if (v.t === 'a') v.c = `[${v.vals.map(canon).join(',')}]`;
+      else if (v.t === 'o') v.c = `{${v.keys.map((k, i) => [k, i]).sort((x, y) => x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)
+        .map(([k, i]) => JSON.stringify(k) + ':' + canon(v.vals[i])).join(',')}}`;
+      else v.c = v.t === 's' ? JSON.stringify(v.v) : v.t === 'x' && v.raw ? `${v.prefix}<${groups(v.raw, 0, v.raw.length)}>` : v.v;
+    }
+    return v.c;
+  }
+  const pointer = key => key.replace(/~/g, '~0').replace(/\//g, '~1');
+
+  // A place in both versions, as one node, or as two when its value changed between an object, an array and a
+  // value: the old one removed and the new one added. A node's state is same, add (only after), del (only before),
+  // mod (a value changed in place) or in (an object or array with changes inside), and its changes count the nodes
+  // under it that changed.
+  function place(label, index, a, b, id) {
+    if (a && b && a.t !== b.t && (box(a) || box(b))) return [node(label, index, a, null, id + '-'), node(label, index, null, b, id + '+')];
+    return [node(label, index, a, b, id)];
+  }
+  function node(label, index, a, b, id) {
+    const n = {id, label, index, a, b, kids: null, changes: 0, state: 'same'};
+    if (a && b && canon(a) === canon(b)) return n;
+    if (!a || !b) n.state = a ? 'del' : 'add';
+    else if (box(a)) {
+      n.state = 'in';
+      n.kids = a.t === 'o' ? objectKids(a, b, id) : arrayKids(a, b, id);
+      n.changes = n.kids.reduce((sum, kid) => sum + kid.changes, 0);
+      return n;
+    } else n.state = 'mod';
+    n.changes = 1;
+    return n;
+  }
+  const valueOf = n => n.state === 'del' ? n.a : n.b;
+  // The new version's keys in its order, each removed key after the key it followed.
+  function objectKids(a, b, id) {
+    const inA = new Map(a.keys.map((k, i) => [k, i])), inB = new Map(b.keys.map((k, i) => [k, i])), after = new Map();
+    let last = null;
+    for (const k of a.keys) {
+      if (inB.has(k)) last = k;
+      else { if (!after.has(last)) after.set(last, []); after.get(last).push(k); }
+    }
+    const order = [...(after.get(null) || [])];
+    for (const k of b.keys) {
+      order.push(k);
+      for (const gone of after.get(k) || []) order.push(gone);
+    }
+    return order.flatMap(k => place(k, false, inA.has(k) ? a.vals[inA.get(k)] : null, inB.has(k) ? b.vals[inB.get(k)] : null, `${id}/${pointer(k)}`));
+  }
+  // An array's items, matched by what they hold: an item put in or taken out is one change, not a change to every
+  // item after it. Between the items both have, the ones taken out and put in pair up in order, as an edit.
+  function arrayKids(a, b, id) {
+    return align(a.vals.map(canon), b.vals.map(canon)).flatMap(([i, j]) =>
+      place(String(j ?? i), true, i == null ? null : a.vals[i], j == null ? null : b.vals[j], `${id}/${i ?? ''}>${j ?? ''}`));
+  }
+  function align(x, y) {
+    const out = [], pairs = (gone, come) => {
+      for (let k = 0; k < Math.max(gone.length, come.length); k++) out.push([gone[k] ?? null, come[k] ?? null]);
+    };
+    let s = 0, ex = x.length, ey = y.length;
+    for (; s < ex && s < ey && x[s] === y[s]; s++) out.push([s, s]);
+    while (ex > s && ey > s && x[ex - 1] === y[ey - 1]) { ex--; ey--; }
+    const m = ex - s, n = ey - s, range = (from, count) => Array.from({length: count}, (_, k) => from + k);
+    if (m && n && m * n <= 1e6) {
+      // The longest common subsequence of the middle: L[i * w + j] is its length from x[s + i] and y[s + j] on.
+      const w = n + 1, L = new Uint32Array((m + 1) * w);
+      for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--)
+        L[i * w + j] = x[s + i] === y[s + j] ? L[(i + 1) * w + j + 1] + 1 : Math.max(L[(i + 1) * w + j], L[i * w + j + 1]);
+      let i = 0, j = 0, gone = [], come = [];
+      while (i < m || j < n) {
+        if (i < m && j < n && x[s + i] === y[s + j]) { pairs(gone, come); gone = []; come = []; out.push([s + i++, s + j++]); }
+        else if (j < n && (i === m || L[i * w + j + 1] >= L[(i + 1) * w + j])) come.push(s + j++);
+        else gone.push(s + i++);
+      }
+      pairs(gone, come);
+    } else pairs(range(s, m), range(s, n));
+    for (let k = 0; k < x.length - ex; k++) out.push([ex + k, ey + k]);
+    return out;
+  }
+  // The nodes in an object or array that didn't change, was added or was removed, made as it opens.
+  function kidsOf(n) {
+    if (n.kids) return n.kids;
+    const v = valueOf(n);
+    const pick = n.state === 'del' ? x => [x, null] : n.state === 'add' ? x => [null, x] : x => [x, x];
+    const at = i => n.state === 'del' ? `${i}>` : n.state === 'add' ? `>${i}` : `${i}>${i}`;
+    n.kids = !box(v) ? [] : v.t === 'o' ? v.keys.map((k, i) => node(k, false, ...pick(v.vals[i]), `${n.id}/${pointer(k)}`))
+      : v.vals.map((x, i) => node(String(i), true, ...pick(x), `${n.id}/${at(i)}`));
+    return n.kids;
+  }
+
+  // The file's tree, made once: its top rows, whether every row would carry the same mark, and what to say of it.
+  function tree(file) {
+    if (file._jt) return file._jt;
+    const packed = file.formatted.kind === 'msgpack', both = packed ? HexDiff.bytesOf(file) : sides(file);
+    if (!both) return file._jt = {error: 'the page doesn’t have both versions of this file.'};
+    let a, b;
+    try {
+      const read = packed ? msgpack : parse;
+      a = both.old == null ? null : read(both.old);
+      b = both.new == null ? null : read(both.new);
+    } catch (error) {
+      return file._jt = {error: `${error.message}.`};
+    }
+    const roots = place(null, false, a, b, '');
+    // An object or array at the top shows what it holds; a value there, or one that changed kind, shows itself.
+    const top = roots.length === 1 && box(valueOf(roots[0])) ? kidsOf(roots[0]) : roots;
+    // In an added or a deleted file, every row would carry the same mark; the note says it once instead.
+    const state = roots.length === 1 ? roots[0].state : 'in', plain = state === 'add' || state === 'del';
+    const note = state === 'add' ? 'Added file: every value is new.' : state === 'del' ? 'Deleted file: every value is gone.'
+      : state === 'same' ? (packed ? 'No MessagePack value changes: only key order or how values are written.' : 'No JSON value changes: only formatting or key order.')
+      : `Changes are marked: + added, − removed, ~ changed. What didn’t change is folded; ${packed ? 'key order and how values are written are' : 'key order and formatting are'} ignored.`;
+    return file._jt = {top, plain, note, state: stateOf(file)};
+  }
+
+  // The objects and arrays to open, breadth first: those that want is true of, while the rows stay under limit.
+  function opened(top, open, want, limit) {
+    let rows = top.length;
+    const count = nodes => { for (const n of nodes) if (open.has(n.id)) { rows += kidsOf(n).length; count(n.kids); } };
+    count(top);
+    for (let level = top; level.length;) {
+      const next = [];
+      for (const n of level) {
+        if (!box(valueOf(n))) continue;
+        if (!open.has(n.id)) {
+          if (!want(n) || rows + kidsOf(n).length > limit) continue;
+          open.add(n.id);
+          rows += n.kids.length;
+        }
+        for (const kid of n.kids) next.push(kid);
+      }
+      level = next;
+    }
+    return open;
+  }
+  // At first the objects and arrays with changes inside are open, then the added and removed ones while the tree
+  // stays short. What didn't change is folded.
+  const firstOpen = top => opened(top, opened(top, new Set(), n => n.state === 'in', 400), n => n.state === 'add' || n.state === 'del', 150);
+  const allOpen = top => opened(top, new Set(), () => true, 5000);
+
+  const scalar = (v, other) => v.t === 's' ? `<span class="sy-s">${esc(JSON.stringify(v.v))}</span>` : `<span class="sy-n">${esc(shown(v, other))}</span>`;
+  // What a folded object or array holds, on one line: its first values, with the objects and arrays in it as {…} and […].
+  function preview(v) {
+    const inner = x => x.t === 'o' ? (x.keys.length ? '{…}' : '{}') : x.t === 'a' ? (x.vals.length ? '[…]' : '[]')
+      : x.t === 's' ? JSON.stringify(x.v.length > 40 ? x.v.slice(0, 40) + '…' : x.v) : x.v;
+    const parts = v.t === 'o' ? v.keys.map((k, i) => `${k}: ${inner(v.vals[i])}`) : v.vals.map(inner);
+    let text = '', cut = false;
+    for (const part of parts) {
+      if (text.length > 120) { cut = true; break; }
+      text += (text ? ', ' : '') + part;
+    }
+    if (cut) text += ', …';
+    return {text: v.t === 'o' ? `{${text}}` : `[${text}]`, cut};
+  }
+  // A folded object or array: what it holds, how many when that is cut short, and how many changes are inside.
+  function folded(v, n) {
+    const {text, cut} = preview(v), counts = [cut && size(v), n.state === 'in' && `${n.changes} ${n.changes === 1 ? 'change' : 'changes'}`].filter(Boolean);
+    return `<span class="jt-pv">${esc(text)}</span>${counts.length ? `<span class="jt-n">${counts.join(' · ')}</span>` : ''}`;
+  }
+  const size = v => v.t === 'o' ? `${v.keys.length} ${v.keys.length === 1 ? 'key' : 'keys'}` : `${v.vals.length} ${v.vals.length === 1 ? 'item' : 'items'}`;
+  const SIGNS = {add: '+', del: '−', mod: '~'};
+
+  // The rows on show, and whether any object or array among them is open, or folded. An object or array shows its
+  // first 500 values; the source diff has the rest.
+  const SHOWN = 500;
+  function rowsHTML(t) {
+    const open = t.state.open ??= firstOpen(t.top), out = [];
+    let anyOpen = false, anyShut = false;
+    const walk = (nodes, depth, parent) => {
+      for (const n of nodes.length > SHOWN ? nodes.slice(0, SHOWN) : nodes) {
+        const v = valueOf(n), folds = box(v) && (v.t === 'o' ? v.keys.length : v.vals.length) > 0, isOpen = folds && open.has(n.id);
+        if (folds) { if (isOpen) anyOpen = true; else anyShut = true; }
+        const mark = t.plain || n.state === 'same' || n.state === 'in' ? '' : n.state;
+        const key = n.label == null ? '' : `${n.index ? `<span class="jt-i">${esc(n.label)}</span>` : `<span class="jt-k">${esc(n.label || '""')}</span>`}<span class="jt-p">:</span>`;
+        const what = n.state === 'mod' ? `<span class="jt-old">${scalar(n.a, n.b)}</span><span class="jt-to">→</span><span class="jt-new">${scalar(n.b, n.a)}</span>`
+          : !box(v) ? scalar(v) : isOpen ? `<span class="jt-meta">${size(v)}</span>`
+          : folded(v, n);
+        out.push(`<div class="jt-r${mark ? ' ' + mark : ''}" role="treeitem" aria-level="${depth + 1}" tabindex="-1" data-id="${esc(n.id)}" style="--d:${depth}"` +
+          `${folds ? ` aria-expanded="${isOpen}"` : ''}><span class="jt-sg">${SIGNS[mark] || ''}</span><span class="chev"></span>` +
+          `${key}<span class="jt-v">${what}</span></div>`);
+        if (isOpen) walk(kidsOf(n), depth + 1, n.id);
+      }
+      if (nodes.length > SHOWN) out.push(`<div class="jt-r jt-more" role="treeitem" aria-level="${depth + 1}" tabindex="-1" data-id="${esc(parent)}/…" style="--d:${depth}">` +
+        `<span class="jt-sg"></span><span class="chev"></span><span class="jt-v">${(nodes.length - SHOWN).toLocaleString('en')} more</span></div>`);
+    };
+    walk(t.top, 0, '');
+    return {html: out.join(''), anyOpen, anyShut};
+  }
+  const toolsHTML = rows => (rows.anyShut ? '<button type="button" class="link" data-jt-all="open">Expand all</button>' : '') +
+    (rows.anyOpen ? '<button type="button" class="link" data-jt-all="shut">Collapse all</button>' : '');
+
+  function mountTree(section, file) {
+    const t = tree(file), list = section.querySelector('.jt'), tools = section.querySelector('.fd-tools');
+    if (!list) return;
+    // One row is in the tab order, the one the reader was on, and the arrows move between the rows.
+    const roving = focus => {
+      const row = (t.state.at != null && [...list.children].find(r => r.dataset.id === t.state.at)) || list.firstElementChild;
+      if (!row) return;
+      for (const other of list.querySelectorAll('.jt-r[tabindex="0"]')) if (other !== row) other.tabIndex = -1;
+      row.tabIndex = 0;
+      if (focus) row.focus();
+    };
+    const draw = focus => {
+      const rows = rowsHTML(t);
+      list.innerHTML = rows.html;
+      tools.innerHTML = toolsHTML(rows);
+      roving(focus);
+    };
+    const toggle = id => {
+      if (t.state.open.has(id)) t.state.open.delete(id); else t.state.open.add(id);
+      t.state.at = id;
+    };
+    roving(false);
+    section.addEventListener('click', e => {
+      const all = e.target.closest('[data-jt-all]');
+      if (all) {
+        t.state.open = all.dataset.jtAll === 'open' ? allOpen(t.top) : new Set();
+        draw(false);
+        return;
+      }
+      const row = e.target.closest('.jt-r[aria-expanded]');
+      // Selecting text in a row isn't folding it.
+      if (!row || !getSelection().isCollapsed) return;
+      toggle(row.dataset.id);
+      draw(document.activeElement === row);
+    });
+    list.addEventListener('focusin', e => {
+      const row = e.target.closest('.jt-r');
+      if (row && row.dataset.id !== t.state.at) { t.state.at = row.dataset.id; roving(false); }
+    });
+    list.addEventListener('keydown', e => {
+      const row = e.target.closest('.jt-r');
+      if (!row || e.metaKey || e.ctrlKey || e.altKey) return;
+      const rows = [...list.children], k = rows.indexOf(row), expanded = row.getAttribute('aria-expanded');
+      const go = to => { if (to) { t.state.at = to.dataset.id; roving(true); } };
+      const level = +row.getAttribute('aria-level');
+      switch (e.key) {
+        case 'ArrowDown': go(rows[k + 1]); break;
+        case 'ArrowUp': go(rows[k - 1]); break;
+        case 'Home': go(rows[0]); break;
+        case 'End': go(rows[rows.length - 1]); break;
+        case 'ArrowRight': if (expanded === 'false') { toggle(row.dataset.id); draw(true); } else if (expanded === 'true') go(rows[k + 1]); break;
+        case 'ArrowLeft':
+          if (expanded === 'true') { toggle(row.dataset.id); draw(true); }
+          else go(rows.slice(0, k).reverse().find(r => +r.getAttribute('aria-level') < level));
+          break;
+        case 'Enter': case ' ': if (expanded) { toggle(row.dataset.id); draw(true); } break;
+        default: return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+    });
+  }
+
+  // Draws a file's preview again in its card, for another view, and leaves the diff under it as it is.
+  function redraw(container, file, chosen) {
+    const section = container.querySelector('.formatted-diff');
+    if (!section) return;
+    const template = document.createElement('template');
+    template.innerHTML = html(file, chosen);
+    section.replaceWith(template.content);
+    mount(container, file, chosen);
+  }
+
+  function mount(container, file, chosen) {
+    const p = file.formatted, section = container.querySelector('.formatted-diff');
+    if (!p || p.note || !section) return;
+    const current = view(file, chosen), state = stateOf(file);
+    // A table or a tree drawn again is where the reader left it.
+    const scroller = section.querySelector('.format-scroll');
+    if (scroller) {
+      scroller.scrollTop = state.scroll[current] || 0;
+      scroller.addEventListener('scroll', () => { state.scroll[current] = scroller.scrollTop; }, {passive: true});
+    }
+    if (current === 'tree') mountTree(section, file);
+    if (current === 'hex') HexDiff.mount(section, file, state);
+    if (current !== 'rendered') return;
+    const roots = [...section.querySelectorAll('[data-markdown]')];
     try {
       const {marked} = window;
       if (!marked) throw new Error('Markdown renderer is unavailable. Regenerate this report.');
@@ -4484,7 +5968,7 @@ const FormattedDiff = (() => {
       }
     } catch (error) { for (const root of roots) if (root.isConnected) root.textContent = `Preview unavailable: ${error.message}`; }
   }
-  return {html, mount};
+  return {html, mount, redraw, view};
 })();
 
 // Two versions of an image, compared: one shared scale, centred images, a
@@ -5519,9 +7003,12 @@ function commitLabel(i) {
 // address, and each change is served at its own, so the server has the global ones too, for every change: they come on
 // the page's root element, and go back as the reader changes them. What changed last wins.
 
-const GLOBAL_KEYS = ["theme", "view", "heat", "wrap", "fold", "hideImports", "hideWhitespace", "showWhitespace", "nums", "sideW", "filtersOpen"];
+const GLOBAL_KEYS = ["theme", "view", "heat", "wrap", "fold", "hideImports", "hideWhitespace", "showWhitespace", "nums", "sideW", "filtersOpen",
+  "jsonView", "markdownView", "lockView", "msgpackView"];
 const DEFAULTS = {
   theme: "auto", view: "unified", heat: "strip", wrap: false, fold: false, hideImports: false, hideWhitespace: false, showWhitespace: false, nums: false, sideW: 320,
+  // How a JSON, Markdown, lock or MessagePack file is shown above its source diff (FormattedDiff's views).
+  jsonView: "table", markdownView: "rendered", lockView: "table", msgpackView: "table",
   source: HAS_AI ? "auto" : "heur", threshold: 40, group: "tree", sort: "risk", onlyFocus: false,
   hideViewed: false, ovOpen: false,
   // The Filters box starts closed, so the file list is right under it; it stays as the reader leaves it.
@@ -5539,6 +7026,10 @@ if (saved.generated !== META.generated) {
 }
 if (!HAS_AI) S.source = "heur";
 S.threshold = clamp(+S.threshold || 40, 0, 100);
+
+// The setting that keeps the reader's view of each kind of formatted preview, and the view a file is drawn with.
+const FORMAT_VIEWS = {json: "jsonView", markdown: "markdownView", lock: "lockView", msgpack: "msgpackView"};
+const formattedView = f => FormattedDiff.view(f, S[FORMAT_VIEWS[f.formatted?.kind]]);
 
 const F = Object.assign({path: "", inc: {}, exc: {}}, saved.filters || {});
 let QUERY = "";
@@ -6545,7 +8036,95 @@ function noteHTML(f, nk, line) {
     `${esc(note.text)}</div>`;
 }
 
-function rowUnified(f, l) {
+// Keep annotations outside .cd, so selecting code and looking up the
+// identifier at the caret always operate on the original source.
+let evidenceFiles = new Set();
+function setFirmwareEvidence(data, build, execution, coverageLabel) {
+  const previous = evidenceFiles;
+  for (const f of previous) {
+    delete f._evidence;
+    delete f._execution;
+  }
+  evidenceFiles = new Set();
+  for (const category of ["Tests", "Issues", "Symbols"]) {
+    for (const x of data?.[category] || []) {
+      const f = BY_PATH.get(x.Path);
+      if (!f || !x.Line) continue;
+      evidenceFiles.add(f);
+      const lines = f._evidence ||= new Map();
+      if (!lines.has(x.Line)) lines.set(x.Line, {build, Tests:[], Issues:[], Symbols:[]});
+      lines.get(x.Line)[category].push(x);
+    }
+  }
+  for (const [path, file] of Object.entries(execution?.Files || {})) {
+    const f = BY_PATH.get(path);
+    if (!f) continue;
+    evidenceFiles.add(f);
+    f._execution = { ...file, label: coverageLabel };
+  }
+  const dirty = new Set([...previous, ...evidenceFiles].map(f => f.i));
+  if (dirty.size) rerenderBodies(dirty);
+}
+
+function functionHit(f, fn) {
+  const functions = f._execution?.Functions;
+  if (!functions || !Object.hasOwn(functions, fn.name)) return;
+  const entry = functions[fn.name];
+  if (entry.Line >= (fn.start || fn.line) && entry.Line <= fn.line) return entry.Hit;
+}
+
+function coverageAttribute(f, l) {
+  if (l.t !== 1 || !f._execution) return "";
+  const hit = f._execution.Lines[l.n];
+  const branches = f._execution.Branches?.[l.n];
+  if (hit == null && !branches) return "";
+  const parts = [f._execution.label];
+  if (hit != null) parts.push(hit ? "Line executed" : "Line not executed");
+  if (branches) parts.push(`${branches.Hit} of ${branches.Total} branches taken`);
+  const partial = branches && branches.Hit < branches.Total;
+  const state = hit === false ? "miss" : partial ? "partial" : "hit";
+  return ` data-lcov="${state}" title="${esc(parts.join(" · "))}"`;
+}
+
+function cLineEvidence(f, l) {
+  if (!l || l.t === 2 || (!f.c?.functions && !f._evidence)) return "";
+  if (f._functionSource !== f.c?.functions) {
+    f._functionSource = f.c?.functions;
+    f._functions = new Map();
+    for (const fn of f._functionSource || []) {
+      if (!f._functions.has(fn.line)) f._functions.set(fn.line, []);
+      f._functions.get(fn.line).push(fn);
+    }
+  }
+  const data = f._evidence?.get(l.n);
+  const items = [];
+  for (const fn of f._functions?.get(l.n) || []) {
+    const tests = data?.Tests.filter(t => t.Function === fn.name) || [];
+    const size = data?.Symbols.filter(x => x.Name === fn.name) || [];
+    const hit = functionHit(f, fn);
+    if (!fn.new && !tests.length && !size.length && (hit == null || l.t !== 1)) continue;
+    const label = fn.new ? (fn.local ? "New static function" : "New function in file") : "Function";
+    const tags = [label, fn.name];
+    if (size.length === 1) tags.push(fmt(size[0].Bytes) + " B");
+    if (tests.length) {
+      for (const result of ["failed","uncovered","passed","covered","skipped"]) {
+        const n = tests.filter(t => t.Result === result).length;
+        if (n) tags.push(n + " " + result);
+      }
+    } else if (fn.new && hit == null) tags.push("No test data");
+    if (hit != null) tags.push((hit ? "Executed" : "Not executed") + " · " + f._execution.label);
+    const bad = hit === false || tests.some(t => t.Result === "failed" || t.Result === "uncovered");
+    const content = `<strong class="${bad ? "fw-bad" : ""}">${esc(tags.join(" · "))}</strong>`;
+    items.push(tests.length ? `<details><summary>${content}</summary>${tests.map(t => `<div>${esc(t.Name)} · ${esc(t.Result)}</div>`).join("")}</details>` : content);
+  }
+  for (const x of data?.Issues || []) {
+    items.push(`<div><strong class="fw-bad">${esc(x.Tool || x.ID)}</strong> · ${esc(x.Text)}</div>`);
+  }
+  if (!items.length) return "";
+  return `<aside class="fw-inline" aria-label="C review, line ${l.n}">${items.join("")}${data ? `<span>${esc(data.build)}</span>` : ""}</aside>`;
+}
+
+function rowUnified(f, l, blocks) {
   const nk = noteKey(l);
   const keys = THREADS.size ? rowKeys(l) : null, talk = keys && threadsAt(f, keys).length > 0;
   const hasNote = noteOf(f, nk) ? " has-note" : talk ? " has-thread" : "";
@@ -6554,14 +8133,17 @@ function rowUnified(f, l) {
   const dim = DIMSET && l.t === 1 && l.c != null && !DIMSET.has(l.c) ? " dim" : "";
   const mark = (inLens(f, l) ? " lens" : "") + (EDITING && EDITING.range && inPick(f, l) ? " pick" : "");
   const k = l.hi + ":" + l.li;
-  return `<div class="r ${kind}${dim}${mark}" data-k="${k}">` +
+  const row = `<div class="r ${kind}${dim}${mark}" data-k="${k}">` +
     `<span class="ln o${hasNote}" data-nk="${nk}">${l.t === 1 ? "" : l.o}</span>` +
-    `<span class="ln n${hasNote}" data-nk="${nk}">${l.t === 2 ? "" : l.n}</span>` +
+    `<span class="ln n${hasNote}" data-nk="${nk}"${coverageAttribute(f, l)}>${l.t === 2 ? "" : l.n}</span>` +
     `<span class="sc i${b}" data-k="${k}">${l.t && l.s != null ? l.s : ""}</span>` +
     `<span class="im i${b}" data-k="${k}"></span>` +
     `<span class="sg">${l.t === 1 ? "+" : l.t === 2 ? "−" : ""}</span>` +
-    `<span class="cd i${b}">${lineCode(f, l)}</span></div>` + lensNoteHTML(f, l) + noteHTML(f, nk, l) +
+    `<span class="cd i${b}">${lineCode(f, l)}</span></div>`;
+  const extra = cLineEvidence(f, l) + lensNoteHTML(f, l) + noteHTML(f, nk, l) +
     (talk ? threadsHTML(f, keys) : "");
+  if (blocks) return blocks.add(l, row, extra);
+  return row + extra;
 }
 
 function halfSplit(f, l, side) {
@@ -6574,7 +8156,7 @@ function halfSplit(f, l, side) {
   const mark = (inLens(f, l) ? " lens" : "") + (EDITING && EDITING.range && inPick(f, l) ? " pick" : "");
   const k = l.hi + ":" + l.li;
   const num = side === "o" ? l.o : l.n;
-  return `<span class="ln${kind}${hasNote}${mark}" data-nk="${nk}">${num}</span>` +
+  return `<span class="ln${kind}${hasNote}${mark}" data-nk="${nk}"${side === "n" ? coverageAttribute(f, l) : ""}>${num}</span>` +
     `<span class="sc${kind} i${b}" data-k="${k}">${l.t && l.s != null ? l.s : ""}</span>` +
     `<span class="im${kind} i${b}" data-k="${k}"></span>` +
     `<span class="cd${kind}${dim} i${b}${mark}">${lineCode(f, l)}</span>`;
@@ -6583,6 +8165,7 @@ function halfSplit(f, l, side) {
 function rowSplit(f, left, right) {
   const k = (left || right).hi + ":" + (left || right).li;
   let html = `<div class="r2" data-k="${k}">${halfSplit(f, left, "o")}${halfSplit(f, right, "n")}</div>`;
+  html += cLineEvidence(f, right);
   html += lensNoteHTML(f, left) + (right !== left ? lensNoteHTML(f, right) : "");
   const keys = new Set();
   if (left) keys.add(noteKey(left));
@@ -6739,7 +8322,7 @@ const IMPORTS = {
   capnp: t => /^using\s+(\w+\s*=\s*)?import\s+"/.test(t),
   fortran: t => /^(use\b|include\s+['"])/i.test(t) && (/&$/.test(t) ? /(^|[^&])$/ : true),
   ada: t => /^((limited|private)\s+)*with\s+[\w.]/i.test(t) || /^use\s+(all\s+)?(type\s+)?[\w.]+\s*[;,]/i.test(t),
-  pascal: t => /^uses\b/i.test(t) && untilSemicolon(t),
+  pas: t => /^uses\b/i.test(t) && untilSemicolon(t),
   vb: t => /^imports\s+[\w.]/i.test(t),
   tcl: t => /^(package\s+require|source)\s/.test(t),
 };
@@ -6756,7 +8339,7 @@ const IMPORT_LANGS = {
   nim: "nim", nims: "nim", cr: "crystal", gleam: "gleam", d: "d", hx: "haxe", odin: "odin", cue: "cue",
   jsonnet: "jsonnet", libsonnet: "jsonnet", bicep: "bicep", thrift: "thrift", capnp: "capnp",
   f90: "fortran", f95: "fortran", f03: "fortran", f08: "fortran", adb: "ada", ads: "ada",
-  pas: "pascal", dpr: "pascal", lpr: "pascal", vb: "vb", tcl: "tcl",
+  pas: "pas", dpr: "pas", lpr: "pas", vb: "vb", tcl: "tcl",
   mojo: "python", pyx: "python", pxd: "python", as: "java", vala: "csharp", hack: "php",
 };
 
@@ -6845,12 +8428,39 @@ function hunkShown(f, hi) {
   return !(S.fold || (LENS && LENS.only)) || lines.some(l => isHot(f, l) || spoken(f, l));
 }
 
+// A single long hunk can span many screens. Keep every line in the DOM
+// for selection, search and direct jumps, but let the browser defer layout
+// of ordinary fixed-height rows. Leave the widest row in normal flow so
+// horizontal scrolling stays stable as blocks enter and leave the viewport.
+function rowBlocks(lines) {
+  let widest, width = -1;
+  for (const l of lines) {
+    if (/[^\t -~]/.test(l.x)) continue;
+    let columns = 0;
+    for (const ch of l.x) columns += ch === "\t" ? 4 - columns % 4 : 1;
+    if (columns > width) { widest = l; width = columns; }
+  }
+  let rows = "", count = 0;
+  const flush = () => {
+    const html = count < 8 ? rows : `<div class="row-block" style="--rows:${count}">${rows}</div>`;
+    rows = ""; count = 0;
+    return html;
+  };
+  return {flush, add(l, row, extra) {
+    if (extra || l === widest || l.detail.move || l.detail.noNewline || /[^\t -~]/.test(l.x)) return flush() + row + extra;
+    rows += row;
+    return ++count === 48 ? flush() : "";
+  }};
+}
+
 function hunkRows(f, h, split) {
   const units = split ? splitPairs(h.lines, f.aligned) : h.lines.map(l => [l]);
   const imports = S.hideImports ? importRuns(f, units) : [];
   const runs = S.fold || (LENS && LENS.only) ? foldRuns(f, units, imports) : [];
   const open = FOLDOPEN.get(f.i);
   const folds = FOLDS.get(f.i);
+  const blocks = !split && !S.hideWhitespace && !imports.length && !runs.length && h.lines.length >= 192
+    ? rowBlocks(h.lines) : null;
   let html = "", r = 0, ir = 0;
   for (let k = 0; k < units.length; k++) {
     if (S.hideWhitespace && units[k].every(l => !l || l.t && l.detail.whitespace)) {
@@ -6887,9 +8497,9 @@ function hunkRows(f, h, split) {
         continue;
       }
     }
-    html += split ? rowSplit(f, units[k][0], units[k][1]) : rowUnified(f, units[k][0]);
+    html += split ? rowSplit(f, units[k][0], units[k][1]) : rowUnified(f, units[k][0], blocks);
   }
-  return html;
+  return blocks ? html + blocks.flush() : html;
 }
 
 function maxLineNumber(f) {
@@ -6915,7 +8525,7 @@ function bodyHTML(f) {
 function bodyRows(f) {
   const issues = !ImageCompare.has(f) && !f.formatted && f.previewIssues
     ? `<div class="binary">${esc(Object.entries(f.previewIssues).map(([side, reason]) => `${side === "old" ? "Before: " : side === "new" ? "After: " : ""}${reason}`).join(" · "))}</div>` : "";
-  const preview = FormattedDiff.html(f) + ImageCompare.html(f) + issues;
+  const preview = FormattedDiff.html(f, formattedView(f)) + ImageCompare.html(f) + issues;
   if (f.bin) return preview || `<div class="binary">${esc(Object.entries(f.previewIssues || {}).map(([side, why]) => `${side === "old" ? "Before: " : side === "new" ? "After: " : ""}${why}`).join(" · ") || "No preview renderer is available for this file format.")}</div>`;
   if (!f.hunks.length) {
     const what = [f.st === "R" ? `Renamed from ${esc(f.old)}${f.sim != null ? ` (${f.sim}% similar)` : ""}` : "",
@@ -7133,10 +8743,29 @@ function updateCardHead(f) {
 }
 
 function estimateHeight(f) {
-  if (ImageCompare.has(f) || f.formatted) return 400;
+  const bytes = f.formatted?.bytes;
+  if (bytes && formattedView(f) === "hex" && Object.keys(bytes).length === 1) {
+    // An added or a deleted file shows all its rows, in a box that scrolls past 600px, under the header and the note.
+    return 100 + Math.min(600, Math.ceil(Object.values(bytes)[0].length * 3 / 4 / 16) * 20);
+  }
+  if (ImageCompare.has(f) || f.formatted && formattedView(f) !== "raw") return 400;
   if (f.bin) return 44;
   if (!f.hunks.length) return 44;
-  return f.hunks.reduce((n, h) => n + 26 + h.lines.length * 20, 0);
+  return (f.formatted ? 42 : 0) + f.hunks.reduce((n, h) => n + 26 + h.lines.length * 20, 0);
+}
+
+// The reader's choice of view for one file goes for every file of its kind. Only the previews are drawn again, not
+// the diffs under them, and the file keeps its place on screen.
+function setFormattedView(f, view) {
+  const key = FORMAT_VIEWS[f.formatted?.kind];
+  if (!key || S[key] === view) return;
+  S[key] = view;
+  for (const x of DRAWN) if (x.formatted?.kind === f.formatted.kind) FormattedDiff.redraw(CARDS.get(x.i).inner, x, formattedView(x));
+  measureCards(f);
+  renderNear();
+  railModel();
+  drawRailSoon();
+  saveSoon();
 }
 
 // A body drawn before keeps its height while it waits to be drawn again (height), so the cards around it stay put.
@@ -7177,7 +8806,7 @@ function renderCard(f) {
   c.body.style.height = "";
   c.body.classList.add("drawn");
   ImageCompare.mount(c.inner, f);
-  FormattedDiff.mount(c.inner, f);
+  FormattedDiff.mount(c.inner, f, formattedView(f));
   c.rendered = true;
   DRAWN.add(f);
   if (CURSOR && CURSOR.f === f) markCursor();
@@ -7313,10 +8942,15 @@ function setCollapsed(f, collapsed) {
 // Sidebar
 
 const closedDirs = new Set(store.get(KEY + ":closed", []));
-const treeEl = $("#tree"), sideScroll = $("#side-scroll");
+const treeEl = $("#tree"), sideScroll = $("#side-scroll"), sideFilters = $(".side-filters");
 // The file list scrolls with the Filters box above it: the rows in view are the scroller's, less what's above the list.
 function treeView() {
   return {top: Math.max(0, sideScroll.scrollTop - treeEl.offsetTop), height: sideScroll.clientHeight};
+}
+// How much of the scroller's top the Filters box and the progress cover: all of them while the box is closed, when
+// they stay there over the list (.side-filters in report.css), and nothing while it's open and scrolls with the list.
+function sidePinned() {
+  return getComputedStyle(sideFilters).position === "sticky" ? sideFilters.offsetHeight : 0;
 }
 let treeRows = [], treeOffsets = [0], treeFiles = new Map(), treeWindow = null;
 
@@ -7425,8 +9059,8 @@ function scrollTreeToCurrent() {
   const index = f && treeFiles.get(f.i);
   if (index == null) return;
   const base = treeEl.offsetTop + 6, top = base + treeOffsets[index], bottom = base + treeOffsets[index + 1];
-  const y = sideScroll.scrollTop, height = sideScroll.clientHeight;
-  if (top < y) sideScroll.scrollTop = top;
+  const y = sideScroll.scrollTop, height = sideScroll.clientHeight, pinned = sidePinned();
+  if (top < y + pinned) sideScroll.scrollTop = top - pinned;
   else if (bottom > y + height) sideScroll.scrollTop = bottom - height;
   renderTreeWindow();
 }
@@ -7475,12 +9109,18 @@ function renderFacets(changed = true) {
   if (facetsBox.open) drawFacets();
 }
 // Opens the box with its chips drawn already: drawn by the toggle event, which comes a task later, they'd show a frame
-// late. Clicking its header does the same before the browser opens it.
+// late. Clicking its header does the same before the browser opens it. Closed, the box stays at the top of the sidebar
+// over the list; open, it scrolls with the list from the list's top, so opening it goes back there.
 function openFilters(open = true) {
   if (open && FACETS_STALE) drawFacets();
+  if (open && !facetsBox.open) sideScroll.scrollTop = 0;
   facetsBox.open = open;
 }
-facetsBox.querySelector("summary").addEventListener("click", () => { if (!facetsBox.open && FACETS_STALE) drawFacets(); });
+facetsBox.querySelector("summary").addEventListener("click", () => {
+  if (facetsBox.open) return;
+  if (FACETS_STALE) drawFacets();
+  sideScroll.scrollTop = 0;
+});
 facetsBox.addEventListener("toggle", () => {
   if (facetsBox.open && FACETS_STALE) drawFacets();
   if (S.filtersOpen !== facetsBox.open) { S.filtersOpen = facetsBox.open; saveSoon(); }
@@ -11017,6 +12657,8 @@ filesEl.addEventListener("click", e => {
     if (target) { goFile(target); revealLine(target, move.hunk, move.row, false); }
     return;
   }
+  const formatted = t.closest("[data-fview]");
+  if (formatted) { setFormattedView(f, formatted.dataset.fview); return; }
   const act = t.closest("[data-act]");
   if (act) {
     const what = act.dataset.act;
@@ -11211,12 +12853,15 @@ $("#menu").addEventListener("click", () => document.body.classList.toggle("side-
 // Resizing the sidebar
 (() => {
   const handle = $("#side-resize");
-  let startX = 0, startW = 0;
+  // A pending save for another preference can fire during a drag.
+  // Only commit the preview width when the reader releases the handle.
+  let startX = 0, startW = 0, preview = 0;
   const move = e => {
-    S.sideW = clamp(startW + e.clientX - startX, 220, 640);
-    document.documentElement.style.setProperty("--side-w", S.sideW + "px");
+    preview = clamp(startW + e.clientX - startX, 220, 640);
+    document.documentElement.style.setProperty("--side-w", preview + "px");
   };
   const up = () => {
+    S.sideW = preview;
     handle.classList.remove("drag");
     window.removeEventListener("mousemove", move);
     window.removeEventListener("mouseup", up);
@@ -11225,7 +12870,7 @@ $("#menu").addEventListener("click", () => document.body.classList.toggle("side-
   };
   handle.addEventListener("mousedown", e => {
     startX = e.clientX;
-    startW = $("#side").offsetWidth;
+    preview = startW = $("#side").offsetWidth;
     handle.classList.add("drag");
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
@@ -11356,6 +13001,7 @@ document.addEventListener("keydown", e => {
 const CHOICES = {
   view: ["unified", "split"], heat: ["strip", "full", "off"], theme: THEMES, source: ["auto", "ai", "heur", "blend"],
   group: ["tree", "module", "kind", "ext", "commit", "none"], sort: ["path", "risk", "size"],
+  jsonView: ["table", "tree", "raw"], markdownView: ["rendered", "raw"], lockView: ["table", "raw"], msgpackView: ["table", "tree", "hex"],
 };
 const SWITCHES = ["fold", "hideImports", "hideWhitespace", "showWhitespace", "wrap", "nums", "onlyFocus", "hideViewed"];
 const SETTINGS = [...Object.keys(CHOICES), ...SWITCHES, "threshold"];
@@ -11364,7 +13010,8 @@ const SOURCE_NAMES = {auto: "AI where scored", ai: "AI only", heur: "heuristic",
 const QUIET = new Set(["state", "files", "lines", "notes", "toast", "lenses"]);
 // What a setting needs drawn again once it changes.
 const REDRAW = {source: "scores", threshold: "scores", group: "filters", sort: "filters", onlyFocus: "filters",
-  hideViewed: "filters", view: "bodies", fold: "bodies", hideImports: "bodies", hideWhitespace: "bodies", showWhitespace: "bodies"};
+  hideViewed: "filters", view: "bodies", fold: "bodies", hideImports: "bodies", hideWhitespace: "bodies", showWhitespace: "bodies",
+  jsonView: "bodies", markdownView: "bodies", lockView: "bodies", msgpackView: "bodies"};
 
 function describeSetting(k, v) {
   switch (k) {
@@ -11383,6 +13030,10 @@ function describeSetting(k, v) {
     case "nums": return v ? "scores shown" : "scores hidden";
     case "onlyFocus": return v ? "only files with focus lines" : "files with or without focus lines";
     case "hideViewed": return v ? "viewed files hidden" : "viewed files shown";
+    case "jsonView": return {table: "JSON changes as a table", tree: "JSON as a tree", raw: "JSON as its source diff only"}[v];
+    case "markdownView": return v === "raw" ? "Markdown as its source diff only" : "Markdown rendered";
+    case "lockView": return v === "raw" ? "lock files as their source diff only" : "package versions as a table";
+    case "msgpackView": return {table: "MessagePack changes as a table", tree: "MessagePack as a tree", hex: "MessagePack as its bytes"}[v];
     case "overview": return v ? "overview open" : "overview closed";
     case "chat": return v ? "chat open" : "chat closed";
   }
@@ -12399,8 +14050,10 @@ function start() {
 start();
 // In the browser extension this page's bar stands for the extension's own.
 const viewer = HOST && window.parent !== window && location.ancestorOrigins?.[0] || "";
-if (viewer.startsWith("chrome-extension://")) window.parent.postMessage({type: "review-lens-page", title: document.title}, viewer);
+if (/^(chrome|safari-web)-extension:\/\//.test(viewer)) window.parent.postMessage({type: "review-lens-page", title: document.title}, viewer);
 if (analysisHost) scheduleAnalysis();
+const firmwareHost = META.comparisonFirmware || (HOST?.firmware ? HOST : null);
+const updateFirmware = firmwareHost && firmwarePanel(firmwareHost, { setFirmwareEvidence, functionHit, $, esc, plural, fmt, BY_PATH, BY_OLD_PATH, rowsAt, pathHTML, byPath, changeRowsHTML, goFile, revealLine });
 if (META.progressive) loadProgressiveAttribution();
 
 async function loadProgressiveAttribution() {
@@ -12414,11 +14067,13 @@ async function loadProgressiveAttribution() {
     if (!Array.isArray(update.files) || update.files.length !== FILES.length) throw new Error("Incomplete commit history");
     for (let i = 0; i < FILES.length; i++) {
       const file = FILES[i], row = update.files[i];
+      if (row.c) file.c = row.c;
       file.commits = row.commits || [];
       for (const [hi, li, commit] of row.lines || []) file.hunks[hi].lines[li].c = commit < 0 ? null : commit;
     }
     COMMIT_STATS = null;
-    changeMap.attributed();
+    changeMap.attributed(update.files.some(row => row.c));
+    if (updateFirmware) updateFirmware();
     refresh("filters", true);
     status.hidden = true;
   } catch (error) {
