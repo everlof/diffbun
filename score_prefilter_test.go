@@ -11,7 +11,8 @@ import (
 
 func scoringPatterns() []*signalPattern {
 	patterns := []*signalPattern{todoPattern, importPattern, closerPattern, logPattern, stringOnlyPattern, annotationPattern, pbxSettingPattern, riskyPathPattern, statefulPathPattern, quietPathPattern}
-	for _, rules := range [][]scoreRule{codeRules, configRules, lowRules} {
+	patterns = append(patterns, cSignaturePattern, cLogPattern)
+	for _, rules := range [][]scoreRule{codeRules, configRules, lowRules, cRules, firmwareRules} {
 		for _, rule := range rules {
 			patterns = append(patterns, rule.pattern)
 		}

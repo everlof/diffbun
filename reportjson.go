@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
 	"strconv"
 	"unicode/utf8"
@@ -158,6 +159,12 @@ func appendOptionalInt(out []byte, value *int) []byte {
 	return strconv.AppendInt(out, int64(*value), 10)
 }
 
+// The standard encoder's replacement spelling varies with the Go version.
+var invalidJSONByte = func() []byte {
+	data, _ := json.Marshal(string([]byte{0xff}))
+	return data[1 : len(data)-1]
+}()
+
 // Match encoding/json with EscapeHTML(false), including invalid UTF-8 and the
 // JavaScript line separators, without allocating an encoded string per line.
 func appendJSONText(out []byte, text string) []byte {
@@ -171,7 +178,7 @@ func appendJSONText(out []byte, text string) []byte {
 			switch {
 			case size == 1:
 				out = append(out, text[start:i]...)
-				out = append(out, `\ufffd`...)
+				out = append(out, invalidJSONByte...)
 				start = i + size
 			case r == '\u2028' || r == '\u2029':
 				out = append(out, text[start:i]...)

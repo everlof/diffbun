@@ -4,8 +4,9 @@ The code is under the [MIT License](LICENSE). It comes with these, each under it
 
 | What | Where | License |
 |---|---|---|
-| [treesitter-go](https://github.com/dcosson/treesitter-go), parses JavaScript and TypeScript | `vendor/github.com/dcosson/treesitter-go` | [MIT](vendor/github.com/dcosson/treesitter-go/LICENSE) |
+| [treesitter-go](https://github.com/dcosson/treesitter-go), parses C, JavaScript and TypeScript | `vendor/github.com/dcosson/treesitter-go` | [MIT](vendor/github.com/dcosson/treesitter-go/LICENSE) |
 | the TSX grammar from [tree-sitter-typescript](https://github.com/tree-sitter/tree-sitter-typescript), inside it | the same | [MIT](internal/analysis/tsx.LICENSE) |
+| the C grammar from [tree-sitter-c](https://github.com/tree-sitter/tree-sitter-c), inside it | the same | [MIT](internal/analysis/c.LICENSE) |
 | [yaml](https://github.com/yaml/go-yaml) | `vendor/go.yaml.in/yaml/v3` | [MIT and Apache 2.0](vendor/go.yaml.in/yaml/v3/LICENSE), [notice](vendor/go.yaml.in/yaml/v3/NOTICE) |
 | [marked](https://github.com/markedjs/marked), draws Markdown | `assets/vendor/markdown.js.gz` | [MIT](assets/vendor/markdown.LICENSE) |
 | [Mermaid](https://github.com/mermaid-js/mermaid), draws its diagrams | `assets/vendor/mermaid.js.gz` | [MIT](assets/vendor/mermaid.LICENSE) |

@@ -375,9 +375,11 @@ a.check:hover { background: var(--bg3); text-decoration: none; }
 }
 .side-head { padding: 12px 12px 10px; border-bottom: 1px solid var(--line2); display: flex; flex-direction: column; gap: 8px; }
 /* The sidebar scrolls as one, the Filters box and then the file list: no scroller inside another. The file list
-   draws the rows this scroller shows (renderTreeWindow). */
+   draws the rows this scroller shows (renderTreeWindow). Closed, the Filters box and the progress under it stay at the
+   top while the list scrolls under them. Open, the box can be taller than the pane, so it scrolls with the list. */
 .side-scroll { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; }
-.side-filters { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 8px; border-bottom: 1px solid var(--line2); }
+.side-filters { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 8px; border-bottom: 1px solid var(--line2); background: var(--bg2); }
+.side-filters:has(.facets[open]) { position: static; }
 .search-wrap { position: relative; }
 .search-wrap input {
   width: 100%;
@@ -870,6 +872,12 @@ table.mods .num { text-align: right; font-variant-numeric: tabular-nums; }
 .fb.drawn { overflow-x: auto; container-type: inline-size; }
 .fi { width: max-content; min-width: 100%; font: var(--fs-sm)/20px var(--mono); tab-size: 4; }
 .wrap .fi, .split .fi { width: auto; }
+@supports (contain-intrinsic-block-size: 1lh) {
+  body:not(.wrap) .row-block {
+    content-visibility: auto;
+    contain-intrinsic-block-size: calc(var(--rows) * 1lh);
+  }
+}
 .placeholder { color: var(--fg3); padding: 14px; font-size: var(--fs-md); }
 .placeholder .btn { margin-left: 8px; }
 .binary { padding: 12px 14px; color: var(--fg2); font-size: var(--fs-md); }
@@ -897,6 +905,9 @@ table.mods .num { text-align: right; font-variant-numeric: tabular-nums; }
 .shifted .r .sg { position: sticky; left: calc(var(--nw) * 2 + var(--scw) + 5px); z-index: 1; }
 .shifted .hh, .shifted .fold, .shifted .note, .shifted .lnote { position: sticky; left: 0; }
 .wrap .ln, .wrap .r .sc, .wrap .r .im, .wrap .r .sg { position: static; }
+.ln[data-lcov="hit"] { box-shadow: inset 3px 0 var(--ok); }
+.ln[data-lcov="partial"] { box-shadow: inset 3px 0 var(--accent); text-decoration: underline dashed; }
+.ln[data-lcov="miss"] { box-shadow: inset 3px 0 var(--bad); text-decoration: underline dotted; }
 .ln:hover { color: var(--accent); text-decoration: underline; }
 .sc {
   overflow: hidden;
@@ -1970,3 +1981,44 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
   .map-foot { flex-direction: column; align-items: start; padding: 8px; gap: 4px; }
   #map-detail { max-width: 100%; }
 }
+
+#firmware-btn { justify-content: flex-start; }
+#firmware-count { margin-left: auto; font-size: var(--fs-sm); color: var(--fg2); font-variant-numeric: tabular-nums; }
+#firmware-dialog[open] { display: flex; flex-direction: column; width: min(840px, 100%); }
+#firmware-body { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+#firmware-body h3 { font-size: var(--fs-md); margin: 16px 0 6px; }
+#firmware-body .fw-muted { color: var(--fg2); font-size: var(--fs-sm); }
+#firmware-body .fw-box { background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+#firmware-body .fw-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0; }
+#firmware-body .fw-row > * { min-width: 0; max-width: 100%; }
+#firmware-body lens-select, #firmware-body .lens-select-btn { max-width: 100%; }
+#firmware-body .lens-select-btn span { overflow: hidden; text-overflow: ellipsis; }
+#firmware-body .fw-bad { color: var(--bad); }
+#firmware-body pre, #firmware-body code { font: var(--fs-sm)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+#firmware-body summary { cursor: pointer; color: var(--accent); margin: 8px 0; }
+#firmware-body .fw-plot { display: flex; gap: 3px; align-items: stretch; height: 110px; margin: 12px 0; }
+#firmware-body .fw-bar { background: transparent; padding: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; flex: 1; min-width: 0; border: 0; color: var(--fg); cursor: pointer; }
+#firmware-body .fw-bar i { background: var(--accent); opacity: .7; width: 100%; min-height: 2px; border-radius: 3px 3px 0 0; }
+#firmware-body .fw-bar:hover i, #firmware-body .fw-bar[aria-pressed=true] i { opacity: 1; }
+#firmware-body .fw-bar.partial i { background: repeating-linear-gradient(45deg, var(--accent) 0 3px, transparent 3px 6px); }
+#firmware-body .fw-map { display: flex; flex-wrap: wrap; gap: 2px; }
+#firmware-body .fw-tile { background: var(--accent-bg); color: var(--accent); border: 0; padding: 6px; min-width: 0; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.fw-inline { position: sticky; left: 0; width: fit-content; max-width: min(94%, 75ch); margin: 4px 12px; padding: 5px 10px; white-space: normal; overflow-wrap: anywhere; background: var(--bg2); border-left: 2px solid var(--accent); color: var(--fg); font: var(--fs-sm)/1.5 var(--sans); user-select: none; }
+.fw-inline > strong, .fw-inline > span { display: block; }
+.fw-inline > span { color: var(--fg2); font-size: var(--fs-xs); }
+.fw-inline summary { cursor: pointer; }
+.fw-inline .fw-bad { color: var(--bad); }
+
+#firmware-body .fw-contribution { padding: 6px 0; border-top: 1px solid var(--line); }
+#firmware-body .fw-contribution p, #firmware-body .fw-contribution .fw-row { margin: 2px 0; }
+#firmware-body .fw-symbol {
+  width: 100%; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) auto; align-items: center;
+  gap: 12px; min-height: var(--ctl); padding: 0; background: transparent; border: 0; cursor: pointer; color: var(--fg);
+  font: inherit; text-align: left; font-variant-numeric: tabular-nums;
+}
+#firmware-body .fw-symbol code { white-space: normal; overflow-wrap: anywhere; }
+#firmware-body .fw-symbol:hover code { text-decoration: underline; }
+#firmware-body .fw-track { height: 8px; background: var(--bg2); border-radius: 2px; }
+#firmware-body .fw-track i { display: block; min-width: 1px; height: 100%; background: var(--accent); border-radius: inherit; }
+#firmware-body .fw-track i.shrink { background: var(--ok); }

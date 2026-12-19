@@ -42,7 +42,7 @@ async function launchExtension(directory) {
 before(async () => {
   folder = await mkdtemp(path.join(os.tmpdir(), 'review-lens-extension-'));
   report = createServer((_request, response) => {
-    response.writeHead(200, {'Content-Type': 'text/html', 'Content-Security-Policy': 'frame-ancestors chrome-extension:'});
+    response.writeHead(200, {'Content-Type': 'text/html', 'Content-Security-Policy': 'frame-ancestors chrome-extension: safari-web-extension:'});
     response.end('<!doctype html><title>Lens report</title><h1 id="proof">Review Lens report</h1>');
   });
   await listen(report, 0);

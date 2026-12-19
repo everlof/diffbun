@@ -104,12 +104,16 @@ func (s *LensServer) comparisonPage(src *Source, args *Args, base string) ([]byt
 	local := s.Hub.ShareURL == ""
 	symbols := local && hasSymbols(change, files)
 	analysis := hasAnalysis(&JevChat{Source: change, Files: files}, local) || local && hasAnalysis(s.Hub.Jev, true)
-	if analysis || symbols {
+	firmware := local && hasFirmware(change, files)
+	if analysis || symbols || firmware {
 		previous := s.comparison.Load()
 		if previous == nil || previous.source.Base != base {
 			s.comparison.Store(&reviewComparison{source: change, files: files})
 		}
 		host := map[string]any{"token": s.Hub.PageToken, "build": s.Hub.Build, "since": base}
+		if firmware {
+			meta["comparisonFirmware"] = host
+		}
 		if analysis {
 			meta["comparisonAnalysis"] = host
 		}

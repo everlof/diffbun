@@ -289,9 +289,12 @@ function commitLabel(i) {
 // address, and each change is served at its own, so the server has the global ones too, for every change: they come on
 // the page's root element, and go back as the reader changes them. What changed last wins.
 
-const GLOBAL_KEYS = ["theme", "view", "heat", "wrap", "fold", "hideImports", "hideWhitespace", "showWhitespace", "nums", "sideW", "filtersOpen"];
+const GLOBAL_KEYS = ["theme", "view", "heat", "wrap", "fold", "hideImports", "hideWhitespace", "showWhitespace", "nums", "sideW", "filtersOpen",
+  "jsonView", "markdownView", "lockView", "msgpackView"];
 const DEFAULTS = {
   theme: "auto", view: "unified", heat: "strip", wrap: false, fold: false, hideImports: false, hideWhitespace: false, showWhitespace: false, nums: false, sideW: 320,
+  // How a JSON, Markdown, lock or MessagePack file is shown above its source diff (FormattedDiff's views).
+  jsonView: "table", markdownView: "rendered", lockView: "table", msgpackView: "table",
   source: HAS_AI ? "auto" : "heur", threshold: 40, group: "tree", sort: "risk", onlyFocus: false,
   hideViewed: false, ovOpen: false,
   // The Filters box starts closed, so the file list is right under it; it stays as the reader leaves it.
@@ -309,6 +312,10 @@ if (saved.generated !== META.generated) {
 }
 if (!HAS_AI) S.source = "heur";
 S.threshold = clamp(+S.threshold || 40, 0, 100);
+
+// The setting that keeps the reader's view of each kind of formatted preview, and the view a file is drawn with.
+const FORMAT_VIEWS = {json: "jsonView", markdown: "markdownView", lock: "lockView", msgpack: "msgpackView"};
+const formattedView = f => FormattedDiff.view(f, S[FORMAT_VIEWS[f.formatted?.kind]]);
 
 const F = Object.assign({path: "", inc: {}, exc: {}}, saved.filters || {});
 let QUERY = "";
@@ -1315,7 +1322,95 @@ function noteHTML(f, nk, line) {
     `${esc(note.text)}</div>`;
 }
 
-function rowUnified(f, l) {
+// Keep annotations outside .cd, so selecting code and looking up the
+// identifier at the caret always operate on the original source.
+let evidenceFiles = new Set();
+function setFirmwareEvidence(data, build, execution, coverageLabel) {
+  const previous = evidenceFiles;
+  for (const f of previous) {
+    delete f._evidence;
+    delete f._execution;
+  }
+  evidenceFiles = new Set();
+  for (const category of ["Tests", "Issues", "Symbols"]) {
+    for (const x of data?.[category] || []) {
+      const f = BY_PATH.get(x.Path);
+      if (!f || !x.Line) continue;
+      evidenceFiles.add(f);
+      const lines = f._evidence ||= new Map();
+      if (!lines.has(x.Line)) lines.set(x.Line, {build, Tests:[], Issues:[], Symbols:[]});
+      lines.get(x.Line)[category].push(x);
+    }
+  }
+  for (const [path, file] of Object.entries(execution?.Files || {})) {
+    const f = BY_PATH.get(path);
+    if (!f) continue;
+    evidenceFiles.add(f);
+    f._execution = { ...file, label: coverageLabel };
+  }
+  const dirty = new Set([...previous, ...evidenceFiles].map(f => f.i));
+  if (dirty.size) rerenderBodies(dirty);
+}
+
+function functionHit(f, fn) {
+  const functions = f._execution?.Functions;
+  if (!functions || !Object.hasOwn(functions, fn.name)) return;
+  const entry = functions[fn.name];
+  if (entry.Line >= (fn.start || fn.line) && entry.Line <= fn.line) return entry.Hit;
+}
+
+function coverageAttribute(f, l) {
+  if (l.t !== 1 || !f._execution) return "";
+  const hit = f._execution.Lines[l.n];
+  const branches = f._execution.Branches?.[l.n];
+  if (hit == null && !branches) return "";
+  const parts = [f._execution.label];
+  if (hit != null) parts.push(hit ? "Line executed" : "Line not executed");
+  if (branches) parts.push(`${branches.Hit} of ${branches.Total} branches taken`);
+  const partial = branches && branches.Hit < branches.Total;
+  const state = hit === false ? "miss" : partial ? "partial" : "hit";
+  return ` data-lcov="${state}" title="${esc(parts.join(" · "))}"`;
+}
+
+function cLineEvidence(f, l) {
+  if (!l || l.t === 2 || (!f.c?.functions && !f._evidence)) return "";
+  if (f._functionSource !== f.c?.functions) {
+    f._functionSource = f.c?.functions;
+    f._functions = new Map();
+    for (const fn of f._functionSource || []) {
+      if (!f._functions.has(fn.line)) f._functions.set(fn.line, []);
+      f._functions.get(fn.line).push(fn);
+    }
+  }
+  const data = f._evidence?.get(l.n);
+  const items = [];
+  for (const fn of f._functions?.get(l.n) || []) {
+    const tests = data?.Tests.filter(t => t.Function === fn.name) || [];
+    const size = data?.Symbols.filter(x => x.Name === fn.name) || [];
+    const hit = functionHit(f, fn);
+    if (!fn.new && !tests.length && !size.length && (hit == null || l.t !== 1)) continue;
+    const label = fn.new ? (fn.local ? "New static function" : "New function in file") : "Function";
+    const tags = [label, fn.name];
+    if (size.length === 1) tags.push(fmt(size[0].Bytes) + " B");
+    if (tests.length) {
+      for (const result of ["failed","uncovered","passed","covered","skipped"]) {
+        const n = tests.filter(t => t.Result === result).length;
+        if (n) tags.push(n + " " + result);
+      }
+    } else if (fn.new && hit == null) tags.push("No test data");
+    if (hit != null) tags.push((hit ? "Executed" : "Not executed") + " · " + f._execution.label);
+    const bad = hit === false || tests.some(t => t.Result === "failed" || t.Result === "uncovered");
+    const content = `<strong class="${bad ? "fw-bad" : ""}">${esc(tags.join(" · "))}</strong>`;
+    items.push(tests.length ? `<details><summary>${content}</summary>${tests.map(t => `<div>${esc(t.Name)} · ${esc(t.Result)}</div>`).join("")}</details>` : content);
+  }
+  for (const x of data?.Issues || []) {
+    items.push(`<div><strong class="fw-bad">${esc(x.Tool || x.ID)}</strong> · ${esc(x.Text)}</div>`);
+  }
+  if (!items.length) return "";
+  return `<aside class="fw-inline" aria-label="C review, line ${l.n}">${items.join("")}${data ? `<span>${esc(data.build)}</span>` : ""}</aside>`;
+}
+
+function rowUnified(f, l, blocks) {
   const nk = noteKey(l);
   const keys = THREADS.size ? rowKeys(l) : null, talk = keys && threadsAt(f, keys).length > 0;
   const hasNote = noteOf(f, nk) ? " has-note" : talk ? " has-thread" : "";
@@ -1324,14 +1419,17 @@ function rowUnified(f, l) {
   const dim = DIMSET && l.t === 1 && l.c != null && !DIMSET.has(l.c) ? " dim" : "";
   const mark = (inLens(f, l) ? " lens" : "") + (EDITING && EDITING.range && inPick(f, l) ? " pick" : "");
   const k = l.hi + ":" + l.li;
-  return `<div class="r ${kind}${dim}${mark}" data-k="${k}">` +
+  const row = `<div class="r ${kind}${dim}${mark}" data-k="${k}">` +
     `<span class="ln o${hasNote}" data-nk="${nk}">${l.t === 1 ? "" : l.o}</span>` +
-    `<span class="ln n${hasNote}" data-nk="${nk}">${l.t === 2 ? "" : l.n}</span>` +
+    `<span class="ln n${hasNote}" data-nk="${nk}"${coverageAttribute(f, l)}>${l.t === 2 ? "" : l.n}</span>` +
     `<span class="sc i${b}" data-k="${k}">${l.t && l.s != null ? l.s : ""}</span>` +
     `<span class="im i${b}" data-k="${k}"></span>` +
     `<span class="sg">${l.t === 1 ? "+" : l.t === 2 ? "−" : ""}</span>` +
-    `<span class="cd i${b}">${lineCode(f, l)}</span></div>` + lensNoteHTML(f, l) + noteHTML(f, nk, l) +
+    `<span class="cd i${b}">${lineCode(f, l)}</span></div>`;
+  const extra = cLineEvidence(f, l) + lensNoteHTML(f, l) + noteHTML(f, nk, l) +
     (talk ? threadsHTML(f, keys) : "");
+  if (blocks) return blocks.add(l, row, extra);
+  return row + extra;
 }
 
 function halfSplit(f, l, side) {
@@ -1344,7 +1442,7 @@ function halfSplit(f, l, side) {
   const mark = (inLens(f, l) ? " lens" : "") + (EDITING && EDITING.range && inPick(f, l) ? " pick" : "");
   const k = l.hi + ":" + l.li;
   const num = side === "o" ? l.o : l.n;
-  return `<span class="ln${kind}${hasNote}${mark}" data-nk="${nk}">${num}</span>` +
+  return `<span class="ln${kind}${hasNote}${mark}" data-nk="${nk}"${side === "n" ? coverageAttribute(f, l) : ""}>${num}</span>` +
     `<span class="sc${kind} i${b}" data-k="${k}">${l.t && l.s != null ? l.s : ""}</span>` +
     `<span class="im${kind} i${b}" data-k="${k}"></span>` +
     `<span class="cd${kind}${dim} i${b}${mark}">${lineCode(f, l)}</span>`;
@@ -1353,6 +1451,7 @@ function halfSplit(f, l, side) {
 function rowSplit(f, left, right) {
   const k = (left || right).hi + ":" + (left || right).li;
   let html = `<div class="r2" data-k="${k}">${halfSplit(f, left, "o")}${halfSplit(f, right, "n")}</div>`;
+  html += cLineEvidence(f, right);
   html += lensNoteHTML(f, left) + (right !== left ? lensNoteHTML(f, right) : "");
   const keys = new Set();
   if (left) keys.add(noteKey(left));
@@ -1509,7 +1608,7 @@ const IMPORTS = {
   capnp: t => /^using\s+(\w+\s*=\s*)?import\s+"/.test(t),
   fortran: t => /^(use\b|include\s+['"])/i.test(t) && (/&$/.test(t) ? /(^|[^&])$/ : true),
   ada: t => /^((limited|private)\s+)*with\s+[\w.]/i.test(t) || /^use\s+(all\s+)?(type\s+)?[\w.]+\s*[;,]/i.test(t),
-  pascal: t => /^uses\b/i.test(t) && untilSemicolon(t),
+  pas: t => /^uses\b/i.test(t) && untilSemicolon(t),
   vb: t => /^imports\s+[\w.]/i.test(t),
   tcl: t => /^(package\s+require|source)\s/.test(t),
 };
@@ -1526,7 +1625,7 @@ const IMPORT_LANGS = {
   nim: "nim", nims: "nim", cr: "crystal", gleam: "gleam", d: "d", hx: "haxe", odin: "odin", cue: "cue",
   jsonnet: "jsonnet", libsonnet: "jsonnet", bicep: "bicep", thrift: "thrift", capnp: "capnp",
   f90: "fortran", f95: "fortran", f03: "fortran", f08: "fortran", adb: "ada", ads: "ada",
-  pas: "pascal", dpr: "pascal", lpr: "pascal", vb: "vb", tcl: "tcl",
+  pas: "pas", dpr: "pas", lpr: "pas", vb: "vb", tcl: "tcl",
   mojo: "python", pyx: "python", pxd: "python", as: "java", vala: "csharp", hack: "php",
 };
 
@@ -1615,12 +1714,39 @@ function hunkShown(f, hi) {
   return !(S.fold || (LENS && LENS.only)) || lines.some(l => isHot(f, l) || spoken(f, l));
 }
 
+// A single long hunk can span many screens. Keep every line in the DOM
+// for selection, search and direct jumps, but let the browser defer layout
+// of ordinary fixed-height rows. Leave the widest row in normal flow so
+// horizontal scrolling stays stable as blocks enter and leave the viewport.
+function rowBlocks(lines) {
+  let widest, width = -1;
+  for (const l of lines) {
+    if (/[^\t -~]/.test(l.x)) continue;
+    let columns = 0;
+    for (const ch of l.x) columns += ch === "\t" ? 4 - columns % 4 : 1;
+    if (columns > width) { widest = l; width = columns; }
+  }
+  let rows = "", count = 0;
+  const flush = () => {
+    const html = count < 8 ? rows : `<div class="row-block" style="--rows:${count}">${rows}</div>`;
+    rows = ""; count = 0;
+    return html;
+  };
+  return {flush, add(l, row, extra) {
+    if (extra || l === widest || l.detail.move || l.detail.noNewline || /[^\t -~]/.test(l.x)) return flush() + row + extra;
+    rows += row;
+    return ++count === 48 ? flush() : "";
+  }};
+}
+
 function hunkRows(f, h, split) {
   const units = split ? splitPairs(h.lines, f.aligned) : h.lines.map(l => [l]);
   const imports = S.hideImports ? importRuns(f, units) : [];
   const runs = S.fold || (LENS && LENS.only) ? foldRuns(f, units, imports) : [];
   const open = FOLDOPEN.get(f.i);
   const folds = FOLDS.get(f.i);
+  const blocks = !split && !S.hideWhitespace && !imports.length && !runs.length && h.lines.length >= 192
+    ? rowBlocks(h.lines) : null;
   let html = "", r = 0, ir = 0;
   for (let k = 0; k < units.length; k++) {
     if (S.hideWhitespace && units[k].every(l => !l || l.t && l.detail.whitespace)) {
@@ -1657,9 +1783,9 @@ function hunkRows(f, h, split) {
         continue;
       }
     }
-    html += split ? rowSplit(f, units[k][0], units[k][1]) : rowUnified(f, units[k][0]);
+    html += split ? rowSplit(f, units[k][0], units[k][1]) : rowUnified(f, units[k][0], blocks);
   }
-  return html;
+  return blocks ? html + blocks.flush() : html;
 }
 
 function maxLineNumber(f) {
@@ -1685,7 +1811,7 @@ function bodyHTML(f) {
 function bodyRows(f) {
   const issues = !ImageCompare.has(f) && !f.formatted && f.previewIssues
     ? `<div class="binary">${esc(Object.entries(f.previewIssues).map(([side, reason]) => `${side === "old" ? "Before: " : side === "new" ? "After: " : ""}${reason}`).join(" · "))}</div>` : "";
-  const preview = FormattedDiff.html(f) + ImageCompare.html(f) + issues;
+  const preview = FormattedDiff.html(f, formattedView(f)) + ImageCompare.html(f) + issues;
   if (f.bin) return preview || `<div class="binary">${esc(Object.entries(f.previewIssues || {}).map(([side, why]) => `${side === "old" ? "Before: " : side === "new" ? "After: " : ""}${why}`).join(" · ") || "No preview renderer is available for this file format.")}</div>`;
   if (!f.hunks.length) {
     const what = [f.st === "R" ? `Renamed from ${esc(f.old)}${f.sim != null ? ` (${f.sim}% similar)` : ""}` : "",
@@ -1903,10 +2029,29 @@ function updateCardHead(f) {
 }
 
 function estimateHeight(f) {
-  if (ImageCompare.has(f) || f.formatted) return 400;
+  const bytes = f.formatted?.bytes;
+  if (bytes && formattedView(f) === "hex" && Object.keys(bytes).length === 1) {
+    // An added or a deleted file shows all its rows, in a box that scrolls past 600px, under the header and the note.
+    return 100 + Math.min(600, Math.ceil(Object.values(bytes)[0].length * 3 / 4 / 16) * 20);
+  }
+  if (ImageCompare.has(f) || f.formatted && formattedView(f) !== "raw") return 400;
   if (f.bin) return 44;
   if (!f.hunks.length) return 44;
-  return f.hunks.reduce((n, h) => n + 26 + h.lines.length * 20, 0);
+  return (f.formatted ? 42 : 0) + f.hunks.reduce((n, h) => n + 26 + h.lines.length * 20, 0);
+}
+
+// The reader's choice of view for one file goes for every file of its kind. Only the previews are drawn again, not
+// the diffs under them, and the file keeps its place on screen.
+function setFormattedView(f, view) {
+  const key = FORMAT_VIEWS[f.formatted?.kind];
+  if (!key || S[key] === view) return;
+  S[key] = view;
+  for (const x of DRAWN) if (x.formatted?.kind === f.formatted.kind) FormattedDiff.redraw(CARDS.get(x.i).inner, x, formattedView(x));
+  measureCards(f);
+  renderNear();
+  railModel();
+  drawRailSoon();
+  saveSoon();
 }
 
 // A body drawn before keeps its height while it waits to be drawn again (height), so the cards around it stay put.
@@ -1947,7 +2092,7 @@ function renderCard(f) {
   c.body.style.height = "";
   c.body.classList.add("drawn");
   ImageCompare.mount(c.inner, f);
-  FormattedDiff.mount(c.inner, f);
+  FormattedDiff.mount(c.inner, f, formattedView(f));
   c.rendered = true;
   DRAWN.add(f);
   if (CURSOR && CURSOR.f === f) markCursor();
@@ -2083,10 +2228,15 @@ function setCollapsed(f, collapsed) {
 // Sidebar
 
 const closedDirs = new Set(store.get(KEY + ":closed", []));
-const treeEl = $("#tree"), sideScroll = $("#side-scroll");
+const treeEl = $("#tree"), sideScroll = $("#side-scroll"), sideFilters = $(".side-filters");
 // The file list scrolls with the Filters box above it: the rows in view are the scroller's, less what's above the list.
 function treeView() {
   return {top: Math.max(0, sideScroll.scrollTop - treeEl.offsetTop), height: sideScroll.clientHeight};
+}
+// How much of the scroller's top the Filters box and the progress cover: all of them while the box is closed, when
+// they stay there over the list (.side-filters in report.css), and nothing while it's open and scrolls with the list.
+function sidePinned() {
+  return getComputedStyle(sideFilters).position === "sticky" ? sideFilters.offsetHeight : 0;
 }
 let treeRows = [], treeOffsets = [0], treeFiles = new Map(), treeWindow = null;
 
@@ -2195,8 +2345,8 @@ function scrollTreeToCurrent() {
   const index = f && treeFiles.get(f.i);
   if (index == null) return;
   const base = treeEl.offsetTop + 6, top = base + treeOffsets[index], bottom = base + treeOffsets[index + 1];
-  const y = sideScroll.scrollTop, height = sideScroll.clientHeight;
-  if (top < y) sideScroll.scrollTop = top;
+  const y = sideScroll.scrollTop, height = sideScroll.clientHeight, pinned = sidePinned();
+  if (top < y + pinned) sideScroll.scrollTop = top - pinned;
   else if (bottom > y + height) sideScroll.scrollTop = bottom - height;
   renderTreeWindow();
 }
@@ -2245,12 +2395,18 @@ function renderFacets(changed = true) {
   if (facetsBox.open) drawFacets();
 }
 // Opens the box with its chips drawn already: drawn by the toggle event, which comes a task later, they'd show a frame
-// late. Clicking its header does the same before the browser opens it.
+// late. Clicking its header does the same before the browser opens it. Closed, the box stays at the top of the sidebar
+// over the list; open, it scrolls with the list from the list's top, so opening it goes back there.
 function openFilters(open = true) {
   if (open && FACETS_STALE) drawFacets();
+  if (open && !facetsBox.open) sideScroll.scrollTop = 0;
   facetsBox.open = open;
 }
-facetsBox.querySelector("summary").addEventListener("click", () => { if (!facetsBox.open && FACETS_STALE) drawFacets(); });
+facetsBox.querySelector("summary").addEventListener("click", () => {
+  if (facetsBox.open) return;
+  if (FACETS_STALE) drawFacets();
+  sideScroll.scrollTop = 0;
+});
 facetsBox.addEventListener("toggle", () => {
   if (facetsBox.open && FACETS_STALE) drawFacets();
   if (S.filtersOpen !== facetsBox.open) { S.filtersOpen = facetsBox.open; saveSoon(); }
@@ -5787,6 +5943,8 @@ filesEl.addEventListener("click", e => {
     if (target) { goFile(target); revealLine(target, move.hunk, move.row, false); }
     return;
   }
+  const formatted = t.closest("[data-fview]");
+  if (formatted) { setFormattedView(f, formatted.dataset.fview); return; }
   const act = t.closest("[data-act]");
   if (act) {
     const what = act.dataset.act;
@@ -5981,12 +6139,15 @@ $("#menu").addEventListener("click", () => document.body.classList.toggle("side-
 // Resizing the sidebar
 (() => {
   const handle = $("#side-resize");
-  let startX = 0, startW = 0;
+  // A pending save for another preference can fire during a drag.
+  // Only commit the preview width when the reader releases the handle.
+  let startX = 0, startW = 0, preview = 0;
   const move = e => {
-    S.sideW = clamp(startW + e.clientX - startX, 220, 640);
-    document.documentElement.style.setProperty("--side-w", S.sideW + "px");
+    preview = clamp(startW + e.clientX - startX, 220, 640);
+    document.documentElement.style.setProperty("--side-w", preview + "px");
   };
   const up = () => {
+    S.sideW = preview;
     handle.classList.remove("drag");
     window.removeEventListener("mousemove", move);
     window.removeEventListener("mouseup", up);
@@ -5995,7 +6156,7 @@ $("#menu").addEventListener("click", () => document.body.classList.toggle("side-
   };
   handle.addEventListener("mousedown", e => {
     startX = e.clientX;
-    startW = $("#side").offsetWidth;
+    preview = startW = $("#side").offsetWidth;
     handle.classList.add("drag");
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
@@ -6126,6 +6287,7 @@ document.addEventListener("keydown", e => {
 const CHOICES = {
   view: ["unified", "split"], heat: ["strip", "full", "off"], theme: THEMES, source: ["auto", "ai", "heur", "blend"],
   group: ["tree", "module", "kind", "ext", "commit", "none"], sort: ["path", "risk", "size"],
+  jsonView: ["table", "tree", "raw"], markdownView: ["rendered", "raw"], lockView: ["table", "raw"], msgpackView: ["table", "tree", "hex"],
 };
 const SWITCHES = ["fold", "hideImports", "hideWhitespace", "showWhitespace", "wrap", "nums", "onlyFocus", "hideViewed"];
 const SETTINGS = [...Object.keys(CHOICES), ...SWITCHES, "threshold"];
@@ -6134,7 +6296,8 @@ const SOURCE_NAMES = {auto: "AI where scored", ai: "AI only", heur: "heuristic",
 const QUIET = new Set(["state", "files", "lines", "notes", "toast", "lenses"]);
 // What a setting needs drawn again once it changes.
 const REDRAW = {source: "scores", threshold: "scores", group: "filters", sort: "filters", onlyFocus: "filters",
-  hideViewed: "filters", view: "bodies", fold: "bodies", hideImports: "bodies", hideWhitespace: "bodies", showWhitespace: "bodies"};
+  hideViewed: "filters", view: "bodies", fold: "bodies", hideImports: "bodies", hideWhitespace: "bodies", showWhitespace: "bodies",
+  jsonView: "bodies", markdownView: "bodies", lockView: "bodies", msgpackView: "bodies"};
 
 function describeSetting(k, v) {
   switch (k) {
@@ -6153,6 +6316,10 @@ function describeSetting(k, v) {
     case "nums": return v ? "scores shown" : "scores hidden";
     case "onlyFocus": return v ? "only files with focus lines" : "files with or without focus lines";
     case "hideViewed": return v ? "viewed files hidden" : "viewed files shown";
+    case "jsonView": return {table: "JSON changes as a table", tree: "JSON as a tree", raw: "JSON as its source diff only"}[v];
+    case "markdownView": return v === "raw" ? "Markdown as its source diff only" : "Markdown rendered";
+    case "lockView": return v === "raw" ? "lock files as their source diff only" : "package versions as a table";
+    case "msgpackView": return {table: "MessagePack changes as a table", tree: "MessagePack as a tree", hex: "MessagePack as its bytes"}[v];
     case "overview": return v ? "overview open" : "overview closed";
     case "chat": return v ? "chat open" : "chat closed";
   }
@@ -7153,8 +7320,10 @@ function start() {
 start();
 // In the browser extension this page's bar stands for the extension's own.
 const viewer = HOST && window.parent !== window && location.ancestorOrigins?.[0] || "";
-if (viewer.startsWith("chrome-extension://")) window.parent.postMessage({type: "review-lens-page", title: document.title}, viewer);
+if (/^(chrome|safari-web)-extension:\/\//.test(viewer)) window.parent.postMessage({type: "review-lens-page", title: document.title}, viewer);
 if (analysisHost) scheduleAnalysis();
+const firmwareHost = META.comparisonFirmware || (HOST?.firmware ? HOST : null);
+const updateFirmware = firmwareHost && firmwarePanel(firmwareHost, { setFirmwareEvidence, functionHit, $, esc, plural, fmt, BY_PATH, BY_OLD_PATH, rowsAt, pathHTML, byPath, changeRowsHTML, goFile, revealLine });
 if (META.progressive) loadProgressiveAttribution();
 
 async function loadProgressiveAttribution() {
@@ -7168,11 +7337,13 @@ async function loadProgressiveAttribution() {
     if (!Array.isArray(update.files) || update.files.length !== FILES.length) throw new Error("Incomplete commit history");
     for (let i = 0; i < FILES.length; i++) {
       const file = FILES[i], row = update.files[i];
+      if (row.c) file.c = row.c;
       file.commits = row.commits || [];
       for (const [hi, li, commit] of row.lines || []) file.hunks[hi].lines[li].c = commit < 0 ? null : commit;
     }
     COMMIT_STATS = null;
-    changeMap.attributed();
+    changeMap.attributed(update.files.some(row => row.c));
+    if (updateFirmware) updateFirmware();
     refresh("filters", true);
     status.hidden = true;
   } catch (error) {

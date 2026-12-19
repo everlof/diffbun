@@ -92,13 +92,16 @@ func indexedImpact(src *Source, files []*FileDiff, findings []locatedFinding, do
 			name := strings.Clone(owner.Name)
 			owners[i] = callTarget{lang: f.Lang, name: name, scope: strings.Clone(owner.Scope), decl: analysis.Location{Path: f.Path, Line: owner.Line}}
 			key := impactKey{analyzers.CallFamily(f.Lang), name, strings.ToLower(strings.Clone(owner.Scope))}
+			if f.Lang == "c" && owner.FileLocal {
+				key.scope = f.Path
+			}
 			// A Go selector needs type resolution to identify its receiver.
 			if f.Lang == "go" {
 				key.scope = ""
 			}
 			keys[i] = key
 			label := name
-			if key.scope != "" {
+			if key.scope != "" && f.Lang != "c" {
 				label = owner.Scope + "." + name
 				for alias, typ := range info.Aliases {
 					if typ == owner.Scope && len(alias) <= 128 {
@@ -172,8 +175,11 @@ func recordCalls(targets map[impactKey]*impactResult, path, lang string, test bo
 	var lines [][]byte
 	for _, call := range symbols.Calls {
 		key := impactKey{lang, call.Name, strings.ToLower(call.Scope)}
+		if lang == "c" && call.FileLocal {
+			key.scope = path
+		}
 		result := targets[key]
-		if result == nil && !call.Qualified {
+		if result == nil && !call.Qualified && !(lang == "c" && call.FileLocal) {
 			result = targets[impactKey{lang, call.Name, ""}]
 		}
 		if result == nil {

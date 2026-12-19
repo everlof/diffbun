@@ -7,13 +7,11 @@
 .move-link { margin-left: 14px; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg2); color: var(--fg2); font: var(--fs-xs)/1.5 var(--sans); cursor: pointer; white-space: normal; }
 .move-link.edited { color: var(--fg); border-color: var(--accent); font-weight: 600; }
 .formatted-diff { width: 100cqw; padding: 12px 14px; font: var(--fs-md)/1.6 var(--sans); border-bottom: 1px solid var(--line); }
-.formatted-diff > summary { display: flex; align-items: center; gap: 6px; height: var(--ctl); cursor: pointer; list-style: none; color: var(--fg2); font-weight: 600; }
-.formatted-diff > summary::-webkit-details-marker { display: none; }
-/* The page's chevron (uiIcon's), turning down while open */
-.formatted-diff > summary::before { content: ""; width: 14px; height: 14px; flex: none; background: currentColor; transition: transform 0.12s;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 3.5 4.5 4.5L6 12.5'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 3.5 4.5 4.5L6 12.5'/%3E%3C/svg%3E") center / contain no-repeat; }
-.formatted-diff[open] > summary::before { transform: rotate(90deg); }
+/* Raw: the header alone, over the source diff */
+.formatted-diff.fd-raw { padding-block: 8px; }
+.fd-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.fd-title { color: var(--fg2); font-weight: 600; }
+.fd-tools { display: flex; gap: 14px; margin-left: auto; }
 .format-note { color: var(--fg3); font-size: var(--fs-sm); }
 .format-markdown-pair { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 16px; margin-top: 12px; }
 .format-markdown-pair > div > b { color: var(--fg2); font-size: var(--fs-sm); font-weight: 500; }
@@ -24,9 +22,70 @@
 .markdown-body code { font: var(--fs-sm) var(--mono); }.markdown-body blockquote { margin-left: 0; border-left: 3px solid var(--line); padding-left: 12px; }
 .markdown-body table, .format-table { border-collapse: collapse; width: 100%; }
 .markdown-body td, .markdown-body th, .format-table td, .format-table th { padding: 6px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
-.format-table-wrap { overflow: auto; margin: 10px 0; max-height: 600px; }
+.format-scroll { overflow: auto; margin: 10px 0; max-height: 600px; }
 .format-table { font: var(--fs-sm)/1.5 var(--mono); table-layout: fixed; }
 .format-table th { font-weight: 500; overflow-wrap: anywhere; }
 .format-table td { white-space: pre-wrap; overflow-wrap: anywhere; }.format-table code { font: inherit; }
 .format-old { background: #e5484d10; }.format-new { background: #30a46c10; }
+/* A JSON tree: rows like the file list's folders, with the diff's colours and signs */
+.jt { padding: 3px; font: var(--fs-sm)/20px var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; }
+.jt-r {
+  display: flex;
+  align-items: flex-start;
+  min-height: 20px;
+  padding-right: 12px;
+  white-space: nowrap;
+  /* A faint line under each object or array a row is in, from its chevron down */
+  background-image: repeating-linear-gradient(to right, transparent 0 7px, var(--line2) 7px 8px, transparent 8px 14px);
+  background-size: calc(var(--d, 0) * 14px) 100%;
+  background-position: 18px 0;
+  background-repeat: no-repeat;
+  /* Only the rows in sight of the box are laid out: an expanded tree can have thousands. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 20px;
+}
+.jt-r[aria-expanded] { cursor: pointer; }
+.jt-r.add { background-color: var(--add-bg); }
+.jt-r.del { background-color: var(--del-bg); }
+.jt-sg { flex: none; width: 18px; text-align: center; color: var(--fg3); user-select: none; }
+.jt-r.add .jt-sg { color: var(--ok); }
+.jt-r.del .jt-sg { color: var(--bad); }
+.jt-r.mod .jt-sg { color: var(--st-m); }
+/* The page's chevron (uiIcon's), turning down while open; a mask, as a tree can have thousands of them */
+.jt-r .chev { flex: none; width: 14px; height: 20px; margin: 0 4px 0 calc(var(--d, 0) * 14px); }
+.jt-r[aria-expanded] .chev { background: var(--fg3); transition: transform 0.12s;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 3.5 4.5 4.5L6 12.5'/%3E%3C/svg%3E") center / 14px 14px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 3.5 4.5 4.5L6 12.5'/%3E%3C/svg%3E") center / 14px 14px no-repeat; }
+.jt-r[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.jt-r[aria-expanded]:hover .chev { background: var(--fg2); }
+.jt-k { flex: none; color: var(--sy-y); }
+.jt-i { flex: none; color: var(--fg3); }
+.jt-p { flex: none; margin-right: 8px; color: var(--fg3); }
+.jt-v { display: flex; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.jt-v > * { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.jt-old > *, .jt-new > * { border-radius: 2px; }
+.jt-old > * { background: var(--del-word); }
+.jt-new > * { background: var(--add-word); }
+.jt-v > .jt-to, .jt-v > .jt-n { flex: none; color: var(--fg3); }
+.jt-v > .jt-pv { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); }
+.jt-meta, .jt-more .jt-v { color: var(--fg3); }
+.jt-n { font-variant-numeric: tabular-nums; }
+/* Bytes as xxd shows them: an offset, sixteen bytes in hex in pairs, and as text, in rows like the diff's */
+.hx { padding: 3px 0; font: var(--fs-sm)/20px var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; }
+.hx-r { display: flex; width: max-content; min-width: 100%; min-height: 20px; padding-right: 12px; white-space: pre; }
+.hx-r.add { background: var(--add-bg); }
+.hx-r.del { background: var(--del-bg); }
+.hx-sg { flex: none; width: 18px; text-align: center; color: var(--fg3); user-select: none; }
+.hx-r.add .hx-sg { color: var(--ok); }
+.hx-r.del .hx-sg { color: var(--bad); }
+.hx-o { flex: none; width: 8ch; margin-right: 2ch; color: var(--fg3); }
+.hx-h { flex: none; width: 39ch; margin-right: 2ch; }
+.hx-t { flex: none; width: 16ch; color: var(--fg2); }
+.hx-r i { font-style: normal; border-radius: 2px; }
+.hx-r.del i { background: var(--del-word); }
+.hx-r.add i { background: var(--add-word); }
+/* What didn't change, folded as the diff folds it */
+.hx-fold { display: block; width: 100%; height: var(--ctl); padding: 0 12px; text-align: left; font: var(--fs-sm)/1 var(--sans); color: var(--fg2);
+  background: repeating-linear-gradient(135deg, var(--bg2) 0 6px, var(--bg) 6px 12px); border: 0; border-block: 1px dashed var(--line); cursor: pointer; }
+.hx-fold:hover { color: var(--accent); }
 @media (max-width: 700px) { .format-markdown-pair { grid-template-columns: minmax(0,1fr); } }

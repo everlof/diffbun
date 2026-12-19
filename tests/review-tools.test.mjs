@@ -11,6 +11,10 @@ import {assertCardGeometry, newPage, runLens, testEnvironment} from './helpers.m
 const exec = promisify(execFile);
 let browser, unavailable, folder, report;
 const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="200" height="200" fill="red"/><rect x="200" width="200" height="200" fill="blue"/></svg>';
+// Bytes that don't repeat, so that what lines up is what was kept.
+const noise = (n, seed) => Buffer.from(Array.from({length: n}, () => (seed = (seed * 1103515245 + 12345) >>> 0) >>> 24));
+const firmware = noise(512, 1);
+const hex = text => Buffer.from(text.replace(/ /g, ''), 'hex');
 before(async () => {
   try { browser=await chromium.launch({channel:'chrome',headless:true}); }
   catch (error) { if (!/not found|Executable doesn't exist/.test(error.message)) throw error; unavailable='Google Chrome is not installed';return; }
@@ -26,8 +30,14 @@ before(async () => {
     'to.kt':'// destination\n',
     'readme.md':'# Before\n\n| Name | Value |\n| --- | --- |\n| Size | Small |\n',
     'settings.json':'{"id":9007199254740992,"items":[1,2],"same":1}',
+    'flags.json':'{"version":1,"flags":{"dark":{"on":true,"owners":["design"]},"search":{"on":true}},"regions":["eu"]}',
     'package-lock.json':'{"lockfileVersion":3,"packages":{"node_modules/pkg":{"version":"1.0.0"}}}',
     'image.svg':svg,
+    'firmware.bin':firmware,
+    // {"n":1,"tags":["x"],"blob":<0102>}
+    'profile.msgpack':hex('83 a1 6e 01 a4 74 61 67 73 91 a1 78 a4 62 6c 6f 62 c4 02 01 02'),
+    // {"a":"b"}, with no zero byte: git diffs it as text
+    'tiny.msgpack':hex('81 a1 61 a1 62'),
   });
   await git('add','-A');await git('-c','user.name=Review Test','-c','user.email=test@example.invalid','-c','commit.gpgsign=false','commit','-qm','Before');
   await write({
@@ -38,10 +48,18 @@ before(async () => {
     'to.kt':'// destination\nval retryLimit = 201\n',
     'readme.md':'# After\n\n| Name | Value |\n| --- | --- |\n| Size | Large |\n\n<script>parent.previewEscaped=true</script>\n<img src="https://preview-invalid.example/pixel" onerror="parent.previewEscaped=true">\n[Bad](javascript:alert(1))\n',
     'settings.json':'{"same":1,"items":[2,1],"id":9007199254740993}',
+    'flags.json':'{"version":2,"flags":{"dark":{"on":true,"owners":["design"]},"search":{"on":false},"replies":{"on":false}},"regions":["eu","us"]}',
+    'fixture.json':'[{"name":"a","profile":{"level":"INFO"}},{"name":"b","profile":{"level":"DEBUG"}}]\n',
     'package-lock.json':'{"lockfileVersion":3,"packages":{"node_modules/pkg":{"version":"2.0.0"},"node_modules/added":{"version":"1.0.0"}}}',
     'image.svg':'<!-- identical pixels -->'+svg,
     'broken.png':'not an image',
     'unknown.bin':Buffer.from([0,1,2]),
+    // Four bytes changed in place in the second row, and three put in at 0x180
+    'firmware.bin':Buffer.concat([firmware.subarray(0,16),hex('deadbeef'),firmware.subarray(20,0x180),hex('010203'),firmware.subarray(0x180)]),
+    // The keys in another order, n written in 16 bits, a tag added and a byte of blob changed
+    'profile.msgpack':hex('83 a4 74 61 67 73 92 a1 78 a1 79 a1 6e cd 00 01 a4 62 6c 6f 62 c4 02 01 03'),
+    'tiny.msgpack':hex('81 a1 61 a1 63'),
+    'bad.msgpack':hex('c1'),
   });
   const output=path.join(folder,'report.html');
   await runLens(['--repo',repo,'--worktree','--no-renames','--no-gh','--no-open','--top','0','-o',output],{env:testEnvironment(path.join(folder,'cache'))});
@@ -111,6 +129,35 @@ test('JSON and dependency summaries preserve values beside their source diffs', 
   assert.match(await f.locator('.format-table').textContent(),/addedAbsent1.0.0/);
   assert.ok(await f.locator('.r, .r2').count()>0);await assertCardGeometry(page);
 });
+test('JSON shows as a table, as a tree folded where nothing changed, or as its source diff alone', async t=>{
+  if(unavailable)return t.skip(unavailable);const page=await newPage(browser,report,t);
+  let f=await card(page,'flags.json');const row=id=>f.locator(`.jt-r[data-id="${id}"]`);
+  await f.getByRole('button',{name:'Tree'}).click();assert.equal(await page.evaluate(()=>lens.S.jsonView),'tree');
+  assert.match(await row('/version').getAttribute('class'),/\bmod\b/);assert.match(await row('/version').textContent(),/1→2/);
+  // What didn't change is folded, with what it holds on its line; what changed is open.
+  assert.equal(await row('/flags/dark').getAttribute('aria-expanded'),'false');assert.match(await row('/flags/dark').textContent(),/on: true/);
+  assert.equal(await row('/flags/search').getAttribute('aria-expanded'),'true');assert.match(await row('/flags/search/on').getAttribute('class'),/\bmod\b/);
+  assert.match(await row('/flags/replies').getAttribute('class'),/\badd\b/);assert.match(await row('/regions/>1').textContent(),/"us"/);
+  await row('/flags/dark').click();assert.equal(await row('/flags/dark').getAttribute('aria-expanded'),'true');assert.equal(await row('/flags/dark/on').count(),1);
+  // By keyboard: left folds, down goes to the next row; one row at a time is in the tab order.
+  await row('/flags/dark').focus();await page.keyboard.press('ArrowLeft');assert.equal(await row('/flags/dark').getAttribute('aria-expanded'),'false');
+  await page.keyboard.press('ArrowDown');assert.equal(await page.evaluate(()=>document.activeElement.dataset.id),'/flags/search');
+  assert.equal(await f.locator('.jt-r[tabindex="0"]').count(),1);
+  await page.evaluate(()=>lens.renderCard(lens.files.find(f=>f.path==='flags.json')));f=await card(page,'flags.json');
+  assert.equal(await row('/flags/dark').getAttribute('aria-expanded'),'false','a card drawn again keeps its tree as it was');
+  // The choice goes for every JSON file. An item moved in an array is one taken out and one put in.
+  f=await card(page,'settings.json');assert.match(await row('/id').textContent(),/9007199254740992→9007199254740993/);
+  assert.match(await row('/items/>0').getAttribute('class'),/\badd\b/);assert.match(await row('/items/1>').getAttribute('class'),/\bdel\b/);
+  // In an added file every value would be marked: the note says so once.
+  f=await card(page,'fixture.json');assert.equal(await f.locator('.jt-r.add').count(),0);assert.match(await f.locator('.format-note').textContent(),/Added file/);
+  await f.getByRole('button',{name:'Table'}).click();assert.deepEqual(await f.locator('.format-table th[scope="col"], .format-table thead th').allTextContents(),['Path','After']);
+  await f.getByRole('button',{name:'Raw'}).click();assert.equal(await f.locator('.format-table, .jt, .format-note').count(),0);assert.ok(await f.locator('.r').count()>0);
+  f=await card(page,'flags.json');assert.equal(await f.locator('.formatted-diff [aria-pressed="true"]').textContent(),'Raw');
+  assert.equal(await page.evaluate(()=>lens.run({do:'set',jsonView:'table'})).then(r=>r.ok),true);assert.equal(await f.locator('.format-table').count(),1);
+  f=await card(page,'readme.md');await f.getByRole('button',{name:'Raw'}).click();assert.equal(await f.locator('.markdown-body').count(),0);
+  await f.getByRole('button',{name:'Rendered'}).click();await f.locator('[data-markdown="new"] table').waitFor();
+  await assertCardGeometry(page);
+});
 test('image native size, shared panning, backgrounds and zoom survive rerendering', async t=>{
   if(unavailable)return t.skip(unavailable);const page=await newPage(browser,report,t);let f=await imageCard(page);
   const zoom=()=>f.locator('.ic-zoom-level').textContent();
@@ -131,9 +178,46 @@ test('image native size, shared panning, backgrounds and zoom survive rerenderin
   assert.equal(await zoom(),zoomed);
   await f.locator('.ic-zoom-level').click();assert.equal(await zoom(),'Fit');await assertCardGeometry(page);
 });
-test('unsupported formats and decoding failures have readable preview explanations', async t=>{
+test('binary files show their bytes as xxd does, lined up and folded where nothing changed', async t=>{
   if(unavailable)return t.skip(unavailable);const page=await newPage(browser,report,t);
-  let f=await card(page,'unknown.bin');assert.match(await f.locator('.binary').textContent(),/No preview renderer/);
-  f=await card(page,'broken.png');await f.locator('.ic-status').waitFor({state:'attached'});await page.waitForFunction(()=>[...document.querySelectorAll('.ic-status')].every(el=>el.textContent!=='Loading preview…'));
+  let f=await card(page,'unknown.bin');assert.equal(await f.locator('.formatted-diff .seg').count(),0,'one view is no choice');
+  assert.equal(await f.locator('.format-note').textContent(),'Added file: 3 bytes.');
+  assert.deepEqual(await f.locator('.hx-r').allTextContents(),['000000000001 02...']);
+  f=await card(page,'firmware.bin');
+  assert.equal(await f.locator('.format-note').textContent(),'512 → 515 bytes: 4 removed and 7 added, in 2 places. What didn’t change is folded.');
+  // The bytes changed in place show before and after at the same offset; the three put in show once, and the rows after
+  // them that only moved are not marked.
+  assert.deepEqual(await f.locator('.hx-r.del .hx-o').allTextContents(),['00000010']);
+  assert.deepEqual(await f.locator('.hx-r.add .hx-o').allTextContents(),['00000010','00000180']);
+  assert.deepEqual(await f.locator('.hx-r.add .hx-h i').allTextContents(),['dead','beef','0102','03']);
+  assert.deepEqual(await f.locator('.hx-fold').allTextContents(),['Show 288 bytes that didn’t change','Show 83 bytes that didn’t change']);
+  const rows=await f.locator('.hx-r').count();await f.locator('.hx-fold').first().click();
+  assert.equal(await f.locator('.hx-r').count(),rows+18);assert.equal(await f.locator('.hx-fold').count(),1);
+  await page.evaluate(()=>lens.renderCard(lens.files.find(f=>f.path==='firmware.bin')));f=await card(page,'firmware.bin');
+  assert.equal(await f.locator('.hx-r').count(),rows+18,'a card drawn again keeps what was unfolded');
+  await assertCardGeometry(page);
+});
+test('MessagePack shows as a table, as a tree or as its bytes, by its values and not their encoding', async t=>{
+  if(unavailable)return t.skip(unavailable);const page=await newPage(browser,report,t);
+  let f=await card(page,'profile.msgpack');const row=id=>f.locator(`.jt-r[data-id="${id}"]`);
+  assert.deepEqual(await f.locator('.format-table tbody th').allTextContents(),['/blob','/tags/1'],'key order and an integer\'s width are not changes');
+  assert.deepEqual(await f.locator('.format-table tbody tr').first().locator('td').allTextContents(),['<0102>','<0103>']);
+  await f.getByRole('button',{name:'Tree'}).click();assert.equal(await page.evaluate(()=>lens.S.msgpackView),'tree');
+  assert.match(await row('/blob').getAttribute('class'),/\bmod\b/);assert.match(await row('/blob').textContent(),/<0102>→<0103>/);
+  assert.match(await row('/tags/>1').getAttribute('class'),/\badd\b/);assert.equal(await row('/n').getAttribute('class'),'jt-r');
+  await f.getByRole('button',{name:'Hex'}).click();assert.equal(await page.evaluate(()=>lens.S.msgpackView),'hex');
+  assert.match(await f.locator('.format-note').textContent(),/^21 → 25 bytes/);assert.ok(await f.locator('.hx-r.add').count()>0);
+  assert.equal(await page.evaluate(()=>lens.run({do:'set',msgpackView:'table'})).then(r=>r.ok),true);assert.equal(await f.locator('.format-table').count(),1);
+  // MessagePack is binary whatever git makes of it: no diff of its bytes as text.
+  f=await card(page,'tiny.msgpack');assert.equal(await f.locator('.fd-title').textContent(),'MessagePack changes');
+  assert.deepEqual(await f.locator('.format-table tbody td').allTextContents(),['"b"','"c"']);assert.equal(await f.locator('.r').count(),0);
+  // Bytes that aren't MessagePack show as bytes, and say why.
+  f=await card(page,'bad.msgpack');assert.equal(await f.locator('.formatted-diff .seg').count(),0);
+  assert.match(await f.locator('.format-note').first().textContent(),/^After: not MessagePack: byte 0 is 0xc1/);assert.equal(await f.locator('.hx-r').count(),1);
+  await assertCardGeometry(page);
+});
+test('decoding failures have readable preview explanations', async t=>{
+  if(unavailable)return t.skip(unavailable);const page=await newPage(browser,report,t);
+  let f=await card(page,'broken.png');await f.locator('.ic-status').waitFor({state:'attached'});await page.waitForFunction(()=>[...document.querySelectorAll('.ic-status')].every(el=>el.textContent!=='Loading preview…'));
   assert.match(await f.locator('.ic-status').textContent(),/After:/);assert.equal(await f.getByLabel('Comparison mode').isVisible(),false);
 });

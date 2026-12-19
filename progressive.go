@@ -120,7 +120,7 @@ func renderLoadingPage(token string) ([]byte, error) {
 		case "__DATA__":
 			page.WriteString("{}")
 		case "__JS__":
-			page.WriteString(strings.NewReplacer("__TOKEN__", token, "__EXTENSION_ORIGIN__", ExtensionOrigin).Replace(string(js)))
+			page.WriteString(strings.ReplaceAll(string(js), "__TOKEN__", token))
 		}
 		end = match[1]
 	}
@@ -293,8 +293,9 @@ func (s *progressiveServer) Close() {
 }
 
 type attributionFileUpdate struct {
-	Commits []int    `json:"commits"`
-	Lines   [][3]int `json:"lines"`
+	C       *cReviewData `json:"c,omitempty"`
+	Commits []int        `json:"commits"`
+	Lines   [][3]int     `json:"lines"`
 }
 
 type attributionUpdate struct {
@@ -307,6 +308,7 @@ func makeAttributionUpdate(files []*FileDiff) attributionUpdate {
 	update := attributionUpdate{Files: make([]attributionFileUpdate, len(ordered))}
 	for i, f := range ordered {
 		row := &update.Files[i]
+		row.C = f.CReview
 		for commit := range f.Commits {
 			row.Commits = append(row.Commits, commit)
 		}

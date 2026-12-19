@@ -24,6 +24,25 @@ func TestFileClassification(t *testing.T) {
 		{"contracts/Token.sol", "solidity", "source", "solidity"},
 		{"test/cart_test.exs", "elixir", "test", "elixir"},
 		{"deploy.ps1", "powershell", "script", "terminal"},
+		{"app/CMakeLists.txt", "cmake", "build", "cmake"},
+		{"cmake/toolchain.cmake", "cmake", "build", "cmake"},
+		{"drivers/sensor/Kconfig", "kconfig", "build", "settings"},
+		{"boards/demo/Kconfig.defconfig", "kconfig", "build", "settings"},
+		{"boards/demo/demo_defconfig", "kconfig", "build", "settings"},
+		{"boards/demo/board.dts", "devicetree", "build", "settings"},
+		{"soc/chip.dtsi", "devicetree", "build", "settings"},
+		{"app/boards/demo.overlay", "devicetree", "build", "settings"},
+		{"app/prj.conf", "kconfig", "build", "settings"},
+		{"app/prj_debug.conf", "kconfig", "build", "settings"},
+		{"app/sysbuild.conf", "kconfig", "build", "settings"},
+		{"app/boards/demo.conf", "kconfig", "build", "settings"},
+		{"nginx.conf", "text", "data", "settings"},
+		{"linker/memory.ld", "linker", "build", "settings"},
+		{"linker/sections.lds.S", "linker", "build", "settings"},
+		{"app/build.mk", "make", "build", "make"},
+		{"app/Makefile.debug", "make", "build", "make"},
+		{"GNUmakefile", "make", "build", "make"},
+		{"docs/build.txt", "text", "docs", "text"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			lang, ext := LangOf(tc.path)
@@ -33,6 +52,24 @@ func TestFileClassification(t *testing.T) {
 				t.Fatalf("got %s/%s/%s", lang, kind, icon)
 			}
 		})
+	}
+}
+
+func TestFirmwareModules(t *testing.T) {
+	m := NewModules([]string{"CMakeLists.txt", "applications/demo/CMakeLists.txt", "drivers/sensor/Kconfig", "boot/Makefile"})
+	for path, want := range map[string]string{
+		"applications/demo/src/main.c":           "demo",
+		"applications/demo/prj.conf":             "demo",
+		"applications/demo/boards/board.overlay": "demo",
+		"drivers/sensor/sensor.c":                "sensor",
+		"drivers/sensor/Kconfig":                 "sensor",
+		"boot/src/start.c":                       "boot",
+		"boot/linker/memory.ld":                  "boot",
+		"boot/build.mk":                          "boot",
+	} {
+		if got := m.Of(path); got != want {
+			t.Errorf("%s: %q, want %q", path, got, want)
+		}
 	}
 }
 

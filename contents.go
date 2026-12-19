@@ -141,6 +141,11 @@ func loadFiles(s *Source, a *Args, deferAttribution bool, onIndexed func([]*File
 	indexDone := a.measure.timer("file_index")
 	for _, f := range files {
 		f.Lang, f.Ext = LangOf(f.Path)
+		// MessagePack is binary even where git finds no zero byte and diffs it as text, which says nothing: its
+		// preview shows its values and its bytes.
+		if formattedKind(f) == "msgpack" && !f.Binary {
+			f.Binary, f.Hunks = true, nil
+		}
 		f.Kind = KindOf(f.Path, f.Lang, f.Ext)
 		f.SourceSet = SourceSetOf(f.Path)
 	}
@@ -186,13 +191,23 @@ func loadFiles(s *Source, a *Args, deferAttribution bool, onIndexed func([]*File
 		go func() { attributed <- finish() }()
 	}
 	contentsDone := a.measure.timer("contents_read")
-	loadContents(s, kept, a, tree.blobs)
+	var deferred []func()
+	if deferAttribution {
+		captureContents(s, kept, a, tree.blobs, &deferred)
+	} else {
+		loadContents(s, kept, a, tree.blobs)
+	}
 	contentsDone()
 	for _, f := range kept {
 		f.Package = PackageOf(f)
 	}
 	if deferAttribution {
-		return kept, finish, nil
+		return kept, func() error {
+			for _, parse := range deferred {
+				parse()
+			}
+			return finish()
+		}, nil
 	}
 	return kept, func() error { return <-attributed }, nil
 }
@@ -636,12 +651,19 @@ func LoadContents(s *Source, files []*FileDiff, a *Args) {
 }
 
 func loadContents(s *Source, files []*FileDiff, a *Args, headBlobs map[string]string) {
+	captureContents(s, files, a, headBlobs, nil)
+}
+
+// Capture immutable buffers once. Progressive pages publish their scored
+// diff before parsing C, then receive the facts with the history update.
+func captureContents(s *Source, files []*FileDiff, a *Args, headBlobs map[string]string, deferred *[]func()) {
 	if s.Repo == nil || s.HeadMode == "patch" {
 		markUnavailablePreviews(files, "Source contents are unavailable in a patch-only report.")
 		return
 	}
 	budget := int64(a.EmbedLimit * 1000000)
 	previewBudget := 10000000
+	cBudget := 4 << 20
 	blobs := NewBlobs(s)
 	blobs.headBlobs = headBlobs
 	defer blobs.Close()
@@ -675,7 +697,8 @@ func loadContents(s *Source, files []*FileDiff, a *Args, headBlobs map[string]st
 			f := item.file
 			positions[i] = contentRequest{-1, -1}
 			preview := (previewMIME(f.Ext) != "" || diagramKind(f.Ext) != "" || formattedKind(f) != "") && previewBudget > 0
-			if preview && f.Status != "A" && s.Base != "" {
+			cPreview := cReviewFile(f) && cBudget > 0
+			if (preview || cPreview) && f.Status != "A" && s.Base != "" {
 				path := f.OldPath
 				if path == "" {
 					path = f.Path
@@ -684,7 +707,7 @@ func loadContents(s *Source, files []*FileDiff, a *Args, headBlobs map[string]st
 				requests = append(requests, blobRequest{&s.Base, path})
 			}
 			content := !f.Binary && f.Status != "A" && f.Status != "D" && len(f.Hunks) > 0 && budget > 0
-			if (preview && f.Status != "D") || content {
+			if ((preview || cPreview) && f.Status != "D") || content {
 				positions[i].new = len(requests)
 				requests = append(requests, blobRequest{nil, f.Path})
 			}
@@ -710,6 +733,15 @@ func loadContents(s *Source, files []*FileDiff, a *Args, headBlobs map[string]st
 				}
 				if reason := blobs.issues[key]; reason != "" {
 					previewIssue(f, side, reason)
+				}
+			}
+			if cReviewFile(f) {
+				size := len(old) + len(blob)
+				if deferred != nil && size <= cBudget && max(len(old), len(blob)) <= symbolFileLimit && size > 0 {
+					cBudget -= size
+					*deferred = append(*deferred, func() { loadCReview(f, s, old, blob, &size) })
+				} else {
+					loadCReview(f, s, old, blob, &cBudget)
 				}
 			}
 			loadAssetPreviews(f, old, blob, &previewBudget)

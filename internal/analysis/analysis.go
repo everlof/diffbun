@@ -105,6 +105,7 @@ func New() Engine {
 	web := Adapter{Index: webIndex, CallFamily: "js", Inspector: "js"}
 	return Engine{
 		Adapters: map[string]Adapter{
+			"c":  {Index: cIndex, Inspector: "c"},
 			"js": web, "ts": web,
 			"go": {Index: goIndex, MayMatch: func(s string) bool {
 				return comparison(s) || contractLine(s) || strings.Contains(s, "_") && strings.Contains(s, "=")

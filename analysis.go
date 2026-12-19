@@ -22,6 +22,9 @@ func (h *Hub) pageHost() map[string]any {
 	if h.ShareURL == "" && h.Jev != nil && hasSymbols(h.Jev.Source, h.Jev.Files) {
 		host["symbols"] = symbolInspectors()
 	}
+	if h.ShareURL == "" && h.Jev != nil && hasFirmware(h.Jev.Source, h.Jev.Files) {
+		host["firmware"] = true
+	}
 	return host
 }
 
@@ -41,6 +44,7 @@ func hasAnalysis(j *JevChat, local bool) bool {
 }
 
 type analysisCache struct {
+	firmware                firmwareCache
 	once                    sync.Once
 	accessOnce              sync.Once
 	access                  accessReport
@@ -110,6 +114,10 @@ func (s *LensServer) serveAnalysis(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		src, files, cache = comparison.source, comparison.files, &comparison.cache
+	}
+	if r.URL.Path == "/api/analysis/firmware" {
+		s.serveFirmware(w, r, src, files, &cache.firmware)
+		return
 	}
 	if r.URL.Path == "/api/analysis/symbols" {
 		s.serveSymbols(w, r, src, files)

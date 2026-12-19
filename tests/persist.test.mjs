@@ -148,11 +148,15 @@ describe('a review launched again', { concurrency: false }, () => {
     const edge = await one.locator('#side').boundingBox();
     await one.mouse.move(edge.x + edge.width, edge.y + 300);
     await one.mouse.down();
-    await one.mouse.move(edge.x + edge.width + 80, edge.y + 300, { steps: 4 });
+    await one.mouse.move(edge.x + edge.width + 40, edge.y + 300, { steps: 2 });
+    await waitFor(async () => (await kept()).view === 'split');
+    assert.equal((await settings(one)).side, edge.width + 40);
+    assert.equal(await one.evaluate(() => lens.S.sideW), edge.width, 'the preview is not a saved preference');
+    await one.mouse.move(edge.x + edge.width + 80, edge.y + 300, { steps: 2 });
     await one.mouse.up();
     const chosen = await settings(one);
     assert.deepEqual([chosen.theme, chosen.split, chosen.side > edge.width + 60], ['dark', true, true], JSON.stringify(chosen));
-    await waitFor(async () => { const s = await kept(); return s.theme === 'dark' && s.view === 'split' && s.sideW > 320; }, { message: 'the server did not keep the settings' });
+    await waitFor(async () => { const s = await kept(); return s.theme === 'dark' && s.view === 'split' && s.sideW === chosen.side; }, { message: 'the server did not keep the final width' });
     const two = await visit(second);
     assert.deepEqual(await settings(two), chosen, 'the other change opens the same way');
 

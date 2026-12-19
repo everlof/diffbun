@@ -19,7 +19,7 @@ The renderer versions and licenses are in `assets/vendor/`. To update their exac
 
 ### Open GitHub PRs in the browser extension
 
-The Chrome extension opens GitHub pull requests in Review Lens in the same tab. Press **Back** once to return to the page you came from, including any filters on the PR list. The local companion builds the report with the same Git, `gh`, scoring and chat code as the command line tool. A PR can be private if `gh` is signed in, and an existing clone supplies full file context. The extension does not send GitHub credentials or code to an extension service.
+The browser extension, for Chrome and Safari, opens GitHub pull requests in Review Lens in the same tab. Press **Back** once to return to the page you came from, including any filters on the PR list. The local companion builds the report with the same Git, `gh`, scoring and chat code as the command line tool. A PR can be private if `gh` is signed in, and an existing clone supplies full file context. The extension does not send GitHub credentials or code to an extension service.
 
 On macOS, install and start the companion at login, then load the extension:
 
@@ -30,13 +30,15 @@ On macOS, install and start the companion at login, then load the extension:
 
 In `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select this checkout's `extension/` folder. If the checkout is in a hidden folder, such as `~/.diffbun`, press <kbd>⌘⇧G</kbd> and type the path. The zip at `.build/review-lens-extension.zip` has the same extension files if you want to move or share the package. After updating the unpacked extension, click **Reload** on its card. The browser worker watches GitHub PR navigation even in tabs that were open before the update.
 
+In Safari, turn on **Show features for web developers** in **Settings → Advanced**. Then, in **Settings → Developer**, turn on **Allow unsigned extensions**, choose **Add Temporary Extension…** and select the same `extension/` folder. Safari forgets both when it quits, and the extension after 24 hours, so add it again then. Review Lens must be on in **Settings → Extensions**, with access to `github.com`. Safari gives the extension a new address each time it starts, so the companion takes requests from any Safari extension's pages, where it knows Chrome's by its ID.
+
 Open a PR URL such as `https://github.com/owner/repo/pull/123`. With the default scoring, the report fills in as the companion reads the PR. You can start reviewing the diff while commit history loads. The **GitHub** link under the title opens the original PR, and the extension's toolbar popup can disable automatic opening.
 
 If a PR stays on GitHub, check that **Open PRs in Review Lens** is on and the extension has site access to `github.com`. The **GitHub** link adds `review-lens=off` to keep that visit on GitHub. Open the PR from the list again to use Review Lens.
 
 On other systems, build the binary and run `review-lens extension-server` while using the extension. The companion listens only on `127.0.0.1:7716`. Each PR has a loopback port of its own, as with [`--serve`](#serve-it-with-a-chat), so what you did and how you had the page come back with it. A new visit rebuilds the PR, so new commits appear. By default it uses heuristic scores; start it manually with `--jev` or `--ai` to score each opened PR with that provider. Those options require the corresponding API key and may incur costs.
 
-Chrome cannot run the Go, Git and `gh` parts inside a Manifest V3 extension. The local companion is required for the full Review Lens view, including live chat and file context. If it is stopped, the extension shows a retry button and the command to start it.
+A browser cannot run the Go, Git and `gh` parts inside a Manifest V3 extension. The local companion is required for the full Review Lens view, including live chat and file context. If it is stopped, the extension shows a retry button and the command to start it.
 
 #### Keep one agent connected across browser PRs
 
@@ -58,7 +60,7 @@ Requires installed **Go 1.25 or newer** to build. The installer builds and atomi
 `review-lens` binary to `~/.local/bin/review-lens`. Add `~/.local/bin` to your `PATH` if needed. It recognizes an
 existing review-lens installation and refuses to replace unrelated files or symlinks.
 
-The Go runtime includes pinned parsers in `vendor/` for YAML and JavaScript/TypeScript with JSX. HTML, CSS, JavaScript, icons, prompts and protocol descriptions are
+The Go runtime includes pinned parsers in `vendor/` for YAML, C and JavaScript/TypeScript with JSX. HTML, CSS, JavaScript, icons, prompts and protocol descriptions are
 embedded in the binary, so it can be copied elsewhere without this checkout. Git is needed for repository
 sources; `gh` supplies GitHub metadata and pull requests. `--ai` uses `ANTHROPIC_API_KEY` (or
 `ANTHROPIC_AUTH_TOKEN`), and `--jev` uses `TYPESAFE_API_KEY`; neither needs a provider SDK.
@@ -130,7 +132,7 @@ These filters run before scoring, so they also cut the AI cost. The page has the
 | Option | Keeps |
 |---|---|
 | `--ext kt,swift` | these file extensions |
-| `--module :checkout,Basket/Basket` | these modules. Modules come from the Gradle, SwiftPM, Xcode and package.json files around each path |
+| `--module :checkout,Basket/Basket` | these modules. Modules come from the Gradle, SwiftPM, Xcode, package.json, CMake, Make and Kconfig files around each path |
 | `--path Android/checkout` | files under this folder |
 | `--kind source,build` | these kinds: source, test, build, ci, script, data, strings, docs, asset, gen, other |
 | `--no-tests`, `--only-tests`, `--no-generated` | what the name says |
@@ -150,11 +152,13 @@ Heuristics always run. They score each changed line from:
 Some lines score low:
 - imports and comments;
 - lines that only change whitespace;
-- lines moved between files;
+- many unchanged moves;
 - logging and copy text;
 - lock files and generated code.
 
 A file's risk mixes its top line, its top five, its 90th percentile and its size.
+
+C scoring recognizes declarations, common interrupt and synchronization calls, memory writes and allocation, error macros, tick/unit conversions and preprocessor changes. Scoring masks visible comments and quoted text. CMake, Kconfig, devicetree, linker scripts, Make fragments and common target configurations use build scoring; nearby CMake, Make and Kconfig files also establish module groups. These are diff heuristics, without macro expansion or compiler validation. C declaration snapshots also feed the API overview and change map, including complete additions and deletions. Parsing is limited to 512 KiB per file and 4 MiB across changed files; incomplete or unavailable sources produce no inferred API removals. Function-body and formatting-only changes are excluded. See **C and firmware** below for build evidence and the artifact format.
 
 `--ai` adds Claude's score to each line, plus a one-line reason on each risky line, a summary and checks for each file, and a plan for the whole review.
 - **How it asks.** It sends one request per file, splitting big files at 300 changed lines. The change's title, description, commits and file list sit in a cached system prompt that every request shares. Replies are structured JSON.
@@ -213,7 +217,7 @@ Open **Visuals** from the overview or sidebar, or press `V`. The views use the v
 - **Moves** connects the old and new locations of likely moves. Wider bands represent more matched lines. Select a band to compare the lines and jump to either end. When both kinds exist, switch between moves across files and moves within a file. A path can match either end of a move.
 - **File strips** shows the old file above the new one. Each segment shows the highest score in that part of the file. Click near a change to open it, or focus a strip and press Enter to jump to its highest-scoring edit. Without full source, a strip ends at the last diff hunk.
 - **Timeline** lists commits oldest first. Compare files touched and added lines still present in the diff, each scaled to its own maximum. Select a commit to explore its files. The counts reflect the current diff and can differ from the original commit totals.
-- **API surface** compares likely public declarations by file and name. Filter to added, modified or removed declarations, or select a file to see its signatures. This is a heuristic for JavaScript, TypeScript, Go, Kotlin, Swift, Rust, Python, Java, C# and PHP. It can miss re-exports, scope, overloads and edits outside the captured hunks. It skips tests and generated files.
+- **API surface** compares likely public declarations by file and name. Filter to added, modified or removed declarations, or select a file to see its signatures. This is a heuristic for JavaScript, TypeScript, Go, Kotlin, Swift, Rust, Python, Java, C# and PHP. C uses complete declaration snapshots where available. It can miss re-exports, scope, overloads and edits outside the captured hunks. It skips tests and generated files.
 
 The available views depend on the data in the review. For example, a patch without commit history has no timeline.
 
@@ -271,6 +275,23 @@ The comparison recognizes some equivalent rewrites, including a Go entry guard i
 | Changed error handling | Inspect a removed Go error check, a Go result renamed from an error-like variable to `_`, a Swift `try?` changed to `try` or `try!`, or a Swift or Kotlin catch that stops rethrowing or loses its returning handler. |
 | Changed return type | Compare simple explicit result types, including a result becoming optional. Inspect callers that return, use or discard it. |
 
+#### C and firmware
+
+Open **C & firmware** in the sidebar of a locally served review. Compare both
+revisions, follow a macro to its uses or select a translation unit for a
+sandboxed Clang check. **Builds** lists pinned artifacts, **Changes** compares
+memory, symbols and findings, and **History** follows a metric across compatible
+builds. In connected pull requests, the page looks for GitHub Actions artifacts
+named `review-firmware-*` and native firmware build folders after the diff
+opens. Use `--no-gh` to skip discovery. Open **Builds → Import local history**
+to read an existing binary analysis catalog. The diff labels new functions
+and shows recorded tests and runtime diagnostics for the exact revision.
+**Tests** reads existing LCOV execution counts for changed lines, functions
+and branches. **Changes** ranks symbol growth and shrinkage by byte count.
+Set `REVIEW_LENS_FIRMWARE` to a separate local folder for captures, analyzer
+summaries, public verification keys and target budgets. See [the C and firmware guide](https://github.com/everlof/diffbun/blob/main/docs/c-firmware-roadmap.md)
+for the producer format, examples and coverage limits.
+
 #### Follow a symbol
 
 In a locally served Git review, **Cmd-click** (Mac) or **Ctrl-click** (Windows and Linux) a name on either side of the diff. **F12** opens a searchable list of names on the selected line or in the current file's edits. Type to filter and use the arrow keys and Enter to pick a name. You can also use **Inspect symbols** in a file header or under **Blast radius**. This works even when the file has no findings.
@@ -280,6 +301,7 @@ The inspector opens below the diff so you can keep reviewing. Its preview shows 
 Use **Alt+Left** and **Alt+Right** to move through your history. **Show in diff** jumps to a diff row. Escape closes the inspector.
 
 - JS, JSX, TS and TSX use the bundled TypeScript language service for inferred types, local imports, re-exports and references. **Implementations** finds local implementations of an interface or abstract member. **Prop flow** follows direct React prop reads and forwarding through named components for up to four hops. Spreads, dynamic calls and transformed values can break a trace. The worker uses local source and standard library declarations. It ignores project configuration, dependencies and plugins, so project aliases and external types can be unresolved.
+- C uses a bounded parser shared with **API surface** and the **Change map**. Follow functions and prototypes, macros, typedefs, record fields, enums and callback declarations on either side. **Function references** includes callback assignments; **Indirect calls** stays separate from direct callers. File-local `static` functions stay separate. Project headers are found from quoted relative paths, exact repository paths or a unique include suffix, including angle-bracket includes. Ambiguous headers and conditional definitions stay unresolved. **C syntax** does not establish receiver types, macro expansion, target configuration or ABI compatibility.
 - Kotlin and Swift first show possible matches using enclosing functions, receiver names, simple type annotations and argument lists. For a call like `store.record { record in … }`, the inspector separates the method from the closure parameter. Overloads can produce several candidates.
 - In a committed Swift review on macOS, choose **Check Swift types** to resolve overloads and see inferred types for values and closure parameters. When Swift identifies a local type, open **Types** to follow its declaration. **Swift compiler** means the selected declaration matched by compiler identity. **Possible matches** means navigation still relies on syntax, even if Swift inferred the value’s type. Dynamic dispatch can still change the runtime target.
 - The Swift check uses the selected revision, including the old side of a deletion or rename. It checks up to 16 Swift files and 256 KiB from that folder as a standalone module in the macOS sandbox. Confirmed callers and callees cover that folder only. The inspector and **Blast radius** share cached checks by folder and revision. If the folder needs build settings, other modules, macros or conditional compilation, or the installed compiler lacks JSON tree support, the syntax preview stays available.
@@ -611,8 +633,9 @@ providers.
 | File | What it holds |
 |---|---|
 | `main.go`, `source.go`, `git.go`, `prs.go` | the command, source resolution, Git and pull-request selection |
-| `diff.go`, `metadata.go`, `sequence.go`, `score.go` | parsing, file classification, modules, word changes and heuristic scores |
+| `diff.go`, `metadata.go`, `sequence.go`, `diffanalysis.go`, `score.go`, `score_c.go` | parsing, file classification, modules, word changes and heuristic scores |
 | `contents.go`, `page.go`, `reportdata.go`, `reportjson.go`, `icons.go` | file contents, report data and serialization, embedded assets and file icons |
+| `internal/analysis/c.go`, `internal/analysis/c_changes.go`, `analysis_c.go` | Bounded C syntax, declaration comparisons and compact report facts. Source positions are physical lines and UTF-16 columns; compiler and target context remain separate. |
 | `analysis_symbols.go`, `analysis_symbol_types.go`, `assets/symbols.js`, `assets/symbol-worker.js` | Local source snapshots, inspector UI and worker lookups. Set `Adapter.Inspector` to an existing worker key to share its snapshot and resolver. For a new resolver, register a function in `inspectors` that accepts the source map and returns a position lookup. A compiler-backed adapter can return `Bindings.Symbols` for the worker’s `install` hook. IDs are local to one check. Lines start at 1 and UTF-16 columns start at 0. |
 | `ai.go`, `ai_http.go`, `ai_batch.go`, `jev.go`, `ai_prompts.json` | Claude and Jev requests, batching, caching and scoring |
 | `server.go`, `hub.go`, `chat.go` | the local server and the reader, agent and Jev chat |
@@ -746,12 +769,20 @@ Reproduce the full pipeline comparison with
 
 ## Diff inspection
 
-Split view aligns similar lines and leaves inserted or unrelated lines unpaired. Word highlights use the same pairs. **Hide whitespace** folds spacing-only changes while preserving quoted text and token boundaries; **Invisibles** shows spaces, tabs and trailing whitespace. Missing final newlines remain visible.
+Split view aligns similar lines and leaves inserted or unrelated lines unpaired. Word highlights use the same pairs. **Hide whitespace** folds spacing-only changes while preserving quoted text and token boundaries; **Invisibles** shows spaces, tabs and trailing whitespace. Missing final newlines remain visible. C formatting detection also handles wrapped replacement blocks and preserves directive/comment line endings, macro continuations, literal prefixes and preprocessing tokens.
 
 Moved lines link to their matching location. Unambiguous unchanged moves receive a low heuristic score; confidently matched moves with edits keep their normal signals and have a minimum heuristic score of 55, except imports, which stay low. Move detection is bounded and conservative: ambiguous matches and very large candidate sets can remain ordinary additions/deletions. AI scores still follow the selected score source.
+
+C logic keeps a minimum score of 55 with the **review context** reason when the visible preceding control, synchronization or memory boundaries differ. Moves across hunks or files also keep this attention because their context cannot be compared from the diff. Ordinary comments, imports and logging remain quiet. This compares visible context, rather than proving that a move changes behavior.
 
 Image comparisons zoom with − and +, with Ctrl/Cmd-scroll or pinching at the pointer, and with the + and − keys; the zoom button switches between Fit and 100%, and 0 fits again. Zoomed past the panel, dragging pans both versions together, except on the wipe divider; Shift-drag always pans, and arrow keys move the view (Alt-arrows in the wipe and fade modes). Images can be shown on a checkerboard, white or black. A comparison the reader hasn't set follows the mode and background they chose last.
 
 Markdown has a rendered before/after view with tables. Active HTML and embedded resources are removed, and image alt text is shown without fetching external resources. JSON summaries compare values by JSON Pointer path, preserving numeric precision and array order while ignoring object key order and formatting. Dependency summaries show added, removed and changed package versions for npm, Yarn, pnpm, Cargo, Poetry, uv, Swift Package.resolved and Composer lockfiles; the source diff retains integrity, source and resolution changes. Formatted inputs are limited to 300 KB per side, and summaries to 1,000 changes.
+
+Each of these sits above the file's source diff with a choice of views, and the page remembers the choice for every file of that kind. **Raw** shows only the source diff. JSON also has **Tree**: the document as a tree that folds and unfolds, with `+` for an added value, `−` for a removed one and `~` for one that changed, shown as old → new. Objects and arrays without changes start folded, with a preview of their contents on one line. Array items are matched by content, so one inserted item counts as one change. Click a row or use the arrow keys to fold and unfold, or use **Expand all** and **Collapse all**. An object or array shows its first 500 values. A changed file needs its full text in the page for the tree, which the content budget can leave out.
+
+Any other binary file shows its bytes as `xxd` does: an offset, sixteen bytes in hex and the same bytes as text. The two versions are lined up the way a diff lines up lines, so bytes put in or taken out count as one change rather than moving every row after them. A changed row shows before (`−`) and after (`+`) with the changed bytes marked, and what didn't change is folded behind a button that shows it. When the versions are too different to line up quickly, the bytes are compared at the same offsets, and the page says so. Hex shows versions of up to 512 KB each, within the shared preview budget. Images and PDFs keep their picture comparison and text files their source diff, so neither has a hex view.
+
+MessagePack files (`.msgpack`, `.mpk`) have **Table**, **Tree** and **Hex**. The table and the tree compare values as they do for JSON, ignoring map key order and how a value is written: a 1 stored in one byte or in three is the same 1. Binary data shows as `<0a1b2c3d>`, an extension as `ext 5 <…>`, a timestamp as its UTC time, and a float keeps its point (`1.0`). Long binary data shows 32 bytes, from where it first changed. MessagePack counts as binary even when git diffs it as text, and data that doesn't decode shows only its bytes, with the reason.
 
 Binary review fingerprints include the source object IDs, so new asset contents invalidate Viewed even when the preview is too large to embed. Unavailable previews explain missing sources, format support and size/budget limits.

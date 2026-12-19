@@ -3,7 +3,7 @@
 "use strict";
 let project, inspect, latest;
 const folder = path => path.slice(0, path.lastIndexOf("/") + 1);
-const inspectors = {js: webInspector, kotlin: mobileInspector, swift: mobileInspector};
+const inspectors = {js: webInspector, kotlin: mobileInspector, swift: mobileInspector, c: cInspector};
 const limit = 60;
 const locationKey = a => [a.path, a.line, a.column].join("\0");
 const distinct = items => [...new Map(items.map(item => [locationKey(item), item])).values()];
@@ -25,7 +25,7 @@ self.onmessage = async ({data}) => {
         if (!lines.has(path)) lines.set(path, files.get(path).split(/\r?\n/));
         return lines.get(path);
       };
-      const resolve = inspectors[family](files, family);
+      const resolve = inspectors[family](files, family, p.c);
       project = {files, getLines, partial: p.partial, captured: p.captured, side: source.side, entry: p.entry,
         checker: p.checker, checked: new Map()};
       inspect = resolve;
@@ -65,6 +65,115 @@ self.onmessage = async ({data}) => {
     self.postMessage({id, error: true});
   }
 };
+
+// C syntax is supplied by the same bounded Go parser used by the report.
+// This resolves lexical scopes and project include candidates, not target types.
+function cInspector(files, family, documents = {}) {
+  const definitions = new Map(), references = new Map(), visible = new Map();
+  const add = (map, item) => { if (!map.has(item.name)) map.set(item.name, []); map.get(item.name).push(item); };
+  for (const [path, doc] of Object.entries(documents)) {
+    for (const d of doc.definitions || []) add(definitions, {...d, path});
+    for (const u of doc.uses || []) add(references, {...u, path});
+  }
+  function includePath(path, include) {
+    const parts = folder(path).split('/').filter(Boolean);
+    for (const bit of include.path.split('/')) {
+      if (bit === '..') parts.pop(); else if (bit && bit !== '.') parts.push(bit);
+    }
+    const relative = parts.join('/');
+    if (!include.angle && files.has(relative)) return relative;
+    if (files.has(include.path)) return include.path;
+    const matches = [...files.keys()].filter(p => p.endsWith('/' + include.path));
+    if (matches.length === 1) return matches[0];
+  }
+  function includes(path) {
+    if (visible.has(path)) return visible.get(path);
+    const paths = new Set([path]), queue = [path];
+    while (queue.length) {
+      const p = queue.pop();
+      for (const include of documents[p]?.includes || []) {
+        const next = includePath(p, include);
+        if (next && !paths.has(next)) { paths.add(next); queue.push(next); }
+      }
+    }
+    visible.set(path, paths);
+    return paths;
+  }
+  const same = (a, b) => locationKey(a) === locationKey(b);
+  function candidates(use) {
+    const all = definitions.get(use.name) || [], paths = includes(use.path);
+    if (use.member) return all.filter(d => d.kind === 'field' && paths.has(d.path));
+    const locals = all.filter(d => d.path === use.path && d.owner && d.kind !== 'field' && d.kind !== 'enumerator' &&
+      d.scopeStart <= use.offset && use.offset < d.scopeEnd && d.offset <= use.offset);
+    if (locals.length) {
+      const depth = Math.max(...locals.map(d => d.scopeStart));
+      return locals.filter(d => d.scopeStart === depth);
+    }
+    let choices = all.filter(d => !d.owner || d.kind === 'enumerator');
+    if (use.kind === 'type') choices = choices.filter(d => ['typedef', 'struct', 'union', 'enum'].includes(d.kind));
+    const nearby = choices.filter(d => paths.has(d.path));
+    // A visible macro, object or static declaration shadows a global function.
+    const shadows = nearby.filter(d => d.kind !== 'function' || d.local);
+    if (shadows.length) return shadows;
+    return choices.filter(d => d.kind === 'function' && !d.local || paths.has(d.path));
+  }
+  function inspect(position) {
+    const all = definitions.get(position.name) || [];
+    const selected = all.find(d => same(d, position));
+    const use = (references.get(position.name) || []).find(u => same(u, position));
+    let choices;
+    if (selected) {
+      choices = selected.kind === 'function' && !selected.local && !selected.owner ?
+        all.filter(d => d.kind === 'function' && !d.local && !d.owner) : [selected];
+    } else choices = use ? candidates(use) : [];
+    const ids = new Set(choices.map(locationKey));
+    const groups = {Declarations: choices, Callers: [], References: [], 'Function references': [], 'Indirect calls': [], Tests: []};
+    for (const ref of references.get(position.name) || []) {
+      const targets = candidates(ref);
+      if (!targets.some(d => ids.has(locationKey(d)))) continue;
+      const indirect = ref.kind === 'call' && (ref.member || ref.indirect || targets.some(d => d.callback || d.kind === 'variable' || d.kind === 'parameter'));
+      const call = ref.kind === 'call' && targets.every(d => d.kind === 'function') && !indirect;
+      let row = ref;
+      if (call && ref.owner) {
+        const owner = (definitions.get(ref.owner) || []).find(d => d.path === ref.path && d.body && d.start <= ref.line && ref.line <= d.bodyEnd);
+        if (owner) row = {...owner, site: ref};
+      }
+      if (/(?:^|\/)(?:tests?|testing)(?:\/|$)|(?:^|[_./])test[_./]|_test\.[ch]$/.test(ref.path)) groups.Tests.push(row);
+      else if (indirect) groups['Indirect calls'].push(ref);
+      else if (call) groups.Callers.push(row);
+      else if (targets.some(d => d.kind === 'function')) groups['Function references'].push(ref);
+      else groups.References.push(ref);
+    }
+    const bodies = choices.filter(d => d.body);
+    if (bodies.length === 1) {
+      const body = bodies[0];
+      groups.Callees = [];
+      for (const refs of references.values()) for (const ref of refs) {
+        if (ref.path !== body.path || ref.line < body.start || ref.line > body.bodyEnd || ref.kind !== 'call') continue;
+        const targets = candidates(ref);
+        if (targets.length && targets.every(d => d.kind === 'macro')) {
+          (groups['Macro uses'] ||= []).push(ref);
+          continue;
+        }
+        if (ref.member || ref.indirect || targets.some(d => d.callback || d.kind === 'variable' || d.kind === 'parameter')) {
+          groups['Indirect calls'].push(ref);
+          continue;
+        }
+        if (!targets.length || targets.some(d => d.kind !== 'function')) {
+          (groups['Unresolved calls'] ||= []).push(ref);
+          continue;
+        }
+        const implementations = targets.filter(d => d.body);
+        const target = implementations.length === 1 ? implementations[0] : targets.length === 1 ? targets[0] : undefined;
+        if (target) groups.Callees.push({...target, site: ref});
+      }
+    }
+    const definition = use?.member ? undefined : bodies.length === 1 ? bodies[0] : choices.length === 1 ? choices[0] : undefined;
+    return {definition, info: definition?.text, groups};
+  }
+  inspect.partial = Object.values(documents).some(doc => doc.partial);
+  return inspect;
+}
 
 function webInspector(files) {
   const options = {

@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-//go:embed assets/report.html assets/report.css assets/report.js assets/icons.json assets/image-compare.js assets/image-compare.css assets/preview-renderer.js assets/formatted-diff.js assets/review-tools.css assets/symbols.js assets/change-map.js assets/visual-overview.js assets/visual-overview.css assets/vendor/*.gz assets/vendor/*.LICENSE
+//go:embed assets/report.html assets/report.css assets/report.js assets/icons.json assets/image-compare.js assets/image-compare.css assets/preview-renderer.js assets/formatted-diff.js assets/hex-diff.js assets/review-tools.css assets/symbols.js assets/firmware.js assets/change-map.js assets/visual-overview.js assets/visual-overview.css assets/vendor/*.gz assets/vendor/*.LICENSE
 var pageAssets embed.FS
 
 func shortHash(s string) string { h := sha1.Sum([]byte(s)); return hex.EncodeToString(h[:])[:12] }
@@ -112,6 +112,9 @@ func FileJSON(f *FileDiff, s *Source) map[string]any {
 	d["aligned"] = true
 	if len(f.PreviewIssues) > 0 {
 		d["previewIssues"] = f.PreviewIssues
+	}
+	if f.CReview != nil {
+		d["c"] = f.CReview
 	}
 	if f.Formatted != nil {
 		d["formatted"] = f.Formatted
@@ -300,7 +303,7 @@ var embeddedPage = sync.OnceValues(func() (map[string][]byte, error) {
 		}
 		assets[ext] = content
 	}
-	for _, name := range []string{"preview-renderer.js", "image-compare.js", "image-compare.css", "formatted-diff.js", "review-tools.css", "symbols.js", "change-map.js", "visual-overview.js", "visual-overview.css"} {
+	for _, name := range []string{"preview-renderer.js", "image-compare.js", "image-compare.css", "formatted-diff.js", "hex-diff.js", "review-tools.css", "symbols.js", "firmware.js", "change-map.js", "visual-overview.js", "visual-overview.css"} {
 		content, err := pageAssets.ReadFile("assets/" + name)
 		if err != nil {
 			return nil, err

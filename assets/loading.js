@@ -3,8 +3,10 @@
 
   const $ = selector => document.querySelector(selector);
   const bar = (width, extra = "") => `<span class="load-bar ${extra}" style="width:${width}"></span>`;
-  // In the browser extension this page's bar stands for the extension's own, from the start.
-  const tell = message => { if (window.parent !== window) window.parent.postMessage(message, "__EXTENSION_ORIGIN__"); };
+  // In the browser extension this page's bar stands for the extension's own, from the start. Safari gives the extension
+  // a new address each time it starts, so the page tells the one it is in.
+  const viewer = window.parent !== window && location.ancestorOrigins?.[0] || "";
+  const tell = message => { if (/^(chrome|safari-web)-extension:\/\//.test(viewer)) window.parent.postMessage(message, viewer); };
   tell({type: "review-lens-page"});
   $("#title").textContent = "review-lens";
   $("#view-seg").innerHTML = bar("100%", "tall");

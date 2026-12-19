@@ -11,10 +11,10 @@ is carried over by hand, since the next publication replaces its files.
 
 ## The page's look
 
-The review page (`assets/report.*`, `assets/image-compare.*`, `assets/review-tools.css`, `assets/formatted-diff.js`)
-keeps to one small design system. `tests/ui-contract.test.mjs` measures a rendered page and fails when a change breaks
-it, so run `npm test` before you call UI work done, and look at the page in the light and the dark theme and at 1024
-pixels wide.
+The review page (`assets/report.*`, `assets/image-compare.*`, `assets/review-tools.css`, `assets/formatted-diff.js`,
+`assets/hex-diff.js`) keeps to one small design system. `tests/ui-contract.test.mjs` measures a rendered page and fails
+when a change breaks it, so run `npm test` before you call UI work done, and look at the page in the light and the dark
+theme and at 1024 pixels wide.
 
 - **Sizes come from the tokens** in `:root` in `report.css`. Buttons, segmented buttons, toggles, inputs, menus and
   the Filters header are `--ctl` tall: 28px in the top bar, the toolbar and the sidebar, and 24px inside cards (a
@@ -31,6 +31,12 @@ pixels wide.
   and `<lens-select>` for a choice from a list; never a native `<select>`, which every browser draws its own way. A menu
   under a button, such as Display and the checks, is a `popover` that `dropBelow()` places. A new kind of control needs a
   reason, and a line here.
+- **A formatted preview has views.** The JSON, Markdown, lock-file and MessagePack previews above a diff put their
+  views in a `.seg` in their header, Raw last, and the reader's choice goes for every file of the kind (`jsonView`,
+  `markdownView`, `lockView`, `msgpackView`). A binary file has no source diff: Hex (`HexDiff`) is its raw view, and the
+  only one of a binary without a picture or a format, which then has no `.seg`. Switching draws only the preview again
+  (`FormattedDiff.redraw`), never the diff under it. The JSON tree's rows fold like the file list's folders, Hex folds
+  what didn't change as the diff does, and both use the diff's colours.
 - **Change map nodes are file links.** The whole card follows the file link so the arrows and their targets stay
   aligned when zooming. Keep the same positions and links in the sidebar miniature.
 - **Visual overviews** use the chart marks themselves as targets. File links jump to the diff, folder tiles drill
@@ -68,7 +74,8 @@ pixels wide.
   (`ImageCompare` takes its views back); lists keep their order while their counts change; numbers that change are
   `tabular-nums` and keep their width; rows in one list keep one column for their counts and scores.
 - **One scroller per pane.** The sidebar scrolls as one (`#side-scroll`, with the Filters box above the file list);
-  don't give a part of it a scroller of its own.
+  don't give a part of it a scroller of its own. Closed, the Filters box and the progress stay at its top while the
+  list scrolls under them; open, the box scrolls with the list, as it can be taller than the pane.
 - **A control that can't do anything isn't shown**, rather than shown disabled, and a figure that says nothing isn't
   either: the score switch and the AI scoring card are hidden without AI scores, the commits card without commits, a
   button's count at 0, and Start here shows what changed rather than "0 focus lines".

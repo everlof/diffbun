@@ -54,12 +54,17 @@ __CSS__
         <label title="Only files with at least one line at or above the focus threshold"><input type="checkbox" id="only-focus"> Focus files only</label>
         <label><input type="checkbox" id="hide-reviewed"> Hide viewed</label>
       </div>
+      <button class="btn" id="firmware-btn" aria-haspopup="dialog" title="Inspect C source, target settings and firmware builds" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2"/><path d="M6 1v2m4-2v2M6 13v2m4-2v2M1 6h2m-2 4h2m10-4h2m-2 4h2M6 6h4v4H6z"/></svg>
+        C &amp; firmware <span id="firmware-count" aria-live="polite">Checking…</span>
+      </button>
       <button class="btn" id="analysis-btn" aria-haspopup="dialog" title="Inspect behavior and permission changes" hidden>
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="m11 11 3 3M4.5 7h1L7 5l1 4 1-2h1"/></svg>
         Analysis <span id="analysis-count" aria-live="polite">Checking…</span>
       </button>
     </div>
-    <!-- One scroller for the sidebar: the Filters box and the file list scroll together. -->
+    <!-- One scroller for the sidebar. The file list scrolls under the Filters box and the progress, which stay at its
+         top while the box is closed; open, the box scrolls with the list. -->
     <div class="side-scroll" id="side-scroll">
       <div class="side-filters">
         <!-- Clear sits over the summary's row, outside it, so it doesn't open or close the box and shows while it's closed. -->
@@ -256,6 +261,13 @@ __CSS__
     <div id="map-frame"><div id="map-graph"></div></div>
   </div>
   <div class="map-foot"><span id="map-detail" role="status"></span><span id="map-key"></span></div>
+</dialog>
+<dialog id="firmware-dialog" class="modal-card" aria-labelledby="firmware-title">
+  <div class="drawer-head">
+    <h2 id="firmware-title">C &amp; firmware</h2>
+    <button class="icon-btn" id="firmware-close" aria-label="Close firmware"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+  </div>
+  <div id="firmware-body" class="drawer-body"></div>
 </dialog>
 <dialog id="analysis-dialog" class="modal-card" aria-labelledby="analysis-title">
   <div class="drawer-head">

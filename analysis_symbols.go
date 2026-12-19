@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"review-lens/internal/analysis"
 )
 
 //go:embed assets/symbol-worker.js
@@ -26,11 +28,12 @@ const (
 )
 
 type symbolProject struct {
-	Entry    string            `json:"entry"`
-	Files    map[string]string `json:"files"`
-	Partial  bool              `json:"partial"`
-	Captured bool              `json:"captured"`
-	Checker  string            `json:"checker,omitempty"`
+	C        map[string]*analysis.CDocument `json:"c,omitempty"`
+	Entry    string                         `json:"entry"`
+	Files    map[string]string              `json:"files"`
+	Partial  bool                           `json:"partial"`
+	Captured bool                           `json:"captured"`
+	Checker  string                         `json:"checker,omitempty"`
 }
 
 func symbolInspectors() map[string]string {
@@ -147,6 +150,7 @@ func loadSymbolProject(src *Source, files []*FileDiff, file, side string, done <
 		return nil
 	}
 	sizes := map[string]int{}
+	oids := map[string]string{}
 	captured := map[string]string{}
 	total := 0
 	var names []string
@@ -195,6 +199,7 @@ func loadSymbolProject(src *Source, files []*FileDiff, file, side string, done <
 			}
 			if size, err := strconv.Atoi(fields[3]); err == nil {
 				add(name, size)
+				oids[name] = fields[2]
 			}
 		}
 	}
@@ -220,9 +225,13 @@ func loadSymbolProject(src *Source, files []*FileDiff, file, side string, done <
 		}
 		return strings.Compare(a, b)
 	})
-	prioritizeImports := family == "js" && (len(names) > symbolCountLimit || total > symbolByteLimit)
+	prioritizeImports := (family == "js" || family == "c") && (len(names) > symbolCountLimit || total > symbolByteLimit)
 	blobs := analysisBlobs(src, done)
 	defer blobs.Close()
+	store := newFactStore(src)
+	if family == "c" {
+		p.C = map[string]*analysis.CDocument{}
+	}
 	budget := symbolByteLimit
 	next := []string{p.Entry}
 	for len(sizes) > 0 && len(p.Files) < symbolCountLimit {
@@ -279,7 +288,22 @@ func loadSymbolProject(src *Source, files []*FileDiff, file, side string, done <
 				continue
 			}
 			p.Files[req.path] = text
-			if prioritizeImports {
+			if family == "c" {
+				doc := cDocument(store, oids[req.path], []byte(text))
+				if doc == nil {
+					p.Partial = true
+				} else {
+					p.C[req.path] = doc
+					p.Partial = p.Partial || doc.Partial || len(doc.IncludeMacros) != 0
+					if prioritizeImports {
+						for _, include := range doc.Includes {
+							if name := cIncludePath(req.path, include, sizes); name != "" {
+								next = append(next, name)
+							}
+						}
+					}
+				}
+			} else if prioritizeImports {
 				next = queueImports(next, sizes, req.path, text)
 			}
 		}
@@ -305,3 +329,27 @@ func queueImports(queue []string, sizes map[string]int, file, text string) []str
 }
 
 var relativeModule = regexp.MustCompile(`(?:from\s*|import\s*\(?\s*|require\s*\(\s*)["'](\.{1,2}/[^"'\r\n]+)["']`)
+
+// Include search roots are unknown without build context. Prefer the quoted
+// relative path, then an exact repository path, then a unique suffix.
+func cIncludePath(file string, include analysis.CInclude, names map[string]int) string {
+	if !include.Angle {
+		name := path.Join(path.Dir(file), include.Path)
+		if _, ok := names[name]; ok {
+			return name
+		}
+	}
+	if _, ok := names[include.Path]; ok {
+		return include.Path
+	}
+	var found string
+	for name := range names {
+		if strings.HasSuffix(name, "/"+include.Path) {
+			if found != "" {
+				return ""
+			}
+			found = name
+		}
+	}
+	return found
+}

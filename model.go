@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 )
 
-const Version = "0.2.0"
+const Version = "0.3.0"
 const EmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 type Args struct {
@@ -71,6 +71,7 @@ type Hunk struct {
 }
 
 type FileDiff struct {
+	CReview                                     *cReviewData
 	Path, OldPath, Status                       string
 	Binary                                      bool
 	OldOID, NewOID                              string

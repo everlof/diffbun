@@ -15,9 +15,7 @@ func markUnavailablePreviews(files []*FileDiff, reason string) {
 func loadAssetPreviews(f *FileDiff, old, current []byte, budget *int) {
 	mime := previewMIME(f.Ext)
 	if mime == "" {
-		if f.Binary {
-			previewIssue(f, "source", "No preview renderer is available for this file format.")
-		}
+		// A binary file without a picture shows its bytes (loadFormattedPreview).
 		return
 	}
 	previews := map[string]string{}

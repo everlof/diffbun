@@ -41,6 +41,9 @@ func TestExtensionServerRequestBoundary(t *testing.T) {
 		return w
 	}
 	jsonHeaders := map[string]string{"Origin": origin, "Content-Type": "application/json", "X-Review-Lens-Extension": "1"}
+	// Safari gives the extension a new address each time it starts, and sends it in lower case.
+	safari := "safari-web-extension://3f2504e0-4f89-41d3-9a0c-0305e82c3301"
+	safariJSON := map[string]string{"Origin": safari, "Content-Type": "application/json", "X-Review-Lens-Extension": "1"}
 	for _, tc := range []struct {
 		name, method, path, body string
 		headers                  map[string]string
@@ -55,13 +58,18 @@ func TestExtensionServerRequestBoundary(t *testing.T) {
 		{"two objects", "POST", "/open", `{"pr":"a/b#1"} {}`, jsonHeaders, 400},
 		{"wrong path", "POST", "/other", `{}`, jsonHeaders, 404},
 		{"preflight", "OPTIONS", "/open", "", map[string]string{"Origin": origin}, 204},
+		{"Safari preflight", "OPTIONS", "/open", "", map[string]string{"Origin": safari}, 204},
+		{"Safari request", "POST", "/open", `{"pr":"main"}`, safariJSON, 400},
+		{"Safari without an address", "OPTIONS", "/open", "", map[string]string{"Origin": "safari-web-extension://"}, 403},
+		{"another Chrome extension", "OPTIONS", "/open", "", map[string]string{"Origin": "chrome-extension://abcdefghijklmnopabcdefghijklmnop"}, 403},
+		{"Firefox extension", "OPTIONS", "/open", "", map[string]string{"Origin": "moz-extension://3f2504e0-4f89-41d3-9a0c-0305e82c3301"}, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := request(tc.method, tc.path, tc.body, tc.headers)
 			if w.Code != tc.want {
 				t.Fatalf("got %d: %s", w.Code, w.Body.String())
 			}
-			if tc.name == "preflight" && w.Header().Get("Access-Control-Allow-Origin") != origin {
+			if tc.want == 204 && w.Header().Get("Access-Control-Allow-Origin") != tc.headers["Origin"] {
 				t.Fatal("preflight did not allow the extension")
 			}
 		})
@@ -72,7 +80,7 @@ func TestExtensionReportCanBeFramedOnlyByExtension(t *testing.T) {
 	s := testServer(t, "")
 	s.ExtensionFrame = true
 	w := serverRequest(t, s, http.MethodGet, "/", "", nil)
-	if w.Code != 200 || w.Header().Get("X-Frame-Options") != "" || w.Header().Get("Content-Security-Policy") != "frame-ancestors chrome-extension:" {
+	if w.Code != 200 || w.Header().Get("X-Frame-Options") != "" || w.Header().Get("Content-Security-Policy") != "frame-ancestors chrome-extension: safari-web-extension:" {
 		t.Fatal(w.Code, w.Header())
 	}
 }
@@ -118,7 +126,7 @@ exec "$SOURCE_GH_FIXTURE/fixture" "$@"
 	}
 	page := entry.server
 	frame := serverRequest(t, page, "GET", "/", "", nil)
-	if frame.Code != 200 || !strings.Contains(frame.Body.String(), `class="loading"`) || frame.Header().Get("Content-Security-Policy") != "frame-ancestors chrome-extension:" || frame.Header().Get("X-Frame-Options") != "" {
+	if frame.Code != 200 || !strings.Contains(frame.Body.String(), `class="loading"`) || frame.Header().Get("Content-Security-Policy") != "frame-ancestors chrome-extension: safari-web-extension:" || frame.Header().Get("X-Frame-Options") != "" {
 		t.Fatal("extension cannot show the loading frame")
 	}
 	if second, err := s.open(context.Background(), ref); err != nil || second != url {
@@ -195,7 +203,7 @@ func TestExtensionServerOpensFreshReports(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer page.Body.Close()
-		if page.StatusCode != 200 || page.Header.Get("Content-Security-Policy") != "frame-ancestors chrome-extension:" {
+		if page.StatusCode != 200 || page.Header.Get("Content-Security-Policy") != "frame-ancestors chrome-extension: safari-web-extension:" {
 			t.Fatal(page.StatusCode, page.Header)
 		}
 		body, err := io.ReadAll(page.Body)

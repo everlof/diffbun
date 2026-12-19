@@ -83,6 +83,40 @@ describe('review-lens browser', { concurrency: false }, () => {
     assert.ok(await page.locator(`#file-${id} .fh`).isVisible());
   });
 
+  browserTest('the Filters box and the progress stay at the top of the sidebar while its list scrolls', async page => {
+    const scroller = page.locator('#side-scroll');
+    // What shows at the middle of an element: the element, or what covers it.
+    const onTop = selector => page.locator(selector).first().evaluate(element => {
+      const box = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    });
+    await scroller.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    await settled(page);
+    const pane = await scroller.boundingBox(), pinned = await page.locator('.side-filters').boundingBox();
+    assert.ok(Math.abs(pinned.y - pane.y) < 1, 'the box is at the top of the sidebar');
+    assert.ok(await onTop('#facets-box summary'), 'the Filters header shows over the list');
+    assert.ok(await onTop('#progress'), 'the progress shows over the list');
+    // A file gone to from below shows under them, not behind them.
+    const id = await page.evaluate(() => {
+      const file = lens.shown[Math.floor(lens.shown.length / 2)];
+      lens.goFile(file);
+      return file.i;
+    });
+    await settled(page);
+    const row = await page.locator(`#tree .leaf[data-i='${id}']`).boundingBox();
+    assert.ok(row.y >= pinned.y + pinned.height - 1, 'the current file is below the box');
+    assert.ok(await onTop(`#tree .leaf[data-i='${id}']`));
+    // Opened, the box can be taller than the pane, so it goes back to the top of the list and scrolls with it.
+    await page.locator('#facets-box summary').click();
+    await settled(page);
+    assert.equal(await scroller.evaluate(element => element.scrollTop), 0);
+    assert.ok(await onTop('#facets .facet'), 'the opened box shows');
+    await scroller.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    await settled(page);
+    const summary = await page.locator('#facets-box summary').boundingBox();
+    assert.ok(summary.y + summary.height <= pane.y, 'the open box scrolls away with the list');
+  });
+
   browserTest('sorting, filtering, folding and wrapping preserve card geometry', async page => {
     const id = await page.evaluate(() => {
       const file = lens.shown[Math.floor(lens.shown.length / 2)];
@@ -147,6 +181,42 @@ describe('review-lens browser', { concurrency: false }, () => {
     await page.evaluate(() => lens.goFile(lens.shown.at(-1)));
     await settled(page);
     assert.equal(await page.evaluate(() => getSelection().toString()), text);
+  });
+
+  browserTest('a long hunk keeps its width, line jumps and search results while scrolling', async page => {
+    const patch = path.join(folder, 'table.patch'), output = path.join(folder, 'table.html');
+    const lines = Array.from({length:1000}, (_,i) => '+value_' + (i+1));
+    lines[500] += '\t' + 'x'.repeat(300);
+    lines[800] += ' · wide';
+    await writeFile(patch, 'diff --git a/table.txt b/table.txt\nnew file mode 100644\n--- /dev/null\n+++ b/table.txt\n@@ -0,0 +1,1000 @@\n' +
+      lines.join('\n') + '\n');
+    await runLens(['--repo', repo, patch, '--no-gh', '--no-open', '--top', '0', '-o', output],
+      {env:testEnvironment(path.join(folder, 'table-cache'))});
+    await page.goto(pathToFileURL(output).href);
+    await page.evaluate(() => lens.run({do:'set', wrap:false, view:'unified'}));
+    await settled(page);
+    const rows = page.locator('#files .fi');
+    const size = () => rows.evaluate(el => [el.scrollWidth, el.scrollHeight]);
+    assert.ok(await rows.locator('.row-block').count() > 10);
+    assert.equal(await rows.locator('.cd').count(),1000);
+    const start = await size();
+    assert.ok(start[0] > page.viewportSize().width);
+    for (const line of [501, 950, 20]) {
+      await page.evaluate(line => lens.run({do:'goto', path:'table.txt', side:'new', line}), line);
+      await settled(page);
+      assert.deepEqual(await size(), start);
+      assert.ok(await rows.locator(`.r[data-k="0:${line-1}"]`).evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return box.top >= 0 && box.bottom <= innerHeight;
+      }));
+    }
+    await page.evaluate(() => lens.run({do:'search', query:'value_950'}));
+    await settled(page);
+    assert.match(await page.locator('#search-hits').innerText(), /^1\b/);
+    await page.evaluate(() => lens.run({do:'set', wrap:true}));
+    await settled(page);
+    assert.ok((await size())[1] > start[1]);
+    await assertCardGeometry(page);
   });
 
   browserTest('direct line navigation remains visible after a mobile resize', async page => {

@@ -17,10 +17,13 @@ type MoveRef struct {
 }
 
 type LineDetail struct {
-	Pair       *int     `json:"pair,omitempty"`
-	Whitespace bool     `json:"whitespace,omitempty"`
-	NoNewline  bool     `json:"noNewline,omitempty"`
-	Move       *MoveRef `json:"move,omitempty"`
+	Pair           *int     `json:"pair,omitempty"`
+	Whitespace     bool     `json:"whitespace,omitempty"`
+	NoNewline      bool     `json:"noNewline,omitempty"`
+	Move           *MoveRef `json:"move,omitempty"`
+	cCode          string
+	cContext       uint64
+	contextChanged bool
 }
 
 // Keep quoted contents and token boundaries: spacing inside literals, between
@@ -227,7 +230,7 @@ func alignLines(a, b []lineShape) [][2]int {
 	return pairs
 }
 
-func alignHunk(h *Hunk, shapes []lineShape) {
+func alignHunk(h *Hunk, shapes []lineShape, c bool) {
 	for i := 0; i < len(h.Lines); {
 		if h.Lines[i].T == 0 {
 			i++
@@ -241,14 +244,25 @@ func alignHunk(h *Hunk, shapes []lineShape) {
 		for i < len(h.Lines) && h.Lines[i].T == 1 {
 			i++
 		}
+		quiet := c && cQuietBlock(h.Lines[start:middle], h.Lines[middle:i])
 		for _, pair := range alignLines(shapes[start:middle], shapes[middle:i]) {
 			oi, ni := start+pair[0], middle+pair[1]
 			old, current := h.Lines[oi], h.Lines[ni]
 			old.Detail.Pair, current.Detail.Pair = intPtr(ni), intPtr(oi)
 			whitespace := shapes[oi].key == shapes[ni].key && old.Detail.NoNewline == current.Detail.NoNewline
+			if c && !quiet && old.Detail.cContext != current.Detail.cContext {
+				old.Detail.contextChanged, current.Detail.contextChanged = true, true
+				whitespace = false
+			}
 			old.Detail.Whitespace, current.Detail.Whitespace = whitespace, whitespace
 			if !whitespace && utf8.RuneCountInString(old.Text) <= 400 && utf8.RuneCountInString(current.Text) <= 400 {
 				old.WD, current.WD = WordRanges(old.Text, current.Text)
+			}
+		}
+		if quiet {
+			for _, line := range h.Lines[start:i] {
+				line.Detail.Whitespace = true
+				line.WD = nil
 			}
 		}
 	}
@@ -268,6 +282,11 @@ func linkMove(a, b *moveLine) {
 	edited := a.shape.key != b.shape.key || a.line.Detail.NoNewline != b.line.Detail.NoNewline
 	a.line.Detail.Move = &MoveRef{b.file.Path, b.line.N, "n", b.hi, b.li, edited}
 	b.line.Detail.Move = &MoveRef{a.file.Path, a.line.O, "o", a.hi, a.li, edited}
+	if cLanguage(a.file.Lang) || cLanguage(b.file.Lang) {
+		if a.file != b.file || a.hi != b.hi || a.line.Detail.cContext != b.line.Detail.cContext {
+			a.line.Detail.contextChanged, b.line.Detail.contextChanged = true, true
+		}
+	}
 	if edited && len(a.line.Text) <= 800 && len(b.line.Text) <= 800 {
 		a.line.WD, b.line.WD = WordRanges(a.line.Text, b.line.Text)
 	}
@@ -280,9 +299,12 @@ func alignFile(f *FileDiff, changed int) []moveLine {
 		for i, l := range h.Lines {
 			if l.T != 0 {
 				shapes[i] = shape(l.Text)
+				if cLanguage(f.Lang) {
+					shapes[i].key = cSpacingKey(l.Text)
+				}
 			}
 		}
-		alignHunk(h, shapes)
+		alignHunk(h, shapes, cLanguage(f.Lang))
 		for li, l := range h.Lines {
 			if l.T != 0 && !l.Detail.Whitespace && len(shapes[li].text) >= 15 {
 				moves = append(moves, moveLine{f, hi, li, l, shapes[li]})
@@ -311,6 +333,9 @@ func analyzeReview(files []*FileDiff) ([]scoringFile, int) {
 			}
 		}
 		work[i] = scoringFile{file: f, changed: deleted + added - start}
+		if cLanguage(f.Lang) {
+			prepareCReview(f)
+		}
 	}
 	if deleted != 0 && added != 0 {
 		alignReview(work, deleted, added)

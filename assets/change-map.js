@@ -11,7 +11,16 @@ function changeMapData(files, tokens) {
     const path = old && f.old || f.path;
     const names = new Set(), uses = new Set(), imports = new Set(), changed = new Set();
     const info = {f, path, names, uses, imports};
-    if (!allowance) return info;
+    if (!allowance) { if (f.lang === "c") partial = true; return info; }
+    if (f.lang === "c") {
+      const doc = f.c?.[old ? "old" : "new"];
+      partial ||= !doc || !!f.c?.partial;
+      for (const name of doc?.names || []) names.add(name);
+      for (const name of doc?.uses || []) uses.add(name);
+      for (const include of doc?.includes || []) imports.add(include);
+      if (names.size) labels.set(f, [...names].slice(0, 3));
+      return info;
+    }
     const project = f.lang === "pbxproj";
     const matchNames = family(f) !== "js";
     const localImports = /^(?:c|cpp|objc|css|dart)$/.test(f.lang);
@@ -79,7 +88,7 @@ function changeMapData(files, tokens) {
     const allowance = code ? Math.min(160000, Math.floor(budget / 2)) : 0;
     const full = allowance ? f.content : null;
     const lines = full && full.length < allowance ? full.split("\n") : null;
-    if (code && (!allowance || !lines && f.st !== "A" && f.st !== "D")) partial = true;
+    if (code && f.lang !== "c" && (!allowance || !lines && f.st !== "A" && f.st !== "D")) partial = true;
     if (f.st !== "A" && f.st !== "C") before.push(scan(f, true, lines, allowance));
     if (f.st !== "D") after.push(scan(f, false, lines, allowance));
   }
@@ -110,14 +119,22 @@ function changeMapData(files, tokens) {
         if (side === before) edge.before ||= via;
         else edge.after ||= via;
       }
-      for (const spec of imports) {
+      for (const imported of imports) {
+        const spec = typeof imported === "string" ? imported : imported.path;
         const parts = path.split("/").slice(0, -1);
         for (const bit of spec.split("/")) {
           if (bit === ".." && parts.length) parts.pop();
           else if (bit !== ".") parts.push(bit);
         }
         const key = parts.join("/");
-        let target = paths.get(key);
+        let target = imported.angle ? null : paths.get(key);
+        if (!target && f.lang === "c") {
+          target = paths.get(spec);
+          if (!target) {
+            const matches = [...paths.keys()].filter(p => p.endsWith("/" + spec));
+            if (matches.length === 1) target = paths.get(matches[0]);
+          }
+        }
         if (!target && family(f) === "js") {
           const base = key.replace(web, "");
           target = modules.has(base) ? modules.get(base) : modules.get(base + "/index");
@@ -577,9 +594,10 @@ function createChangeMap({$, esc, plural, pathHTML, pathTerms, goFile, currentFi
       else choose(view);
     }
   }
-  function attributed() {
+  function attributed(cChanged) {
+    if (cChanged) { sample = null; hideMini(); }
     if (!dialog.open) return;
-    if (view === "timeline") choose(view);
+    if (view === "timeline" || cChanged && (view === "graph" || view === "api")) choose(view);
     else visuals.select(view, shown);
   }
   for (const root of [graph, mini]) {

@@ -264,7 +264,7 @@ function symbolInspector(host, {esc, tokenizeFile, tokens, paint, mainEl, fileAt
     const p = result.preview;
     const kind = point.peek ? "Usage" : result.resolved ? "Declaration" : groups.Declarations ? "Multiple declarations" : "No local declaration";
     const path = esc(p.path) + ":" + p.line;
-    const info = result.inferred ? point.name + ": " + result.inferred : family === "js" ? result.info : "";
+    const info = result.inferred ? point.name + ": " + result.inferred : family === "js" || family === "c" ? result.info : "";
     let action = "";
     if (current.checkFailed) {
       action = '<span role="status" title="This folder could not be checked as a standalone module. Showing syntax matches.">Type check unavailable</span>';
@@ -325,8 +325,8 @@ function symbolInspector(host, {esc, tokenizeFile, tokens, paint, mainEl, fileAt
     const target = locate(p, side);
     show.hidden = !target;
     show.onclick = target && (() => { close(); target(); });
-    const mode = current.family === "js" ? "TypeScript" : result.confirmed ? "Swift compiler" : "Possible matches";
-    const method = current.family === "js" ? "TypeScript · local sources and standard library" :
+    const mode = current.family === "c" ? "C syntax" : current.family === "js" ? "TypeScript" : result.confirmed ? "Swift compiler" : "Possible matches";
+    const method = current.family === "c" ? "Syntax only; conditional compilation and target types unresolved" : current.family === "js" ? "TypeScript · local sources and standard library" :
       result.checked ? `Swift checked ${result.checked} file${result.checked === 1 ? "" : "s"} in this folder. ` +
         (result.confirmed ? "Declaration matched by compiler ID." : "Navigation uses syntax.") : "Syntax only";
     const count = result.count + (result.count === 1 ? " file" : " files");

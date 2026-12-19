@@ -22,8 +22,13 @@ async function openPR({tabId, frameId, documentId, url}) {
   }
 }
 
-for (const event of [chrome.webNavigation.onCommitted, chrome.webNavigation.onHistoryStateUpdated]) {
-  event.addListener(details => openPR(details).catch(() => {}), {
-    url: [{schemes: ["https"], hostEquals: "github.com", pathContains: "/pull/"}],
-  });
+const open = details => openPR(details).catch(() => {});
+const prs = {url: [{schemes: ["https"], hostEquals: "github.com", pathContains: "/pull/"}]};
+chrome.webNavigation.onCommitted.addListener(open, prs);
+// GitHub opens a pull request from its list in the page. Safari has no event for that,
+// but it says when a tab's address changes.
+if (chrome.webNavigation.onHistoryStateUpdated) {
+  chrome.webNavigation.onHistoryStateUpdated.addListener(open, prs);
+} else {
+  chrome.tabs.onUpdated.addListener((tabId, {url}) => { if (url) open({tabId, frameId: 0, url}); });
 }

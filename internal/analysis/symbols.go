@@ -14,6 +14,7 @@ type Symbol struct {
 	Line, End int
 	Scope     string
 	Qualified bool
+	FileLocal bool `json:",omitempty"`
 	// Nil means the call is incomplete or could bind a label positionally.
 	// An empty list means no labels were supplied. Preserve both in JSON.
 	Labels    []string    `json:",omitzero"`
@@ -25,6 +26,7 @@ type Symbol struct {
 type Symbols struct {
 	Functions, Calls []Symbol
 	Aliases          map[string]string
+	C                *CDocument `json:",omitempty"`
 }
 
 // Owner returns the innermost unambiguous named function at a physical line.

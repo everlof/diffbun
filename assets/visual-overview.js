@@ -475,7 +475,7 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
   // This is a diff-local index, not a package export resolver. Keep matching
   // conservative and bound signature continuation to the current hunk.
   const apiSource = f => !f.bin && f.kind !== "gen" && f.kind !== "test" && f.changed.length &&
-    /^(?:js|ts|go|swift|kotlin|rust|python|java|csharp|php)$/.test(f.lang);
+    /^(?:js|ts|go|swift|kotlin|rust|python|java|csharp|php|c)$/.test(f.lang);
   function declarationName(lang, text) {
     switch (lang) {
       case "js": case "ts":
@@ -500,6 +500,20 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
   const apiCache = new WeakMap();
   function declarations(f) {
     if (apiCache.has(f)) return apiCache.get(f);
+    if (f.lang === "c") {
+      const rows = [];
+      for (const change of f.c?.changes || []) {
+        const anchor = (d, side) => d && f.changed.find(l => l.t === side &&
+          (side === 2 ? l.o : l.n) >= d.start && (side === 2 ? l.o : l.n) <= d.end);
+        const from = anchor(change.before, 2), to = anchor(change.after, 1);
+        if (!from && !to) continue;
+        rows.push({f, name: change.name, old: change.before ? change.before.text.split("\n") : [],
+          now: change.after ? change.after.text.split("\n") : [], from, to,
+          kind: !change.before ? "added" : !change.after ? "removed" : "modified"});
+      }
+      if (f.c) apiCache.set(f, rows);
+      return rows;
+    }
     const symbols = new Map();
     function add(name, side, l, text) {
       if (!symbols.has(name)) symbols.set(name, {name, before: [], after: []});
@@ -566,7 +580,8 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
     const api = matches.filter(apiSource).flatMap(declarations);
     const kinds = Object.keys(apiKinds);
     if (!api.length) {
-      body.innerHTML = empty("No public declarations detected in these diff hunks.");
+      body.innerHTML = empty(matches.some(f => f.lang === "c" && (!f.c || f.c.partial)) ?
+        "No public declaration changes available. C source coverage is incomplete." : "No public declarations detected in these diff hunks.");
       return;
     }
     const selected = apiKind ? api.filter(r => r.kind === apiKind) : api;
@@ -599,7 +614,9 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
       `<strong>${groups.get(f).length}</strong>${bar(groups.get(f), groups.get(sorted[0]).length)}</a>`).join("");
     const reset = apiFile ? '<button class="link" data-reset-api>All files</button>' : "";
     body.innerHTML = `<section class="vis-main"><div class="vis-head">Public declarations${reset}</div><div class="vis-scroll vis-code">${groupsHTML}</div>` +
-      `<div class="vis-note">Inferred from the diff. Some exports may be missed.</div>${pager(rows.length, size)}</section>` +
+      `<div class="vis-note">${matches.some(f => f.lang === "c") ?
+        "C declarations use parsed snapshots; conditional compilation and target types are unresolved. " +
+          (matches.some(f => f.lang === "c" && (!f.c || f.c.partial)) ? "C source coverage is incomplete. " : "") : ""}Inferred from the diff. Some exports may be missed.</div>${pager(rows.length, size)}</section>` +
       list("Changes by file", `<div class="vis-summary">${bar(selected, selected.length)}<div class="vis-kinds">` +
         kinds.map(k => {
           const n = selected.filter(t => t.kind === k).length;

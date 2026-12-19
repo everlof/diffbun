@@ -1,0 +1,486 @@
+package firmware
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+type Budget struct {
+	Target
+	Metric        string
+	Maximum       *int64
+	GrowthPercent *float64
+}
+type Delta struct {
+	Kind, Name, Before, After, Path string
+	Line                            int
+	Removed, Regression             bool
+}
+type SymbolChange struct {
+	Name, Path, Scope, Section string
+	Line                       int
+	Before, After              *int64
+	Change                     int64
+}
+type Comparison struct {
+	Increases, Decreases []SymbolChange
+	Baseline, Label      string
+	Changes              []Delta
+	DigestChanges        []Delta `json:",omitempty"`
+	Limits               []string
+}
+
+func (r Record) Compatible(b Record) bool {
+	return r.Build.Target == b.Build.Target && r.Build.Adapter == b.Build.Adapter && r.Build.Analyzer == b.Build.Analyzer && r.Schema == b.Schema
+}
+func (r Record) Metrics() map[string]int64 { return r.MetricsFor(nil) }
+
+// MetricsFor translates only paths known from this exact Git comparison.
+// Do this while constructing the map so path swaps remain simultaneous.
+func (r Record) MetricsFor(renames map[string]string) map[string]int64 {
+	out := map[string]int64{}
+	// A native size report can contain regions we cannot classify. A
+	// subtotal would look like a real reduction in trends and budgets.
+	totals := r.Build.Origin != "build-folder" || r.Has("regions")
+	for _, region := range r.Regions {
+		if totals {
+			out[region.Space] += region.Used
+		}
+		out["region/"+region.Name] = region.Used
+	}
+	for k, n := range r.Sections {
+		out["section/"+k] = n
+	}
+	for _, st := range r.Stacks {
+		n, _ := st.Estimate()
+		if st.Depth != nil || slices.ContainsFunc(st.Frames, func(f Frame) bool { return f.Bytes != nil }) {
+			out["stack/"+stackKey(st)] = n
+		}
+	}
+	duplicates := map[string]bool{}
+	for _, x := range r.Symbols {
+		p := x.Path
+		if name := renames[p]; name != "" {
+			p = name
+		}
+		if p != "" {
+			out["file/"+p] += x.Bytes
+		}
+		if !x.comparable() {
+			continue
+		}
+		key := "symbol/" + p + "/" + x.Scope + "/" + x.Name
+		if _, ok := out[key]; ok {
+			duplicates[key] = true
+		}
+		out[key] = x.Bytes
+	}
+	for key := range duplicates {
+		delete(out, key)
+	}
+	return out
+}
+
+type item struct {
+	kind, name, value, path string
+	line, severity          int
+	symbol                  *Symbol
+}
+
+var clone = regexp.MustCompile(`\.(?:isra|constprop|part|llvm|cold|clone)(?:\.|$)`)
+
+func (s Symbol) comparable() bool {
+	return s.Scope != "" && (s.Path != "" || s.Scope == "global") && !clone.MatchString(s.Name)
+}
+
+// Preserve the path as well as the depth. The same total can hide a new
+// callback, a recursive edge, or a switch from measured to unknown frames.
+func stackDescription(s Stack) string {
+	n, complete := s.Estimate()
+	total := "unknown"
+	if s.Depth != nil || slices.ContainsFunc(s.Frames, func(f Frame) bool { return f.Bytes != nil }) {
+		total = fmt.Sprintf("%d B", n)
+	}
+	if s.Allocation != nil {
+		total += fmt.Sprintf(" / %d B allocated", *s.Allocation)
+	}
+	if complete {
+		total += " · reported complete"
+	} else {
+		total += " · partial"
+	}
+	if s.Recursive {
+		total += " · recursive"
+	}
+	if len(s.Unresolved) > 0 {
+		total += " · unresolved " + strings.Join(s.Unresolved, ", ")
+	}
+	var frames []string
+	for _, f := range s.Frames {
+		size := "unknown"
+		if f.Bytes != nil {
+			size = fmt.Sprintf("%d B", *f.Bytes)
+		}
+		frames = append(frames, f.Name+" ("+size+" · "+cmp.Or(f.Origin, "unknown origin")+")")
+	}
+	if len(frames) > 0 {
+		total += " · " + strings.Join(frames, " → ")
+	}
+	return total
+}
+
+func inventory(r Record, renames map[string]string) (map[string]item, map[string]bool) {
+	m := map[string]item{}
+	ambiguous := map[string]bool{}
+	add := func(key string, x item) {
+		if _, ok := m[key]; ok {
+			ambiguous[key] = true
+		}
+		m[key] = x
+	}
+	for i := range r.Symbols {
+		s := &r.Symbols[i]
+		p := s.Path
+		if renames[p] != "" {
+			p = renames[p]
+		}
+		key := "sym" + Identity([]string{p, s.Scope, s.Name})
+		if !s.comparable() {
+			ambiguous[key] = true
+			continue
+		}
+		text := fmt.Sprintf("%d B · %s", s.Bytes, s.Section)
+		if s.Hash != "" {
+			text += " · " + s.Hash
+		}
+		add(key, item{"Symbol", s.Name, text, s.Path, s.Line, 0, s})
+	}
+	for _, e := range r.Entries {
+		add("e"+entryKey(e), item{e.Kind, e.Group + " / " + e.Name, e.Value + " · " + e.Handler, e.Path, e.Line, 0, nil})
+	}
+	for _, s := range r.Stacks {
+		add("stack"+stackKey(s), item{"Stack", stackKey(s), stackDescription(s), "", 0, 0, nil})
+	}
+	for _, x := range r.Issues {
+		kind, name := "Finding", x.ID
+		if x.Tool == "UBSan" {
+			kind, name = "Runtime report", "UBSan"
+		}
+		add("issue"+kind+x.ID, item{kind, name, fmt.Sprintf("%d · %s", x.Severity, x.Text), x.Path, x.Line, x.Severity, nil})
+	}
+	for _, region := range r.Regions {
+		if region.Capacity != nil {
+			add("limit"+region.Name, item{"regions", region.Name + " capacity", fmt.Sprint(*region.Capacity) + " B", "", 0, 0, nil})
+		}
+	}
+	if p := r.Package; p != nil {
+		debug := "unknown"
+		if p.Debug != nil {
+			debug = strconv.FormatBool(*p.Debug)
+		}
+		hardware := slices.Clone(p.Hardware)
+		slices.Sort(hardware)
+		add("package", item{"Package", "Hardware / debug", cmp.Or(strings.Join(hardware, ", "), "unknown") + " · " + debug + " · " + r.Integrity + " · " + r.Signature, "", 0, 0, nil})
+		add("package-digest", item{"Package", "Package SHA-256", p.Digest, "", 0, 0, nil})
+	}
+	return m, ambiguous
+}
+
+func Compare(before, after Record, renames map[string]string, budgets []Budget) Comparison {
+	return compare(before, after, renames, budgets, false)
+}
+
+// The opening report needs findings, budget decisions and a handful of
+// metrics. Build the full symbol, platform and instruction diffs on demand.
+func Overview(before, after Record, renames map[string]string, budgets []Budget) Comparison {
+	if !slices.ContainsFunc(budgets, func(b Budget) bool {
+		return b.Target == after.Build.Target && (strings.HasPrefix(b.Metric, "symbol/") || strings.HasPrefix(b.Metric, "file/"))
+	}) {
+		before.Symbols, after.Symbols = nil, nil
+	}
+	return compare(before, after, renames, budgets, true)
+}
+
+func compare(before, after Record, renames map[string]string, budgets []Budget, overview bool) Comparison {
+	c := Comparison{Baseline: before.ID}
+	if !before.Compatible(after) {
+		c.Limits = []string{"Incompatible target, configuration or analysis version"}
+		return c
+	}
+	if before.Build.Toolchain != after.Build.Toolchain || before.Build.Optimization != after.Build.Optimization {
+		c.Limits = append(c.Limits, "Toolchain or optimization changed. Size differences may come from the build.")
+	}
+	a, b := before.MetricsFor(renames), after.Metrics()
+	if overview {
+		before.Symbols, after.Symbols = nil, nil
+		before.Entries, after.Entries = nil, nil
+		before.Package, after.Package = nil, nil
+	}
+	metricKeys := slices.AppendSeq(slices.Collect(maps.Keys(a)), maps.Keys(b))
+	slices.Sort(metricKeys)
+	for _, k := range slices.Compact(metricKeys) {
+		if strings.HasPrefix(k, "symbol/") || strings.HasPrefix(k, "stack/") || overview && strings.HasPrefix(k, "file/") {
+			continue
+		}
+		v, old := a[k]
+		n, now := b[k]
+		if old != now {
+			coverage := "regions"
+			if strings.HasPrefix(k, "section/") {
+				coverage = "sections"
+			}
+			if strings.HasPrefix(k, "file/") {
+				coverage = "symbols"
+			}
+			if !old && !before.Has(coverage) || !now && !after.Has(coverage) {
+				c.Limits = append(c.Limits, "Missing measurement · "+k)
+				continue
+			}
+			d := Delta{Kind: "Bytes", Name: k, Removed: !now}
+			if old {
+				d.Before = fmt.Sprint(v)
+			} else {
+				d.After = fmt.Sprint(n)
+			}
+			c.Changes = append(c.Changes, d)
+		} else if b[k] != v {
+			c.Changes = append(c.Changes, Delta{Kind: "Bytes", Name: k, Before: strconv.FormatInt(v, 10), After: fmt.Sprintf("%d (%+d)", b[k], b[k]-v)})
+		}
+	}
+	left, dupA := inventory(before, renames)
+	right, dupB := inventory(after, nil)
+	keys := slices.AppendSeq(slices.Collect(maps.Keys(left)), maps.Keys(right))
+	slices.Sort(keys)
+	if len(dupA)+len(dupB) > 0 {
+		c.Limits = append(c.Limits, "Ambiguous symbol identities excluded from individual comparisons")
+	}
+	limited := map[string]bool{}
+	for _, k := range slices.Compact(keys) {
+		x, old := left[k]
+		y, now := right[k]
+		if dupA[k] || dupB[k] || old && now && x.value == y.value {
+			continue
+		}
+		z := y
+		if !now {
+			z = x
+		}
+		coverage := map[string]string{"Finding": "issues", "Runtime report": "ubsan", "Stack": "stacks", "Symbol": "symbols", "Package": "package"}[z.kind]
+		if coverage == "" {
+			coverage = z.kind
+		}
+		if !old && !before.Has(coverage) || !now && !after.Has(coverage) {
+			if !limited[coverage] {
+				c.Limits = append(c.Limits, "Incomplete "+coverage+" coverage. Unmatched records excluded.")
+				limited[coverage] = true
+			}
+			continue
+		}
+		delta := Delta{z.kind, z.name, x.value, y.value, z.path, z.line, !now, y.severity > x.severity}
+		if z.symbol != nil {
+			// Relinking can change thousands of byte sequences without
+			// affecting sizes. Preserve both digests for a separate list.
+			if old && now && x.symbol.Bytes == y.symbol.Bytes && x.symbol.Section == y.symbol.Section {
+				if x.symbol.Hash != "" && y.symbol.Hash != "" {
+					c.DigestChanges = append(c.DigestChanges, delta)
+				} else if !limited["digests"] {
+					c.Limits = append(c.Limits, "Missing symbol digests. Some equal-size symbols cannot be compared.")
+					limited["digests"] = true
+				}
+				continue
+			}
+			d := SymbolChange{Name: z.name, Path: z.path, Line: z.line, Scope: z.symbol.Scope, Section: z.symbol.Section}
+			if old {
+				d.Before = &x.symbol.Bytes
+				d.Change -= x.symbol.Bytes
+			}
+			if now {
+				d.After = &y.symbol.Bytes
+				d.Change += y.symbol.Bytes
+			}
+			if d.Change > 0 {
+				c.Increases = append(c.Increases, d)
+			}
+			if d.Change < 0 {
+				c.Decreases = append(c.Decreases, d)
+			}
+		}
+		c.Changes = append(c.Changes, delta)
+	}
+	slices.SortFunc(c.DigestChanges, func(a, b Delta) int {
+		return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Name, b.Name))
+	})
+	c.Increases = largestChanges(c.Increases, 1)
+	c.Decreases = largestChanges(c.Decreases, -1)
+	c.Changes = append(c.Changes, allocationRegressions(before, after)...)
+	c.Changes = append(c.Changes, checkBudgets(a, b, &before, after, budgets)...)
+	slices.SortStableFunc(c.Changes, func(x, y Delta) int {
+		if x.Regression == y.Regression {
+			return 0
+		}
+		if x.Regression {
+			return -1
+		}
+		return 1
+	})
+	return c
+}
+
+// Compare the excess, not just the size. An allocation can shrink while
+// the measured depth stays constant. A partial path cannot settle this.
+func allocationRegressions(before, after Record) []Delta {
+	type usage struct{ used, capacity int64 }
+	values := func(r Record) map[string]usage {
+		result := map[string]usage{}
+		for _, region := range r.Regions {
+			if region.Capacity != nil {
+				result[region.Space+" / "+region.Name] = usage{region.Used, *region.Capacity}
+			}
+		}
+		for _, s := range r.Stacks {
+			if depth, complete := s.Estimate(); complete && s.Allocation != nil {
+				result["Stack estimate / "+stackKey(s)] = usage{depth, *s.Allocation}
+			}
+		}
+		return result
+	}
+	a, b := values(before), values(after)
+	var out []Delta
+	for _, k := range slices.Sorted(maps.Keys(b)) {
+		x, ok := a[k]
+		y := b[k]
+		if !ok || y.used-y.capacity <= max(int64(0), x.used-x.capacity) {
+			continue
+		}
+		out = append(out, Delta{Kind: "Allocation", Name: k, Regression: true,
+			Before: fmt.Sprintf("%d / %d B", x.used, x.capacity),
+			After:  fmt.Sprintf("%d / %d B · %d B over", y.used, y.capacity, y.used-y.capacity)})
+	}
+	return out
+}
+
+func largestChanges(changes []SymbolChange, direction int64) []SymbolChange {
+	slices.SortStableFunc(changes, func(x, y SymbolChange) int {
+		if x.Change != y.Change {
+			return cmp.Compare(direction*y.Change, direction*x.Change)
+		}
+		if x.Name != y.Name {
+			return strings.Compare(x.Name, y.Name)
+		}
+		return strings.Compare(x.Path, y.Path)
+	})
+	return slices.Clone(changes[:min(8, len(changes))])
+}
+
+func CheckBudgets(before *Record, after Record, budgets []Budget) []Delta {
+	a := map[string]int64{}
+	if before != nil && before.Compatible(after) {
+		a = before.Metrics()
+	} else {
+		before = nil
+	}
+	return checkBudgets(a, after.Metrics(), before, after, budgets)
+}
+func checkBudgets(a, b map[string]int64, before *Record, after Record, budgets []Budget) []Delta {
+	var out []Delta
+	for _, rule := range budgets {
+		if rule.Target != after.Build.Target {
+			continue
+		}
+		n, ok := b[rule.Metric]
+		if !ok {
+			out = append(out, Delta{Kind: "Budget", Name: rule.Metric, After: "Metric unavailable"})
+			continue
+		}
+		if after.partialStack(rule.Metric) || before != nil && before.partialStack(rule.Metric) {
+			out = append(out, Delta{Kind: "Budget", Name: rule.Metric, After: "Partial stack estimate. Budget comparison unavailable."})
+			continue
+		}
+		add := func(label string) {
+			out = append(out, Delta{Kind: "Budget", Name: rule.Metric, Before: label, After: fmt.Sprintf("%d B", n), Regression: true})
+		}
+		if rule.Maximum != nil && n > *rule.Maximum {
+			if baseline, known := a[rule.Metric]; !known {
+				out = append(out, Delta{Kind: "Budget", Name: rule.Metric, Before: fmt.Sprintf("Limit %d B", *rule.Maximum), After: fmt.Sprintf("%d B · over budget, baseline unavailable", n)})
+			} else if n <= baseline {
+				out = append(out, Delta{Kind: "Budget", Name: rule.Metric, Before: fmt.Sprintf("%d B · limit %d B", baseline, *rule.Maximum), After: fmt.Sprintf("%d B · already over budget", n)})
+			} else {
+				add(fmt.Sprintf("Limit %d B", *rule.Maximum))
+			}
+		}
+		if rule.GrowthPercent != nil {
+			v := a[rule.Metric]
+			if v <= 0 {
+				out = append(out, Delta{Kind: "Budget", Name: rule.Metric, After: "Growth unavailable without a positive baseline"})
+			} else if 100*float64(n-v)/float64(v) > *rule.GrowthPercent {
+				add(fmt.Sprintf("Growth limit %g%% from %d B", *rule.GrowthPercent, v))
+			}
+		}
+	}
+	return out
+}
+
+func (r Record) partialStack(metric string) bool {
+	if !strings.HasPrefix(metric, "stack/") {
+		return false
+	}
+	for _, s := range r.Stacks {
+		if "stack/"+stackKey(s) == metric {
+			_, complete := s.Estimate()
+			return !complete
+		}
+	}
+	return false
+}
+
+type Point struct {
+	ID, Commit, Kind, Branch, Release, URL, Toolchain, Optimization string
+	Time                                                            int64
+	Metrics                                                         map[string]int64
+	Partial                                                         []string
+	PR                                                              int64
+}
+
+func (r Record) Point() Point {
+	b := r.Build
+	p := Point{ID: r.ID, Commit: b.Commit, Kind: b.Kind, Branch: b.Branch, Release: b.Release, URL: r.RunURL(), Toolchain: b.Toolchain, Optimization: b.Optimization, Time: b.Time.Unix(), PR: b.PR, Metrics: r.Metrics()}
+	for _, s := range r.Stacks {
+		if _, ok := s.Estimate(); !ok {
+			p.Partial = append(p.Partial, "stack/"+stackKey(s))
+		}
+	}
+	return p
+}
+func Baselines(base string, head Record, history []Point) map[string]string {
+	result := map[string]string{}
+	// History is newest first. Selection is by immutable record, never by
+	// nearest commit. A synthetic merge is a separately selectable build.
+	for _, p := range history {
+		if p.ID == head.ID || p.Kind == "merge" {
+			continue
+		}
+		pick := func(k string) {
+			if result[k] == "" {
+				result[k] = p.ID
+			}
+		}
+		if base != "" && p.Commit == base {
+			pick("Exact base")
+		}
+		if p.Kind == "main" {
+			pick("Main")
+		}
+		if p.Kind == "release" {
+			pick("Release")
+		}
+		if head.Build.PR != 0 && p.PR == head.Build.PR && p.Kind == "head" && p.Time < head.Build.Time.Unix() {
+			pick("Previous PR build")
+		}
+	}
+	return result
+}

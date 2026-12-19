@@ -23,6 +23,9 @@ func LangOf(path string) (string, string) {
 	if lang := namedLanguages[name]; lang != "" {
 		return lang, ext
 	}
+	if lang := firmwareLanguage(path); lang != "" {
+		return lang, ext
+	}
 	if lang := languages[ext]; lang != "" {
 		return lang, ext
 	}
@@ -33,6 +36,12 @@ func IconOf(path, ext string) string {
 	name := path[strings.LastIndex(path, "/")+1:]
 	if icon := namedIcons[name]; icon != "" {
 		return icon
+	}
+	if lang := firmwareLanguage(path); lang != "" {
+		if lang == "make" {
+			return "make"
+		}
+		return "settings"
 	}
 	for _, rule := range iconPaths {
 		if rule.pattern.MatchString(path) {
@@ -76,10 +85,10 @@ func KindOf(path, lang, ext string) string {
 		return "strings"
 	case assetPattern.MatchString(path):
 		return "asset"
+	case buildNames[name] || buildExtensions[ext] || firmwareLanguage(path) != "" || strings.HasPrefix(name, "requirements") || strings.HasPrefix(name, ".eslintrc"):
+		return "build"
 	case ext == "md" || ext == "markdown" || ext == "rst" || ext == "adoc" || ext == "txt" || docsPathPattern.MatchString(path) && (lang == "text" || lang == "markdown"):
 		return "docs"
-	case buildNames[name] || buildExtensions[ext] || strings.HasPrefix(name, "requirements") || strings.HasPrefix(name, ".eslintrc"):
-		return "build"
 	case lang == "shell" || lang == "powershell" || lang == "make" || (lang == "python" || lang == "js" || lang == "ruby") && scriptPathPattern.MatchString(path):
 		return "script"
 	case codeLanguages[lang]:
@@ -89,6 +98,26 @@ func KindOf(path, lang, ext string) string {
 	default:
 		return "other"
 	}
+}
+
+// Recognize firmware conventions without treating every .conf as a build file.
+func firmwareLanguage(path string) string {
+	name := path[strings.LastIndex(path, "/")+1:]
+	switch {
+	case name == "Kconfig" || strings.HasPrefix(name, "Kconfig.") || name == "defconfig" || strings.HasSuffix(name, "_defconfig"):
+		return "kconfig"
+	case name == "GNUmakefile" || name == "makefile" || strings.HasPrefix(name, "Makefile.") || strings.HasSuffix(name, ".mk") || strings.HasSuffix(name, ".mak"):
+		return "make"
+	case strings.HasSuffix(name, ".dts") || strings.HasSuffix(name, ".dtsi") || strings.HasSuffix(name, ".overlay"):
+		return "devicetree"
+	case strings.HasSuffix(name, ".ld") || strings.HasSuffix(name, ".lds") || strings.HasSuffix(name, ".ld.S") || strings.HasSuffix(name, ".lds.S"):
+		return "linker"
+	case name == "prj.conf" || name == "sysbuild.conf" || strings.HasPrefix(name, "prj_") && strings.HasSuffix(name, ".conf"):
+		return "kconfig"
+	case strings.HasSuffix(name, ".conf") && (strings.Contains("/"+path, "/boards/") || strings.Contains("/"+path, "/soc/") || strings.Contains("/"+path, "/snippets/")):
+		return "kconfig"
+	}
+	return ""
 }
 
 type Modules struct{ markers map[string]map[string]bool }
@@ -340,6 +369,7 @@ var languages = map[string]string{
 
 var namedLanguages = map[string]string{
 	"Makefile":       "make",
+	"GNUmakefile":    "make",
 	"makefile":       "make",
 	"Dockerfile":     "dockerfile",
 	"Podfile":        "ruby",
@@ -434,11 +464,11 @@ var codeLanguages = stringSet("c", "clojure", "cpp", "csharp", "css", "dart", "e
 
 var buildNames = stringSet(".editorconfig", ".swiftlint.yml", "AndroidManifest.xml", "CMakeLists.txt", "Cargo.toml", "Cartfile", "Dockerfile", "Gemfile", "Info.plist", "Makefile", "Package.swift", "Podfile", "babel.config.js", "build.gradle", "build.gradle.kts", "build.xml", "detekt.yml", "go.mod", "gradle-wrapper.properties", "gradle.properties", "libs.versions.toml", "lint.xml", "package.json", "pom.xml", "proguard-rules.pro", "pyproject.toml", "settings.gradle", "settings.gradle.kts", "setup.cfg", "setup.py", "tsconfig.json", "vite.config.ts", "webpack.config.js")
 
-var buildExtensions = stringSet("entitlements", "pbxproj", "pro", "xcconfig", "xcscheme", "xcworkspacedata")
+var buildExtensions = stringSet("cmake", "entitlements", "pbxproj", "pro", "xcconfig", "xcscheme", "xcworkspacedata")
 
 var dataLanguages = stringSet("json", "properties", "text", "toml", "xml", "yaml")
 
-var moduleMarkers = stringSet("Cargo.toml", "Package.swift", "build.gradle", "build.gradle.kts", "go.mod", "package.json", "pom.xml", "pyproject.toml", "settings.gradle", "settings.gradle.kts", "setup.py")
+var moduleMarkers = stringSet("CMakeLists.txt", "Makefile", "makefile", "GNUmakefile", "Kconfig", "Cargo.toml", "Package.swift", "build.gradle", "build.gradle.kts", "go.mod", "package.json", "pom.xml", "pyproject.toml", "settings.gradle", "settings.gradle.kts", "setup.py")
 
 var Kinds = []string{"source", "test", "build", "ci", "script", "data", "strings", "docs", "asset", "gen", "other"}
 
@@ -528,6 +558,12 @@ var extensionTypes = map[string][2]string{
 	"vim":             {"vim", "Vim script"},
 	"cmake":           {"cmake", "CMake"},
 	"mk":              {"make", "Makefile"},
+	"mak":             {"make", "Makefile"},
+	"dts":             {"settings", "Devicetree"},
+	"dtsi":            {"settings", "Devicetree include"},
+	"overlay":         {"settings", "Devicetree overlay"},
+	"ld":              {"settings", "Linker script"},
+	"lds":             {"settings", "Linker script"},
 	"wasm":            {"webassembly", "WebAssembly"},
 	"wat":             {"webassembly", "WebAssembly text"},
 	"dockerfile":      {"docker", "Dockerfile"},

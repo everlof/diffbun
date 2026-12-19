@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,16 +17,37 @@ type SummaryRow struct {
 	After  *string `json:"after,omitempty"`
 }
 type FormattedPreview struct {
-	Kind      string       `json:"kind"`
-	Title     string       `json:"title"`
-	Old       *string      `json:"old,omitempty"`
-	New       *string      `json:"new,omitempty"`
-	Rows      []SummaryRow `json:"rows,omitempty"`
-	Note      string       `json:"note,omitempty"`
-	Truncated bool         `json:"truncated,omitempty"`
+	Kind  string  `json:"kind"`
+	Title string  `json:"title"`
+	Old   *string `json:"old,omitempty"`
+	New   *string `json:"new,omitempty"`
+	// A binary file's versions, in base64, for the page to show as hex.
+	Bytes map[string]string `json:"bytes,omitempty"`
+	Rows  []SummaryRow      `json:"rows,omitempty"`
+	Note  string            `json:"note,omitempty"`
+	// Why a version isn't what its name says, as MessagePack that doesn't decode: only its bytes show.
+	Invalid   string `json:"invalid,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
+// The largest version the page shows as hex.
+const hexLimit = 512000
+
+var formattedTitles = map[string]string{"markdown": "Markdown", "json": "JSON changes", "lock": "Dependency changes", "msgpack": "MessagePack changes", "bytes": "Bytes"}
+
 func formattedKind(f *FileDiff) string {
+	switch f.Ext {
+	case "msgpack", "mpk":
+		return "msgpack"
+	}
+	// A binary file has no text to format, as a JSON file in UTF-16: one without a picture to show is shown as its
+	// bytes.
+	if f.Binary {
+		if previewMIME(f.Ext) == "" {
+			return "bytes"
+		}
+		return ""
+	}
 	switch filepath.Base(f.Path) {
 	case "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock", "uv.lock", "Package.resolved", "composer.lock":
 		return "lock"
@@ -49,8 +71,13 @@ func loadFormattedPreview(f *FileDiff, old, current []byte, budget *int) {
 	if kind == "" {
 		return
 	}
-	p := &FormattedPreview{Kind: kind, Title: map[string]string{"markdown": "Rendered Markdown", "json": "JSON changes", "lock": "Dependency changes"}[kind]}
+	p := &FormattedPreview{Kind: kind, Title: formattedTitles[kind]}
 	f.Formatted = p
+	binary := kind == "msgpack" || kind == "bytes"
+	limit, limitText := 300000, "the 300 KB formatting limit"
+	if binary {
+		limit, limitText = hexLimit, "the 512 KB limit for showing bytes"
+	}
 	if *budget <= 0 {
 		p.Note = "Preview unavailable: the report's preview budget is exhausted."
 		return
@@ -66,17 +93,32 @@ func loadFormattedPreview(f *FileDiff, old, current []byte, budget *int) {
 			}
 			return
 		}
-		if len(data) > 300000 {
-			p.Note = "Preview unavailable: source exceeds the 300 KB formatting limit."
+		if len(data) > limit {
+			p.Note = "Preview unavailable: source exceeds " + limitText + "."
 			return
 		}
 	}
 	size := len(old) + len(current)
+	if binary {
+		size = base64.StdEncoding.EncodedLen(len(old)) + base64.StdEncoding.EncodedLen(len(current))
+	}
 	if size > *budget {
 		p.Note = "Preview unavailable: the report's preview budget is exhausted."
 		return
 	}
 	*budget -= size
+	if binary {
+		p.Bytes = map[string]string{}
+		for side, data := range map[string][]byte{"old": old, "new": current} {
+			if data != nil {
+				p.Bytes[side] = base64.StdEncoding.EncodeToString(data)
+			}
+		}
+		if kind == "msgpack" {
+			msgpackChanges(p, old, current)
+		}
+		return
+	}
 	if kind == "markdown" {
 		if old != nil {
 			p.Old = stringPtr(string(old))
@@ -128,7 +170,21 @@ func loadFormattedPreview(f *FileDiff, old, current []byte, budget *int) {
 		p.Note = "After: invalid JSON; inspect the source diff."
 		return
 	}
-	jsonChanges(p, "", a, old != nil, b, current != nil, 0)
+	valueChanges(p, "", a, old != nil, b, current != nil, 0, jsonValue, func(v, _ any) string { return jsonValue(v) })
+}
+
+func msgpackChanges(p *FormattedPreview, old, current []byte) {
+	a, err := decodeMsgpack(old)
+	if err != nil {
+		p.Invalid = "Before: not MessagePack: " + err.Error() + "."
+		return
+	}
+	b, err := decodeMsgpack(current)
+	if err != nil {
+		p.Invalid = "After: not MessagePack: " + err.Error() + "."
+		return
+	}
+	valueChanges(p, "", a, old != nil, b, current != nil, 0, func(v any) string { return mpText(v, false) }, mpShow)
 }
 func parseJSON(data []byte) (any, error) {
 	if data == nil {
@@ -162,12 +218,15 @@ func unionKeys[A, B any](a map[string]A, b map[string]B) []string {
 	return result
 }
 func jsonValue(value any) string { data, _ := json.Marshal(value); return string(data) }
-func jsonChanges(p *FormattedPreview, path string, a any, aok bool, b any, bok bool, depth int) {
+
+// The rows for what changed between two values, by the path to each: text says whether two values are the same, and
+// show what a row says of one, beside the other version's.
+func valueChanges(p *FormattedPreview, path string, a any, aok bool, b any, bok bool, depth int, text func(any) string, show func(v, other any) string) {
 	if len(p.Rows) >= 1000 {
 		p.Truncated = true
 		return
 	}
-	if aok == bok && jsonValue(a) == jsonValue(b) {
+	if aok == bok && text(a) == text(b) {
 		return
 	}
 	am, amok := a.(map[string]any)
@@ -177,7 +236,7 @@ func jsonChanges(p *FormattedPreview, path string, a any, aok bool, b any, bok b
 			av, ao := am[key]
 			bv, bo := bm[key]
 			part := strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
-			jsonChanges(p, path+"/"+part, av, ao, bv, bo, depth+1)
+			valueChanges(p, path+"/"+part, av, ao, bv, bo, depth+1, text, show)
 		}
 		return
 	}
@@ -193,7 +252,7 @@ func jsonChanges(p *FormattedPreview, path string, a any, aok bool, b any, bok b
 			if bo {
 				bv = ba[i]
 			}
-			jsonChanges(p, fmt.Sprintf("%s/%d", path, i), av, ao, bv, bo, depth+1)
+			valueChanges(p, fmt.Sprintf("%s/%d", path, i), av, ao, bv, bo, depth+1, text, show)
 		}
 		return
 	}
@@ -202,10 +261,10 @@ func jsonChanges(p *FormattedPreview, path string, a any, aok bool, b any, bok b
 		row.Path = "$"
 	}
 	if aok {
-		row.Before = stringPtr(jsonValue(a))
+		row.Before = stringPtr(show(a, b))
 	}
 	if bok {
-		row.After = stringPtr(jsonValue(b))
+		row.After = stringPtr(show(b, a))
 	}
 	p.Rows = append(p.Rows, row)
 }

@@ -53,7 +53,11 @@ func (idx *callIndex) candidates(targets map[impactKey]*impactResult, langs map[
 	seen := map[string]bool{}
 	var paths []string
 	for target := range targets {
-		for _, path := range idx.paths[callName(target.name, target.scope)] {
+		scope := target.scope
+		if target.lang == "c" {
+			scope = ""
+		}
+		for _, path := range idx.paths[callName(target.name, scope)] {
 			lang, _ := LangOf(path)
 			if analyzers.CallFamily(lang) == target.lang && !seen[path] {
 				paths = append(paths, path)

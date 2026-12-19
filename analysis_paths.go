@@ -44,6 +44,9 @@ func traceCallers(src *Source, files []*FileDiff, first impactResult, done <-cha
 			if first.target.lang == "go" {
 				scope = ""
 			}
+			if first.target.lang == "c" && site.caller.FileLocal {
+				scope = site.Path
+			}
 			return impactKey{analyzers.CallFamily(first.target.lang), site.caller.Name, scope}
 		}
 		for _, c := range layer {

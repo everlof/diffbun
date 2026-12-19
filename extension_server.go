@@ -17,7 +17,18 @@ import (
 )
 
 const ExtensionPort = 7716
+
+// The Chrome extension's ID comes from the key in its manifest. Safari gives the extension an address of its own, a new
+// one each time it starts, so from Safari it is known only by the scheme.
 const ExtensionOrigin = "chrome-extension://oapemilbnnlfkmoipbcljnffpjhmjbdi"
+const safariExtensionScheme = "safari-web-extension://"
+
+// fromExtension says whether a request comes from the browser extension's own pages, in Chrome or in Safari. A website
+// can't send either origin.
+func fromExtension(origin string) bool {
+	id, safari := strings.CutPrefix(origin, safariExtensionScheme)
+	return origin == ExtensionOrigin || safari && id != ""
+}
 
 type extensionEntry struct {
 	ready  chan struct{}
@@ -66,7 +77,7 @@ func (s *ExtensionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.waitForBrowserMessage(w, r)
 		return
 	}
-	if origin != ExtensionOrigin {
+	if !fromExtension(origin) {
 		serverError(w, 403, errors.New("only the browser extension may open reports"))
 		return
 	}

@@ -348,11 +348,14 @@ func boundedSeconds(v any, def, low, high float64) (time.Duration, error) {
 	return time.Duration(min(high, max(low, n)) * float64(time.Second)), nil
 }
 
+// extensionAncestors lets the browser extension's page show the report in a frame, in Chrome and in Safari.
+const extensionAncestors = "frame-ancestors chrome-extension: safari-web-extension:"
+
 func reportHeaders(w http.ResponseWriter, extensionFrame bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if extensionFrame {
-		w.Header().Set("Content-Security-Policy", "frame-ancestors chrome-extension:")
+		w.Header().Set("Content-Security-Policy", extensionAncestors)
 	} else {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
@@ -488,7 +491,8 @@ func (s *LensServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
-	if (r.Method == http.MethodGet && (r.URL.Path == "/api/analysis" || r.URL.Path == "/api/analysis/context" || r.URL.Path == "/api/analysis/symbols")) ||
+	if (r.Method == http.MethodGet || r.Method == http.MethodPost) && r.URL.Path == "/api/analysis/firmware" ||
+		(r.Method == http.MethodGet && (r.URL.Path == "/api/analysis" || r.URL.Path == "/api/analysis/context" || r.URL.Path == "/api/analysis/symbols")) ||
 		(r.Method == http.MethodPost && (r.URL.Path == "/api/analysis/run" || r.URL.Path == "/api/analysis/access")) {
 		s.serveAnalysis(w, r)
 		return

@@ -34,7 +34,9 @@ Show
                        hideWhitespace (fold spacing-only edits), showWhitespace (visible spaces and tabs), wrap,
                        nums (score numbers), heat strip|full|off, theme auto|light|dark, source auto|ai|heur|blend,
                        group tree|module|kind|ext|commit|none, sort path|risk|size, onlyFocus, hideViewed,
-                       overview, chat
+                       jsonView table|tree|raw, markdownView rendered|raw, lockView table|raw,
+                       msgpackView table|tree|hex (how a JSON, Markdown, lock or MessagePack file shows above
+                       its diff; raw is the diff alone, hex the bytes), overview, chat
 
 Move
   {"do": "goto", "path": "B.kt", "line": 12}    or {"do": "goto", "to": "next|prev|top|next_file|prev_file"}

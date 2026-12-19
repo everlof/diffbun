@@ -1194,3 +1194,81 @@ test('removed null guards link a concrete input to possible caller paths', {time
   assert.doesNotMatch(await body.innerText(), /Unrelated|Another/);
   assert.match(await body.innerText(), /each confirmed by the Go type check/);
 });
+
+test('C inspector shares parsed APIs, keeps static scope and separates indirect calls', {timeout: 60000}, async t => {
+  const page = await behaviorFixture(t, async (repo, before) => {
+    await mkdir(path.join(repo, 'include'), {recursive: true});
+    await mkdir(path.join(repo, 'tests'), {recursive: true});
+    await writeFile(path.join(repo, 'include/common.h'), '#define UNIT_RATE 2\n');
+    await writeFile(path.join(repo, 'include/api.h'), '#include <common.h>\n#define RATE ' + (before ? 10 : 20) + '\n' +
+      'typedef int (*completion_t)(int value);\nint read_value(' + (before ? 'int' : 'long') + ' count);\n');
+    await writeFile(path.join(repo, 'device.c'), '#include <api.h>\n' +
+      'static int helper(void) { return 1; }\n' +
+      'int read_value(' + (before ? 'int' : 'long') + ' count) { return count * UNIT_RATE; }\n' +
+      'int run(int (*callback)(int)) {\n' +
+      '    completion_t saved = read_value;\n' +
+      '    return callback(1) + helper() + read_value(RATE + ' + (before ? 0 : 1) + ');\n}\n');
+    await writeFile(path.join(repo, 'other.c'), 'static int helper(void) { return ' + (before ? 2 : 3) + '; }\nint unrelated(void) { return helper(); }\n');
+    await writeFile(path.join(repo, 'tests/test_device.c'), '#include <api.h>\nint test_read(void) { return read_value(1); }\n');
+  });
+  if (!page) return;
+  const panel = page.locator('#symbol-dialog');
+  const card = page.locator('.file').filter({has: page.locator('.path[title="device.c"]')});
+  const open = async (name, side = 'a') => {
+    await card.locator('.r.' + side + ' .cd, .r2 .cd.' + side).getByText(name, {exact: true}).last()
+      .click({modifiers: ['ControlOrMeta'], timeout: 5000});
+    await panel.locator('.symbol-location').waitFor({timeout: 5000});
+  };
+  await open('read_value');
+  assert.match(await panel.locator('.symbol-location').innerText(), /Declaration · device.c:3/);
+  assert.equal(await panel.locator('.symbol-method').innerText(), 'C syntax');
+  assert.match(await panel.locator('.symbol-method').getAttribute('title'), /target types unresolved/);
+  await panel.locator('[data-group="Callers"]').click();
+  assert.match(await panel.locator('.symbol-row').innerText(), /run/);
+  assert.doesNotMatch(await panel.locator('.symbol-row').innerText(), /unrelated/);
+  await panel.locator('[data-group="Function references"]').click();
+  assert.match(await panel.locator('.symbol-row').innerText(), /saved = read_value/);
+  await panel.locator('[data-group="Tests"]').click();
+  assert.match(await panel.locator('.symbol-row').innerText(), /test_read/);
+  await panel.locator('.symbol-name').filter({hasText: /^UNIT_RATE$/}).click();
+  await panel.locator('.symbol-location').filter({hasText: 'Declaration · common.h:1'}).waitFor({timeout: 3000});
+  assert.match(await panel.locator('.symbol-info').innerText(), /UNIT_RATE 2/);
+  await page.keyboard.press('Escape');
+  await open('helper');
+  await panel.locator('[data-group="Callers"]').click();
+  assert.equal(await panel.locator('.symbol-row').count(), 1);
+  assert.match(await panel.locator('.symbol-row').innerText(), /run/);
+  await page.keyboard.press('Escape');
+  await open('callback');
+  await panel.locator('[data-group="Indirect calls"]').click();
+  assert.match(await panel.locator('.symbol-row').innerText(), /callback\(1\)/);
+  assert.equal(await panel.locator('[data-group="Callers"]').count(), 0);
+  await page.keyboard.press('Escape');
+  for (const [side, rate] of [['a', 20], ['d', 10]]) {
+    await open('RATE', side);
+    assert.match(await panel.locator('.symbol-location').innerText(), /Declaration · api.h:2/);
+    assert.match(await panel.locator('.symbol-info').innerText(), new RegExp('RATE ' + rate));
+    await page.keyboard.press('Escape');
+  }
+  await page.keyboard.press('Shift+V');
+  await page.locator('#visual-views [data-view="api"]').click();
+  assert.equal(await page.locator('.vis-decl').count(), 3);
+  assert.match(await page.locator('#visual-body').innerText(), /read_value/);
+  assert.match(await page.locator('#visual-body').innerText(), /RATE/);
+  assert.doesNotMatch(await page.locator('.vis-code').innerText(), /helper/);
+  await page.locator('#visual-views [data-view="graph"]').click();
+  assert.equal(await page.locator('#map-graph .map-wires > path').count(), 1, 'angle include links changed C files');
+  await page.keyboard.press('Escape');
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(theme => lens.run({do: 'set', theme}), theme);
+    await open('RATE');
+    await settled(page);
+    assert.ok(await panel.locator('.symbol-target').isVisible());
+    await page.keyboard.press('Escape');
+  }
+  await page.setViewportSize({width: 390, height: 844});
+  await open('RATE');
+  assert.ok(await panel.locator('.symbol-target').isVisible());
+  await settled(page);
+  assert.ok(await panel.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
+});

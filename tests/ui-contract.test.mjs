@@ -32,6 +32,8 @@ before(async () => {
     }
   };
   const lines = (edits = {}) => Array.from({ length: 80 }, (_, i) => edits[i] ?? `export const value${i} = ${i};`).join('\n') + '\n';
+  const state = retries => Buffer.concat([Buffer.from('82a3706164c50190', 'hex'), Buffer.from(Array.from({ length: 400 }, (_, i) => i & 255)),
+    Buffer.from('a772657472696573', 'hex'), Buffer.from([retries])]);
   const svg = fill => `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="24" fill="${fill}"/></svg>\n`;
   await mkdir(repo);
   await git('init', '-q', '-b', 'main');
@@ -41,6 +43,8 @@ before(async () => {
     'docs/icon.svg': svg('red'),
     'docs/notes.md': '# Notes\n\nFirst.\n',
     'config.json': '{"retries": 2}\n',
+    // {"pad": <400 bytes>, "retries": 2}
+    'data/state.msgpack': state(2),
   });
   await git('add', '-A');
   await git('-c', 'user.name=UI Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Base');
@@ -51,6 +55,7 @@ before(async () => {
     'docs/icon.svg': svg('blue'),
     'docs/notes.md': '# Notes\n\nFirst.\n\nSecond.\n',
     'config.json': '{"retries": 3}\n',
+    'data/state.msgpack': state(3),
   });
   const output = path.join(folder, 'ui.html');
   await runLens(['--repo', repo, '--worktree', '--no-gh', '--no-open', '--top', '0', '-o', output],
@@ -115,7 +120,7 @@ test('the toolbar keeps to one row, dropping its words before it wraps', { timeo
 test('the top bar has the title, what is said of the change under it, and only buttons at the right', { timeout: 30_000 }, async t => {
   if (unavailable) return t.skip(unavailable);
   const page = await newPage(browser, report, t);
-  assert.match(await page.locator('.top-sub').innerText(), /6 files\s*\+\d+ −\d+$/);
+  assert.match(await page.locator('.top-sub').innerText(), /7 files\s*\+\d+ −\d+$/);
   const others = await page.locator('.top-actions').evaluate(el => [...el.querySelectorAll('*')]
     .filter(x => x.getClientRects().length && x.textContent.trim() && !x.closest('button, [popover]') && !x.matches('.tog-group')).map(x => x.outerHTML.slice(0, 90)));
   assert.deepEqual(others, [], 'see AGENTS.md: what is said of the change goes under the title');
@@ -221,6 +226,39 @@ test('type comes in five sizes', { timeout: 30_000 }, async t => {
     return [...out];
   }, SIZES);
   assert.deepEqual(drawn, []);
+});
+
+test('a file\'s preview switches views in place, with the controls and type of the rest', { timeout: 30_000 }, async t => {
+  if (unavailable) return t.skip(unavailable);
+  const page = await newPage(browser, report, t);
+  // In path order, other files follow these two: the last file can't keep its place as it gets shorter, with the page
+  // at its end.
+  await page.evaluate(() => lens.run({ do: 'set', group: 'none', sort: 'path' }));
+  for (const [file, views] of [['config.json', ['Tree', 'Raw', 'Table']], ['data/state.msgpack', ['Tree', 'Hex', 'Table']]]) {
+    const id = await page.evaluate(file => { const f = lens.files.find(f => f.path === file); lens.goFile(f); return f.i; }, file);
+    const card = page.locator(`#file-${id}`);
+    await card.locator('.formatted-diff').waitFor();
+    for (const view of views) {
+      const top = await card.evaluate(el => Math.round(el.getBoundingClientRect().top));
+      await card.getByRole('button', { name: view, exact: true }).click();
+      assert.equal(await card.evaluate(el => Math.round(el.getBoundingClientRect().top)), top, `${file}: ${view} keeps the file where it was`);
+      const wrong = await card.locator('.formatted-diff').evaluate((panel, { sizes, unboxed }) => {
+        const out = [];
+        for (const el of panel.querySelectorAll('button')) {
+          const height = Math.round(el.getBoundingClientRect().height);
+          if (!el.matches(unboxed) && height !== 24) out.push(`${el.outerHTML.slice(0, 70)}: ${height}px`);
+        }
+        const walker = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const size = parseFloat(getComputedStyle(node.parentElement).fontSize);
+          if (node.textContent.trim() && !sizes.includes(size)) out.push(`${node.parentElement.outerHTML.slice(0, 70)}: ${size}px`);
+        }
+        return out;
+      }, { sizes: SIZES, unboxed: UNBOXED });
+      assert.deepEqual(wrong, [], `${file}, ${view}: see AGENTS.md, sizes come from the tokens`);
+      if (view === 'Hex') assert.equal(await card.locator('.hx-fold').count(), 1, 'what didn\'t change is folded');
+    }
+  }
 });
 
 test('text colours are readable in both themes', async t => {

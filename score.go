@@ -359,6 +359,9 @@ func (input *signalInput) matches(pattern *signalPattern) bool {
 }
 
 func isComment(s, lang string) bool {
+	if cLanguage(lang) {
+		return strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/*")
+	}
 	if slashComments[lang] && (strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/*") || strings.HasPrefix(s, "*")) {
 		return !strings.HasPrefix(s, "*=")
 	}
@@ -401,15 +404,17 @@ func signalText(s string) string {
 
 type textSignal struct {
 	gain    float64
-	reasons [16]uint8
+	reasons [32]uint8
 	count   uint8
 	fixed   int8 // -1 means the file's base and weight determine the score.
 	capped  bool
 }
 
 func (signal *textSignal) addReason(reason int) {
-	signal.reasons[signal.count] = uint8(reason)
-	signal.count++
+	if int(signal.count) < len(signal.reasons) {
+		signal.reasons[signal.count] = uint8(reason)
+		signal.count++
+	}
 }
 
 type signalClass struct{ kind, lang string }
@@ -467,7 +472,7 @@ func signalsForText(s, kind, lang string) textSignal {
 		input = signalInput{text: stringResourcePattern.ReplaceAllLiteralString(s, "R.string._")}
 	}
 	input.scan = true
-	if input.matches(logPattern) {
+	if input.matches(logPattern) || cLanguage(lang) && input.matches(cLogPattern) {
 		return fixed(10, 19)
 	}
 	var top [3]int
@@ -491,8 +496,17 @@ func signalsForText(s, kind, lang string) textSignal {
 	if kind == "build" || kind == "ci" {
 		apply(configRules)
 		apply(codeRules[:3])
+		if firmwareScoring(lang) {
+			apply(firmwareRules)
+		}
 	} else {
 		apply(codeRules)
+		if cLanguage(lang) {
+			apply(cRules)
+			if !input.matches(codeRules[0].pattern) && !input.matches(codeRules[1].pattern) && input.matches(cSignaturePattern) {
+				apply([]scoreRule{{cSignaturePattern, 18, 9}})
+			}
+		}
 	}
 	topSum := top[0] + top[1] + top[2]
 	result.gain = float64(topSum) + 0.3*float64(total-topSum)
@@ -607,6 +621,12 @@ func scoreFile(job *scoringFile, cache *signalCache) {
 				continue
 			}
 			s := strings.TrimFunc(line.Text, isTextSpace)
+			if cLanguage(f.Lang) && s != "" {
+				s = line.Detail.cCode
+				if s == "" {
+					s = "/* " + line.Text
+				}
+			}
 			score := float64(0)
 			var reasons [32]uint8
 			reasonCount := 0
@@ -641,7 +661,7 @@ func scoreFile(job *scoringFile, cache *signalCache) {
 					}
 				}
 			}
-			if move := line.Detail.Move; move != nil && !move.Edited && f.Kind != "gen" && f.Kind != "asset" {
+			if move := line.Detail.Move; move != nil && !move.Edited && !line.Detail.contextChanged && f.Kind != "gen" && f.Kind != "asset" {
 				score, reasons[0], reasonCount = min(score, 10), 15, 1
 			} else if line.T == 2 && score >= 25 {
 				score += 6
@@ -652,6 +672,11 @@ func scoreFile(job *scoringFile, cache *signalCache) {
 			if move := line.Detail.Move; move != nil && move.Edited && f.Kind != "gen" && f.Kind != "asset" && reasons[0] != 18 {
 				score = max(score, 55)
 				reasons[reasonCount] = 24
+				reasonCount++
+			}
+			if line.Detail.contextChanged && score > 10 && f.Kind != "gen" && f.Kind != "asset" && reasons[0] != 18 {
+				score = max(score, 55)
+				reasons[reasonCount] = 25
 				reasonCount++
 			}
 			*value = max(0, min(100, int(math.RoundToEven(score))))
@@ -832,7 +857,7 @@ type scoreRule struct {
 	reason  int
 }
 
-var Reasons = []string{"control flow", "condition", "error handling", "concurrency", "state & persistence", "null safety", "timing & numbers", "security & privacy", "API surface", "signature", "wiring", "lifecycle", "removed logic", "TODO", "config", "moved", "whitespace", "comment", "import", "logging", "layout & style", "copy text", "generated", "test", "moved with edits"}
+var Reasons = []string{"control flow", "condition", "error handling", "concurrency", "state & persistence", "null safety", "timing & numbers", "security & privacy", "API surface", "signature", "wiring", "lifecycle", "removed logic", "TODO", "config", "moved", "whitespace", "comment", "import", "logging", "layout & style", "copy text", "generated", "test", "moved with edits", "review context", "memory access", "preprocessor"}
 
 var codeRules = []scoreRule{
 	{compileSignalPattern("\\b(if|else|when|switch|case|guard|match|elif|unless|default)\\b"), 14, 0},
@@ -865,9 +890,9 @@ var lowRules = []scoreRule{
 	{compileSignalPattern("(\\.padding\\(|\\.frame\\(|\\.font\\(|\\.foreground(Color|Style)\\(|\\.background\\(|\\.opacity\\(|cornerRadius|\\.offset\\(|Spacer\\(|\\.spacing|Modifier\\.|\\.size\\(|\\d+\\.dp\\b|\\d+\\.sp\\b|CGFloat\\(|UIEdgeInsets|alignment:|\\.shadow\\(|lineHeight|letterSpacing)"), -8, 20},
 }
 
-var slashComments = stringSet("c", "cpp", "csharp", "css", "dart", "go", "groovy", "java", "js", "json", "kotlin", "objc", "pbxproj", "php", "proto", "rust", "scala", "solidity", "strings", "swift", "ts", "zig", "fsharp")
+var slashComments = stringSet("devicetree", "linker", "c", "cpp", "csharp", "css", "dart", "go", "groovy", "java", "js", "json", "kotlin", "objc", "pbxproj", "php", "proto", "rust", "scala", "solidity", "strings", "swift", "ts", "zig", "fsharp")
 
-var hashComments = stringSet("cmake", "dockerfile", "elixir", "julia", "make", "perl", "powershell", "properties", "python", "r", "ruby", "shell", "toml", "yaml")
+var hashComments = stringSet("kconfig", "cmake", "dockerfile", "elixir", "julia", "make", "perl", "powershell", "properties", "python", "r", "ruby", "shell", "toml", "yaml")
 
 // Languages with a mark of their own.
 var lineComments = map[string]string{"sql": "--", "lua": "--", "haskell": "--", "clojure": ";", "erlang": "%", "ocaml": "(*"}

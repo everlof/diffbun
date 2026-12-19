@@ -28,10 +28,12 @@ with the agent beside it to answer your questions.
   before and after the change to settle a question.
 - **The whole pull request.** The description, reviewers, checks and conversation are there, and you comment, review
   and merge from the page.
-- **In place of GitHub's page.** With [the Chrome extension](#the-chrome-extension), a pull request you click on GitHub
-  opens in diffbun, in the same tab.
+- **In place of GitHub's page.** With [the browser extension](#the-browser-extension), a pull request you click on
+  GitHub opens in diffbun, in the same tab.
 - **More than text.** Images, PDFs and diagrams are compared before and after. A map shows which changed files use
   each other.
+- **[C and firmware](docs/c-firmware-roadmap.md).** Follow declarations through headers, see changes to public
+  APIs and compare firmware builds. Check which revision each image came from before comparing memory use.
 - **What the diff doesn't say.** Who calls the function that changed, which tests touch it, and who gained access
   when a workflow, an IAM policy or a security rule was edited.
 
@@ -72,7 +74,7 @@ Its AGENTS.md says how. Then open https://github.com/vitejs/vite/pull/21767 with
 show me the changes that matter most, and stay in its chat to answer my questions.
 ```
 
-### The Chrome extension
+### The browser extension
 
 With it, the pull requests you click on GitHub open in diffbun instead of GitHub's own page, and **Back** takes you to
 the list again. It reads GitHub through your `gh`, so private repositories work too.
@@ -82,16 +84,23 @@ the list again. It reads GitHub through your `gh`, so private repositories work 
    ```sh
    ~/.diffbun/install-extension-companion.sh
    ```
-2. Open `chrome://extensions` and turn on **Developer mode**.
-3. Choose **Load unpacked**, press <kbd>⌘⇧G</kbd> and enter `~/.diffbun/extension`. Chrome lists it as Review Lens.
+2. Add the extension to your browser. Its folder is hidden, so when you're asked for it, press <kbd>⌘⇧G</kbd> and
+   enter `~/.diffbun/extension`.
+   - **Chrome:** open `chrome://extensions`, turn on **Developer mode** and choose **Load unpacked**. Chrome lists it
+     as Review Lens.
+   - **Safari:** turn on **Show features for web developers** in **Settings → Advanced**. Then, in **Settings →
+     Developer**, turn on **Allow unsigned extensions** and choose **Add Temporary Extension…**. Safari forgets both
+     when it quits, and the extension after a day, so add it again then.
 
-Every page links to the original on GitHub, and the extension's button in Chrome's toolbar turns it off.
+Every page links to the original on GitHub, and the extension's button in the browser's toolbar turns it off.
 
 ## Where your code goes
 
 - The page is made on your computer and served to it alone, on `127.0.0.1`. diffbun has no account and no server, and
   it sends no statistics.
 - GitHub is read and written with your own `gh`. Comments, reviews and merges go there when you press the button.
+- Firmware review can read build artifacts from GitHub Actions. Local summaries can include file paths, symbol names
+  and source locations. Saved HTML contains the reviewed code. Share it only with people allowed to read that code.
 - An agent in the chat reads the code as it does elsewhere, through its own provider.
 - Two kinds of AI scoring are off until you ask for them. `--ai` sends the changed code to Anthropic, and `--jev` and
   `find` send it to TypeSafe. Both use your own API key and cost money. With `TYPESAFE_API_KEY` set, TypeSafe's Jev
@@ -108,13 +117,17 @@ agent's test runs happen in is macOS's own.
 git -C ~/.diffbun pull && ~/.diffbun/install.sh
 ```
 
+With the browser extension, run `~/.diffbun/install-extension-companion.sh` in place of `install.sh`, so that its
+server starts again with the update.
+
 To take it away, delete these. The last one holds your notes, drafts and chats.
 
 ```sh
 rm -rf ~/.diffbun ~/.local/bin/review-lens ~/.cache/review-lens
 ```
 
-With the Chrome extension, stop its server first, and remove the extension in `chrome://extensions`:
+With the browser extension, stop its server first, and remove the extension in `chrome://extensions` (Safari removes
+it by itself):
 
 ```sh
 launchctl bootout gui/$(id -u)/com.review-lens.extension-server

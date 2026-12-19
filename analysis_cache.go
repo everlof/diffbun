@@ -69,7 +69,7 @@ func newFactStore(src *Source) factStore {
 	if src.Repo == nil || src.Repo.Home == "" {
 		return ""
 	}
-	return factStore(filepath.Join(CacheDir(), "analysis", "v10", shortHash(src.Repo.Home)))
+	return factStore(filepath.Join(CacheDir(), "analysis", "v13", shortHash(src.Repo.Home)))
 }
 
 type blobFacts struct {
@@ -106,27 +106,25 @@ func readAnalysisJSON(path string, limit int64, dst any) bool {
 	return err == nil && int64(len(data)) <= limit && json.Unmarshal(data, dst) == nil
 }
 
-func writeAnalysisJSON(path string, limit int, value any) {
+func writeAnalysisJSON(path string, limit int, value any) bool {
 	if path == "" {
-		return
+		return false
 	}
 	data, err := json.Marshal(value)
 	if err != nil || len(data) > limit {
-		return
+		return false
 	}
 	dir := filepath.Dir(path)
 	if os.MkdirAll(dir, 0700) != nil {
-		return
+		return false
 	}
 	f, err := os.CreateTemp(dir, ".analysis-*")
 	if err != nil {
-		return
+		return false
 	}
 	defer os.Remove(f.Name())
 	_, err = f.Write(data)
-	if f.Close() == nil && err == nil {
-		_ = os.Rename(f.Name(), path)
-	}
+	return f.Close() == nil && err == nil && os.Rename(f.Name(), path) == nil
 }
 
 const maxFactBytes = 2 << 20
