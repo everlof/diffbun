@@ -140,7 +140,7 @@ func ReadFolder(ctx context.Context, data []byte, b Build, o Options) ([]Record,
 	b.Adapter = "build-folder/2"
 	b.Toolchain = "GCC " + meta.Compiler
 	b.Optimization = "unknown"
-	b.Analyzer = "elf/1"
+	b.Analyzer = ELFAnalyzer
 	b.RevisionHint = meta.Commit
 	b.Revision = &FolderRevision{}
 	if !commit.MatchString(meta.Commit) || meta.Commit != b.Commit {
@@ -196,7 +196,7 @@ func ReadFolder(ctx context.Context, data []byte, b Build, o Options) ([]Record,
 		} else if b.Kind == "merge" {
 			r.Limits = append(r.Limits, "This image was built from the PR merge commit. Excluded from head annotations and exact PR comparisons.")
 		}
-		r.Limits = append(r.Limits, "Compiler settings incomplete. No stack, platform or package report supplied.")
+		r.Limits = append(r.Limits, "Compiler settings incomplete. No separate platform or package report supplied.")
 		for name, m := range sizes[component] {
 			if m.Used == nil || m.Total == nil || !bytesOK(*m.Used) || !bytesOK(*m.Total) || m.Free != nil && *m.Total-*m.Used != *m.Free {
 				return nil, bad

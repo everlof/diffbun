@@ -203,8 +203,76 @@ The reader links functions to exact entry addresses in relative source paths
 from uncompressed DWARF 2–4 line tables with 32-bit unit lengths, a single
 operation per instruction and a static file table. It skips uncertain mappings.
 An absent symbol table and missing debug locations are separate coverage limits.
-Board memory regions, stack paths, linker registries and protocols require
-producer evidence.
+Board memory regions, RTOS-specific task tables and protocols require producer
+evidence.
+
+### Analyze an ELF directly
+
+Run `review-lens elf build/radio.elf` from the repository. With no explicit
+`--base` or saved baseline, the CLI checks the same path under the working
+directory at the local tip of the default branch. It reads a compatible Git
+blob without fetching files or changing the checkout. The comparison records
+the branch and commit and follows a new tip on the next invocation.
+For untracked build outputs, supply a reference image or save a baseline.
+
+Run these commands from the same directory. Use one target name per board,
+component and build configuration. The first command pins the reference.
+The next uses it automatically. An explicit file comparison leaves the pin
+unchanged.
+
+```sh
+review-lens elf --target radio --task receive:1024 --save-baseline main.elf
+review-lens elf --target radio --task receive:1024 feature.elf
+review-lens elf --base release.elf feature.elf
+review-lens elf --json feature.elf
+review-lens elf --target radio --task receive:1024 --clear-baseline feature.elf
+```
+
+Without `--target`, the file name is the target. Repeat `--task` to declare
+entry symbols. The allocation after the symbol is optional and in bytes.
+The CLI scopes saved summaries to the working directory, target, architecture,
+ELF flags, task names and analysis version. A different allocation for the same
+entry remains comparable. Text mode checks the file digest before reusing a
+compact result. It skips source attribution, symbol hashes and storage of
+graph nodes. The saved CLI comparison covers stack paths, findings, section
+totals and detected table entries. Use `--json` for the current graph and
+symbols. An edge's `To` indexes `Nodes` from zero and `Live` gives the
+caller's reserved bytes at that call.
+
+In a local review, put files such as `radio.main.firmware.elf` and
+`radio.feature.firmware.elf` in `REVIEW_LENS_FIRMWARE`. The part before the
+first dot identifies the target. Keep different configurations under different
+target names. These files are local observations at import time. A file name
+cannot establish a Git commit, release or workflow run. Choose **Builds** and
+select a comparison under **Changes**. Use portable archives or native build
+folders for automatic revision matching. The CLI and review have separate pins.
+
+### Reading a stack estimate
+
+The Go reader decodes common Thumb and Thumb-2 instructions and RV32 and RV64
+instructions including compressed forms. It follows reachable branches within
+sized function symbols. It resolves direct calls by address and uses the stack
+still reserved at each transfer. A tail call can reuse the caller's frame.
+The reader computes shared subpaths once. **Explore calls and frames** filters
+the graph by function name. Frame evidence shows the selected deepest path.
+
+Roots include `main`, names such as `timer_IRQHandler`, `worker_task` and
+`worker_thread`, and exact pointers in recognized interrupt vectors. Registry
+evidence includes init arrays, named registry sections and tables bounded by
+paired `__start_*` and `__stop_*` symbols. This infers possible entries from
+names and addresses. It cannot infer arbitrary record layouts. A portable
+report can supply explicit `Roots` alongside `firmware.elf`, for example
+`[{"Context":"task","Name":"receiver","Entry":"receive","Allocation":1024}]`.
+Contexts are `task`, `system` and `interrupt`. A reported stack with the same
+context and name takes precedence.
+
+Recursion, unresolved calls or jumps, inconsistent stack heights, unsupported
+stack adjustments and analysis limits can leave partial estimates. Stripped
+symbols can hide whole paths. The decoder handles a subset of instructions.
+Even a complete static path excludes hardware exception frames, interrupt
+nesting and scheduler overhead. It cannot establish runtime stack safety.
+Limits include 16,000 function symbols, 65,536 direct edges, 256 stack paths
+and 4,096 frames across paths. No ELF code is run.
 
 ### Existing build folders and local catalogs
 
@@ -336,8 +404,36 @@ for PR builds, `Branch` for main builds and `Release` for releases.
 
 ## 6. Baselines and history
 
-The default is the exact reviewed base or merge base. A nearby build is never
-substituted. Main, the latest compatible release and the previous build of the
+**Changes** and the sidebar default to the newest available compatible build
+from the repository’s default branch. **Builds** marks it **Default**. The
+reader uses the local origin’s HEAD or GitHub’s default branch when available.
+It can also recognize conventional local branches and declared main builds.
+A PR targeting another branch still uses the repository’s default branch.
+CI discovery looks for a successful push after finding the reviewed target,
+within the automatic download budget. The reviewed base remains selectable.
+If a compatible default branch build is unavailable, the viewer falls back
+to the exact reviewed base or verified merge base. With neither, findings
+remain uncompared.
+
+Use **Builds → Save as baseline** to remember a known build locally. A
+compatible saved baseline takes priority in **Changes** and the sidebar.
+**Replace saved baseline** updates it explicitly. **Clear baseline** returns
+to automatic selection. Synthetic merges cannot be saved as baselines.
+The snapshot stays independent of the recent history window and survives
+artifact replacement. It is stored under the repository cache in `baselines/`
+with access limited to the local user. Clearing the cache removes it.
+
+**Findings** groups producer diagnostics, runtime reports, native stack
+findings, allocation overruns and absolute budget overruns by comparison status. A finding that **Regressions** or
+**Other changes** lists appears only there. Stable tool and issue IDs survive line changes.
+For an imported UBSan log, a unique matching diagnostic in the same file can
+also follow a line move or an established Git rename. **Existing** keeps
+known findings visible. **New** and **Worsened** count as regressions.
+**Improved** records lower severity. **Resolved** requires comparable coverage
+on the current build. **Uncompared** includes first runs and unmatched findings
+without coverage. A missing task symbol cannot establish a fix.
+
+Main, the latest compatible release and the previous build of the
 same PR appear separately when available. Choose another compatible build under
 **Changes**. Select a different board or component under **Builds**. Default
 comparisons match the repository, board, component, variant, configuration,

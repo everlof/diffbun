@@ -292,16 +292,6 @@ func (scanner signalScanner) candidates(text string) uint32 {
 	return bits
 }
 
-var scoringScanner = func() signalScanner {
-	patterns := []*signalPattern{logPattern, stringOnlyPattern, annotationPattern}
-	for _, rules := range [][]scoreRule{codeRules, configRules, lowRules} {
-		for _, rule := range rules {
-			patterns = append(patterns, rule.pattern)
-		}
-	}
-	return newSignalScanner(patterns)
-}()
-
 type signalInput struct {
 	text, folded  string
 	hasFolded     bool
@@ -317,7 +307,7 @@ func (pattern *signalPattern) MatchString(s string) bool {
 func (input *signalInput) matches(pattern *signalPattern) bool {
 	if input.scan && pattern.bit != 0 {
 		if !input.scanned {
-			input.possible = scoringScanner.candidates(input.text)
+			input.possible = sourceSignals().scanner.candidates(input.text)
 			input.scanned = true
 		}
 		if input.possible&pattern.bit == 0 {
@@ -471,8 +461,9 @@ func signalsForText(s, kind, lang string) textSignal {
 	if strings.Contains(s, "R.string") || strings.Contains(s, "Res.string") || strings.Contains(s, ".plurals.") {
 		input = signalInput{text: stringResourcePattern.ReplaceAllLiteralString(s, "R.string._")}
 	}
+	rules := sourceSignals()
 	input.scan = true
-	if input.matches(logPattern) || cLanguage(lang) && input.matches(cLogPattern) {
+	if input.matches(rules.log) || cLanguage(lang) && input.matches(cLogPattern) {
 		return fixed(10, 19)
 	}
 	var top [3]int
@@ -494,33 +485,33 @@ func signalsForText(s, kind, lang string) textSignal {
 		}
 	}
 	if kind == "build" || kind == "ci" {
-		apply(configRules)
-		apply(codeRules[:3])
+		apply(rules.config)
+		apply(rules.code[:3])
 		if firmwareScoring(lang) {
 			apply(firmwareRules)
 		}
 	} else {
-		apply(codeRules)
+		apply(rules.code)
 		if cLanguage(lang) {
 			apply(cRules)
-			if !input.matches(codeRules[0].pattern) && !input.matches(codeRules[1].pattern) && input.matches(cSignaturePattern) {
+			if !input.matches(rules.code[0].pattern) && !input.matches(rules.code[1].pattern) && input.matches(cSignaturePattern) {
 				apply([]scoreRule{{cSignaturePattern, 18, 9}})
 			}
 		}
 	}
 	topSum := top[0] + top[1] + top[2]
 	result.gain = float64(topSum) + 0.3*float64(total-topSum)
-	for _, rule := range lowRules {
+	for _, rule := range rules.low {
 		if input.matches(rule.pattern) {
 			result.gain += float64(rule.points)
 			result.addReason(rule.reason)
 		}
 	}
-	if input.matches(stringOnlyPattern) {
+	if input.matches(rules.stringOnly) {
 		result.gain -= 8
 		result.addReason(21)
 	}
-	result.capped = points == 0 && input.matches(annotationPattern)
+	result.capped = points == 0 && input.matches(rules.annotation)
 	return result
 }
 
@@ -859,36 +850,61 @@ type scoreRule struct {
 
 var Reasons = []string{"control flow", "condition", "error handling", "concurrency", "state & persistence", "null safety", "timing & numbers", "security & privacy", "API surface", "signature", "wiring", "lifecycle", "removed logic", "TODO", "config", "moved", "whitespace", "comment", "import", "logging", "layout & style", "copy text", "generated", "test", "moved with edits", "review context", "memory access", "preprocessor"}
 
-var codeRules = []scoreRule{
-	{compileSignalPattern("\\b(if|else|when|switch|case|guard|match|elif|unless|default)\\b"), 14, 0},
-	{compileSignalPattern("\\b(for|while|repeat|loop|forEach|break|continue|return|yield|fallthrough)\\b"), 9, 0},
-	{compileSignalPattern("(==|!=|<=|>=|&&|\\|\\||\\s<\\s|\\s>\\s|\\?:|\\?\\?|\\bis\\b|\\bnot\\b|\\band\\b|\\bor\\b|\\bin\\b\\s+\\w)"), 10, 1},
-	{compileSignalPattern("(\\btry\\b|\\bcatch\\b|\\bthrows?\\b|\\brethrows\\b|\\bfinally\\b|\\braise\\b|\\bexcept\\b|runCatching|Result<|\\bfatalError\\b|\\bprecondition|\\bassert|\\brequire\\(|\\bcheck\\(|\\berror\\(|CancellationException|\\bpanic!|\\.unwrap\\(\\)|\\.expect\\()"), 14, 2},
-	{compileSignalPattern("(\\basync\\b|\\bawait\\b|\\blaunch\\b|\\bTask\\s*[{(]|Dispatch|\\bQueue\\b|\\bMutex\\b|\\block\\(|synchronized|@MainActor|\\bactor\\b|nonisolated|withContext|coroutineScope|supervisorScope|\\bJob\\b|\\bcancel\\w*\\(|\\bdelay\\(|\\bThread\\b|[Aa]tomic|@Volatile|\\bvolatile\\b|\\bFlow\\b|StateFlow|SharedFlow|\\.collect\\w*|stateIn|shareIn|flatMapLatest|transformLatest|\\bcombine\\w*\\(|debounce|throttle|Semaphore|runBlocking|\\bsuspend\\b|\\bChannel\\b|channelFlow|callbackFlow|\\bPublisher\\b|\\.sink\\b|receive\\(on|\\bPromise\\b|setTimeout|setInterval)"), 18, 3},
-	{compileSignalPattern("(\\bsave\\w*\\(|\\bstore\\w*\\(|[Pp]ersist|\\bwrite\\w*\\(|\\bdelete\\w*\\(|\\bremove\\w*\\(|\\bclear\\w*\\(|\\binsert\\w*\\(|\\bupsert|[Mm]igrat|UserDefaults|[Pp]references|DataStore|[Dd]atabase|\\bDao\\b|\\bSQL|\\bquery\\(|[Tt]ransaction|CoreData|\\bRealm\\b|\\bcache\\b|Keychain|FileManager|\\.edit\\s*\\{|putString|putValue|\\bcommit\\(\\))"), 14, 4},
-	{compileSignalPattern("(!!|\\bas!|\\btry!|[\\w)\\]]!(?:[.)\\s,\\]]|$)|\\blateinit\\b|requireNotNull|checkNotNull|\\bunsafe\\w*\\b)"), 14, 5},
-	{compileSignalPattern("(\\b\\d+(\\.\\d+)?\\.(milliseconds|seconds|minutes|hours|days)\\b|\\b\\d+\\s*(ms|sec|min)\\b|[Tt]imeout|[Ii]nterval|[Rr]etr(y|ies)|[Dd]elay|[Dd]uration|(?:^|[^\\w.#])\\d{2,}(\\.\\d+)?\\b)"), 10, 6},
-	{compileSignalPattern("(?i)(password|passwd|secret|\\btoken|credential|api[_-]?key|\\bauth|oauth|encrypt|decrypt|cipher|crypto|signature|certificate|\\bssl\\b|\\btls\\b|permission|privacy|consent|biometric|keychain|sanitiz|\\binject|\\beval\\(|\\bexec\\(|innerHTML|dangerously|cookie|\\bsession)"), 18, 7},
-	{compileSignalPattern("^\\s*(public|open|export|protected|@objc|@JvmStatic|@JsExport|@Serializable|interface\\b|protocol\\b|abstract\\b|sealed\\b|enum\\b|data class|struct\\b|typealias\\b|extension\\b|fun interface)"), 10, 8},
-	{compileSignalPattern("^\\s*((private|internal|public|protected|open|override|suspend|static|final|inline|async|@\\w+(\\([^)]*\\))?)\\s+)*(fun|func|def|function|fn)\\b"), 8, 9},
-	{compileSignalPattern("(\\bsingle(Of)?\\s*[({]|\\bfactory(Of)?\\s*[({]|viewModelOf|\\bbind\\b|\\bregister\\w*\\(|@Inject|@Provides|@Binds|\\bmodule\\s*\\{|\\bKoin|\\.addObserver|NotificationCenter|addTarget|\\bdelegate\\s*=|subscribe\\w*\\()"), 8, 10},
-	{compileSignalPattern("(\\binit\\b|deinit|onCreate|onDestroy|onAppear|onDisappear|viewDidLoad|viewWill\\w+|viewDid\\w+|onStart\\b|onStop\\b|onResume|onPause|dispose|\\bclose\\(\\)|\\[weak self\\]|\\bunowned\\b|DisposableEffect|LaunchedEffect|\\bremember\\w*\\s*\\{|onCleared)"), 10, 11},
-	// Asking for access, checking it or opening the settings that grant it, beyond naming a permission.
-	{compileSignalPattern("([Rr]equest\\w*(Permission|Authori[sz]ation|Access(\\b|[A-Z]))|check\\w*Permission|PERMISSION_(GRANTED|DENIED)|\\b([Hh]as|[Ii]s|[Cc]an)\\w*(Access|Granted|Authori[sz]ed)\\b|[Aa]uthorizationStatus|Manifest\\.permission\\.|android\\.permission\\.|ACTION_(NOTIFICATION_LISTENER|NOTIFICATION_POLICY_ACCESS|USAGE_ACCESS|ACCESSIBILITY|APPLICATION_DETAILS|APP_NOTIFICATION|MANAGE_WRITE|MANAGE_UNKNOWN_APP)|getEnabledListenerPackages|areNotificationsEnabled|open\\w*SettingsURLString)"), 20, 7},
+// Commands such as elf do not score source lines. Compile the rule set
+// and build its shared scanner together on first use, then publish both
+// to concurrent review workers only once all pattern bits are assigned.
+type reviewSignals struct {
+	code, config, low           []scoreRule
+	log, stringOnly, annotation *signalPattern
+	scanner                     signalScanner
 }
 
-var configRules = []scoreRule{
-	{compileSignalPattern("(?i)(version|implementation|\\bapi\\(|kapt|ksp|classpath|dependenc|plugin|alias\\(libs|libs\\.)"), 14, 14},
-	{compileSignalPattern("(?i)(compileSdk|minSdk|targetSdk|deploymentTarget|IPHONEOS_DEPLOYMENT_TARGET|swift-tools-version|jvmTarget|sourceCompatibility|kotlinOptions|-Xopt-in|freeCompilerArgs)"), 18, 14},
-	{compileSignalPattern("(?i)(uses-permission|android:exported|android:permission|NS\\w+UsageDescription|entitlement|com\\.apple\\.developer|keychain-access|aps-environment|NSAllowsArbitraryLoads|usesCleartextTraffic|networkSecurityConfig)"), 26, 7},
-	{compileSignalPattern("(?i)(-keep|-dontwarn|minifyEnabled|isMinifyEnabled|shrinkResources|proguard)"), 20, 14},
-	{compileSignalPattern("(?i)(signing|keystore|provisioning|CODE_SIGN|DEVELOPMENT_TEAM|PRODUCT_BUNDLE_IDENTIFIER|applicationId|versionCode|versionName|MARKETING_VERSION|CURRENT_PROJECT_VERSION)"), 18, 14},
-	{compileSignalPattern("(?i)(secrets\\.|\\$\\{\\{|runs-on|branches|\\bif:\\s|needs:|permissions:|GITHUB_TOKEN|matrix)"), 12, 14},
-}
+var sourceSignals = sync.OnceValue(func() *reviewSignals {
+	codeRules := []scoreRule{
+		{compileSignalPattern("\\b(if|else|when|switch|case|guard|match|elif|unless|default)\\b"), 14, 0},
+		{compileSignalPattern("\\b(for|while|repeat|loop|forEach|break|continue|return|yield|fallthrough)\\b"), 9, 0},
+		{compileSignalPattern("(==|!=|<=|>=|&&|\\|\\||\\s<\\s|\\s>\\s|\\?:|\\?\\?|\\bis\\b|\\bnot\\b|\\band\\b|\\bor\\b|\\bin\\b\\s+\\w)"), 10, 1},
+		{compileSignalPattern("(\\btry\\b|\\bcatch\\b|\\bthrows?\\b|\\brethrows\\b|\\bfinally\\b|\\braise\\b|\\bexcept\\b|runCatching|Result<|\\bfatalError\\b|\\bprecondition|\\bassert|\\brequire\\(|\\bcheck\\(|\\berror\\(|CancellationException|\\bpanic!|\\.unwrap\\(\\)|\\.expect\\()"), 14, 2},
+		{compileSignalPattern("(\\basync\\b|\\bawait\\b|\\blaunch\\b|\\bTask\\s*[{(]|Dispatch|\\bQueue\\b|\\bMutex\\b|\\block\\(|synchronized|@MainActor|\\bactor\\b|nonisolated|withContext|coroutineScope|supervisorScope|\\bJob\\b|\\bcancel\\w*\\(|\\bdelay\\(|\\bThread\\b|[Aa]tomic|@Volatile|\\bvolatile\\b|\\bFlow\\b|StateFlow|SharedFlow|\\.collect\\w*|stateIn|shareIn|flatMapLatest|transformLatest|\\bcombine\\w*\\(|debounce|throttle|Semaphore|runBlocking|\\bsuspend\\b|\\bChannel\\b|channelFlow|callbackFlow|\\bPublisher\\b|\\.sink\\b|receive\\(on|\\bPromise\\b|setTimeout|setInterval)"), 18, 3},
+		{compileSignalPattern("(\\bsave\\w*\\(|\\bstore\\w*\\(|[Pp]ersist|\\bwrite\\w*\\(|\\bdelete\\w*\\(|\\bremove\\w*\\(|\\bclear\\w*\\(|\\binsert\\w*\\(|\\bupsert|[Mm]igrat|UserDefaults|[Pp]references|DataStore|[Dd]atabase|\\bDao\\b|\\bSQL|\\bquery\\(|[Tt]ransaction|CoreData|\\bRealm\\b|\\bcache\\b|Keychain|FileManager|\\.edit\\s*\\{|putString|putValue|\\bcommit\\(\\))"), 14, 4},
+		{compileSignalPattern("(!!|\\bas!|\\btry!|[\\w)\\]]!(?:[.)\\s,\\]]|$)|\\blateinit\\b|requireNotNull|checkNotNull|\\bunsafe\\w*\\b)"), 14, 5},
+		{compileSignalPattern("(\\b\\d+(\\.\\d+)?\\.(milliseconds|seconds|minutes|hours|days)\\b|\\b\\d+\\s*(ms|sec|min)\\b|[Tt]imeout|[Ii]nterval|[Rr]etr(y|ies)|[Dd]elay|[Dd]uration|(?:^|[^\\w.#])\\d{2,}(\\.\\d+)?\\b)"), 10, 6},
+		{compileSignalPattern("(?i)(password|passwd|secret|\\btoken|credential|api[_-]?key|\\bauth|oauth|encrypt|decrypt|cipher|crypto|signature|certificate|\\bssl\\b|\\btls\\b|permission|privacy|consent|biometric|keychain|sanitiz|\\binject|\\beval\\(|\\bexec\\(|innerHTML|dangerously|cookie|\\bsession)"), 18, 7},
+		{compileSignalPattern("^\\s*(public|open|export|protected|@objc|@JvmStatic|@JsExport|@Serializable|interface\\b|protocol\\b|abstract\\b|sealed\\b|enum\\b|data class|struct\\b|typealias\\b|extension\\b|fun interface)"), 10, 8},
+		{compileSignalPattern("^\\s*((private|internal|public|protected|open|override|suspend|static|final|inline|async|@\\w+(\\([^)]*\\))?)\\s+)*(fun|func|def|function|fn)\\b"), 8, 9},
+		{compileSignalPattern("(\\bsingle(Of)?\\s*[({]|\\bfactory(Of)?\\s*[({]|viewModelOf|\\bbind\\b|\\bregister\\w*\\(|@Inject|@Provides|@Binds|\\bmodule\\s*\\{|\\bKoin|\\.addObserver|NotificationCenter|addTarget|\\bdelegate\\s*=|subscribe\\w*\\()"), 8, 10},
+		{compileSignalPattern("(\\binit\\b|deinit|onCreate|onDestroy|onAppear|onDisappear|viewDidLoad|viewWill\\w+|viewDid\\w+|onStart\\b|onStop\\b|onResume|onPause|dispose|\\bclose\\(\\)|\\[weak self\\]|\\bunowned\\b|DisposableEffect|LaunchedEffect|\\bremember\\w*\\s*\\{|onCleared)"), 10, 11},
+		// Asking for access, checking it or opening the settings that grant it, beyond naming a permission.
+		{compileSignalPattern("([Rr]equest\\w*(Permission|Authori[sz]ation|Access(\\b|[A-Z]))|check\\w*Permission|PERMISSION_(GRANTED|DENIED)|\\b([Hh]as|[Ii]s|[Cc]an)\\w*(Access|Granted|Authori[sz]ed)\\b|[Aa]uthorizationStatus|Manifest\\.permission\\.|android\\.permission\\.|ACTION_(NOTIFICATION_LISTENER|NOTIFICATION_POLICY_ACCESS|USAGE_ACCESS|ACCESSIBILITY|APPLICATION_DETAILS|APP_NOTIFICATION|MANAGE_WRITE|MANAGE_UNKNOWN_APP)|getEnabledListenerPackages|areNotificationsEnabled|open\\w*SettingsURLString)"), 20, 7},
+	}
 
-var lowRules = []scoreRule{
-	{compileSignalPattern("(\\.padding\\(|\\.frame\\(|\\.font\\(|\\.foreground(Color|Style)\\(|\\.background\\(|\\.opacity\\(|cornerRadius|\\.offset\\(|Spacer\\(|\\.spacing|Modifier\\.|\\.size\\(|\\d+\\.dp\\b|\\d+\\.sp\\b|CGFloat\\(|UIEdgeInsets|alignment:|\\.shadow\\(|lineHeight|letterSpacing)"), -8, 20},
-}
+	configRules := []scoreRule{
+		{compileSignalPattern("(?i)(version|implementation|\\bapi\\(|kapt|ksp|classpath|dependenc|plugin|alias\\(libs|libs\\.)"), 14, 14},
+		{compileSignalPattern("(?i)(compileSdk|minSdk|targetSdk|deploymentTarget|IPHONEOS_DEPLOYMENT_TARGET|swift-tools-version|jvmTarget|sourceCompatibility|kotlinOptions|-Xopt-in|freeCompilerArgs)"), 18, 14},
+		{compileSignalPattern("(?i)(uses-permission|android:exported|android:permission|NS\\w+UsageDescription|entitlement|com\\.apple\\.developer|keychain-access|aps-environment|NSAllowsArbitraryLoads|usesCleartextTraffic|networkSecurityConfig)"), 26, 7},
+		{compileSignalPattern("(?i)(-keep|-dontwarn|minifyEnabled|isMinifyEnabled|shrinkResources|proguard)"), 20, 14},
+		{compileSignalPattern("(?i)(signing|keystore|provisioning|CODE_SIGN|DEVELOPMENT_TEAM|PRODUCT_BUNDLE_IDENTIFIER|applicationId|versionCode|versionName|MARKETING_VERSION|CURRENT_PROJECT_VERSION)"), 18, 14},
+		{compileSignalPattern("(?i)(secrets\\.|\\$\\{\\{|runs-on|branches|\\bif:\\s|needs:|permissions:|GITHUB_TOKEN|matrix)"), 12, 14},
+	}
+
+	lowRules := []scoreRule{
+		{compileSignalPattern("(\\.padding\\(|\\.frame\\(|\\.font\\(|\\.foreground(Color|Style)\\(|\\.background\\(|\\.opacity\\(|cornerRadius|\\.offset\\(|Spacer\\(|\\.spacing|Modifier\\.|\\.size\\(|\\d+\\.dp\\b|\\d+\\.sp\\b|CGFloat\\(|UIEdgeInsets|alignment:|\\.shadow\\(|lineHeight|letterSpacing)"), -8, 20},
+	}
+
+	logPattern := compileSignalPattern("(\\bLog\\.[dviwe]\\(|\\blog(ger)?\\.\\w+\\(|\\bLogger\\.|\\bprint(ln)?\\(|\\bNSLog\\(|\\bos_log\\(|\\bconsole\\.\\w+\\(|\\bdebugPrint\\(|\\bTimber\\.|^\\s*(warn|info|debug|verbose|trace)\\s*[({])")
+
+	stringOnlyPattern := compileSignalPattern("^\\s*(?:[\\w.]+\\s*[:=]\\s*)?(\\\"[^\\\"]*\\\"|'[^']*')\\s*,?\\s*\\)?$")
+
+	annotationPattern := compileSignalPattern("^@[\\w.]+(\\(.*\\))?$")
+
+	patterns := []*signalPattern{logPattern, stringOnlyPattern, annotationPattern}
+	for _, rules := range [][]scoreRule{codeRules, configRules, lowRules} {
+		for _, rule := range rules {
+			patterns = append(patterns, rule.pattern)
+		}
+	}
+	return &reviewSignals{codeRules, configRules, lowRules, logPattern, stringOnlyPattern, annotationPattern, newSignalScanner(patterns)}
+})
 
 var slashComments = stringSet("devicetree", "linker", "c", "cpp", "csharp", "css", "dart", "go", "groovy", "java", "js", "json", "kotlin", "objc", "pbxproj", "php", "proto", "rust", "scala", "solidity", "strings", "swift", "ts", "zig", "fsharp")
 
@@ -905,12 +921,6 @@ var stringResourcePattern = regexp.MustCompile(`\b(M?R|Res)\.(strings?|plurals)\
 var importPattern = compileSignalPattern("^(import\\s|package\\s|from\\s+\\S+\\s+import\\s|using\\s|#include\\b|#import\\b|@import\\s|use\\s+[\\w:]+(::\\{.*\\})?;?$|const\\s+\\w+\\s*=\\s*require\\()")
 
 var closerPattern = compileSignalPattern("^[\\s)}\\]>;,]*$")
-
-var logPattern = compileSignalPattern("(\\bLog\\.[dviwe]\\(|\\blog(ger)?\\.\\w+\\(|\\bLogger\\.|\\bprint(ln)?\\(|\\bNSLog\\(|\\bos_log\\(|\\bconsole\\.\\w+\\(|\\bdebugPrint\\(|\\bTimber\\.|^\\s*(warn|info|debug|verbose|trace)\\s*[({])")
-
-var stringOnlyPattern = compileSignalPattern("^\\s*(?:[\\w.]+\\s*[:=]\\s*)?(\\\"[^\\\"]*\\\"|'[^']*')\\s*,?\\s*\\)?$")
-
-var annotationPattern = compileSignalPattern("^@[\\w.]+(\\(.*\\))?$")
 
 var pbxSettingPattern = compileSignalPattern("(_TARGET|SWIFT_|CODE_SIGN|DEVELOPMENT_TEAM|PRODUCT_BUNDLE_IDENTIFIER|INFOPLIST_KEY_|ENABLE_|OTHER_\\w+FLAGS|= (YES|NO);)")
 

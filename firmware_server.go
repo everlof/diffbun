@@ -41,7 +41,7 @@ func (s *LensServer) serveFirmware(w http.ResponseWriter, r *http.Request, src *
 	}
 	q := r.URL.Query()
 	part := q.Get("part")
-	if post := part == "check" || part == "refresh" || part == "import" || part == "catalog" || part == "older" || part == "earlier"; post != (r.Method == "POST") {
+	if post := part == "save-baseline" || part == "clear-baseline" || part == "check" || part == "refresh" || part == "import" || part == "catalog" || part == "older" || part == "earlier"; post != (r.Method == "POST") {
 		serverError(w, 405, errors.New("wrong method"))
 		return
 	}
@@ -104,6 +104,17 @@ func (s *LensServer) serveFirmware(w http.ResponseWriter, r *http.Request, src *
 	history := c.history
 	selected := q.Get("selected")
 	switch part {
+	case "save-baseline", "clear-baseline":
+		current, ok := history.builds[selected]
+		if !ok {
+			serverError(w, 404, errors.New("unknown build"))
+			return
+		}
+		if err := history.changeBaseline(current, q.Get("expected"), part == "clear-baseline"); err != nil {
+			serverError(w, 409, err)
+			return
+		}
+		writeJSON(w, 200, history.report(selected))
 	case "older":
 		history.discoverPage(ctx)
 		writeJSON(w, 200, history.report(selected))
@@ -152,16 +163,12 @@ func (s *LensServer) serveFirmware(w http.ResponseWriter, r *http.Request, src *
 			serverError(w, 404, errors.New("unknown build"))
 			return
 		}
-		base := q.Get("base")
-		d := firmwareDetail{Current: current}
-		if base != "" {
-			b, ok := history.builds[base]
-			if !ok || base == selected || b.Build.Kind == "merge" || !current.Compatible(b) {
-				serverError(w, 400, errors.New("incompatible baseline"))
-				return
-			}
-			d.Baseline = &b
+		base, err := history.baseline(current, q.Get("base"))
+		if err != nil {
+			serverError(w, 400, err)
+			return
 		}
+		d := firmwareDetail{Current: current, Baseline: base}
 		d.Comparison = history.compare(current, base)
 		writeJSON(w, 200, d)
 	default:

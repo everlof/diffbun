@@ -1,0 +1,68 @@
+{
+  "Base": {
+    "Commit": "dcaf798117b5fd6f1c256bc7d934c431f4ecdcce",
+    "Digest": "9cb653978b1275140a50dd97004da92e233289bb1a2127bd49ef5e127778209e",
+    "Flash": 1064,
+    "RAM": 44,
+    "HandlerFrame": 20
+  },
+  "Head": {
+    "Commit": "e894edb9b8ea03f94c3dffd3de3f89145285f711",
+    "Digest": "5762694f7547c9926fed47b1dfe9617d865b15b9f8a5cd102122e793a59ad46a",
+    "Flash": 1268,
+    "RAM": 76,
+    "HandlerFrame": 48
+  },
+  "Symbols": [
+    {
+      "Name": "I2C1_EV_IRQHandler",
+      "Path": "examples/i2c_slave/i2c_slave.h",
+      "Scope": "global",
+      "Section": "code",
+      "Line": 132,
+      "Before": 218,
+      "After": 416,
+      "Change": 198
+    },
+    {
+      "Name": "i2c_slave_state",
+      "Path": "examples/i2c_slave/i2c_slave.h",
+      "Scope": "global",
+      "Section": "bss",
+      "Line": 54,
+      "Before": 12,
+      "After": 44,
+      "Change": 32
+    },
+    {
+      "Name": "onWrite",
+      "Path": "examples/i2c_slave/i2c_slave.c",
+      "Scope": "global",
+      "Section": "code",
+      "Line": 11,
+      "Before": null,
+      "After": 30,
+      "Change": 30
+    },
+    {
+      "Name": "main",
+      "Path": "examples/i2c_slave/i2c_slave.c",
+      "Scope": "global",
+      "Section": "code",
+      "Line": 15,
+      "Before": 88,
+      "After": 100,
+      "Change": 12
+    },
+    {
+      "Name": "SetupI2CSlave",
+      "Path": "examples/i2c_slave/i2c_slave.h",
+      "Scope": "global",
+      "Section": "code",
+      "Line": 56,
+      "Before": 252,
+      "After": 218,
+      "Change": -34
+    }
+  ]
+}

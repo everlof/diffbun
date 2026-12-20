@@ -1861,10 +1861,17 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
 
 /* Change map. File links and wires share a coordinate system, including in
    the small overview left in the sidebar after following a file. */
-#map-tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line); }
-#map-btn { flex: 1; justify-content: flex-start; }
-#map-btn svg:last-child { margin-left: auto; color: var(--fg2); }
-#map-tools:has(#map-mini:not([hidden])) #map-btn svg:last-child { display: none; }
+/* Change map and Visuals are one box, the twin of the Filters box at the sidebar's top: a row each, at any width. */
+#map-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 10px 12px; border-top: 1px solid var(--line); }
+#map-tools > .btn { grid-column: 1 / -1; justify-content: flex-start; gap: 8px; border-radius: 0; font-weight: 600; }
+#map-tools > .btn svg { color: var(--fg2); }
+#map-tools > .btn .opens { margin-left: auto; color: var(--fg3); }
+#map-tools > .btn:hover svg { color: var(--fg); }
+#map-btn { border-radius: 8px 8px 0 0; border-bottom-color: var(--line2); }
+#visual-btn { border-top: 0; border-radius: 0 0 8px 8px; }
+#map-btn[hidden] + #visual-btn { border-top: 1px solid var(--line); border-radius: 8px; }
+/* The minimap goes under the box, with its hide button in its corner. */
+#map-hide { grid-column: 2; grid-row: 3; align-self: start; margin: 12px 4px 0 0; position: relative; z-index: 1; }
 #map-dialog { width: 96vw; max-width: none; height: 92dvh; max-height: none; overflow: hidden; }
 #map-dialog[open] { display: flex; flex-direction: column; }
 #map-dialog .drawer-head { flex-wrap: wrap; justify-content: flex-start; gap: 8px 12px; }
@@ -1966,7 +1973,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
 #map-key span { gap: 6px; }
 #map-key span::before { content: ""; width: 20px; border-top: 2px solid var(--wire); }
 #map-key .removed::before { border-top-style: dashed; }
-#map-mini { flex: 0 0 100%; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+#map-mini { grid-column: 1 / -1; grid-row: 3; margin-top: 8px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
 #map-mini > div { position: relative; aspect-ratio: var(--ratio); width: min(100%, var(--ratio) * min(20dvh, 180px)); }
 #map-mini .map-wires > path { stroke-width: 1; vector-effect: non-scaling-stroke; }
 #map-mini .map-wires > .across { stroke-width: 1.5; }

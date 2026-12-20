@@ -131,6 +131,7 @@ func cSpacingKey(text string) string {
 // This only establishes sameness within one hunk. Gaps and other files leave a
 // moved C statement's context unverified, so they cannot make it quiet.
 func prepareCReview(f *FileDiff) {
+	codeRules := sourceSignals().code
 	for _, h := range f.Hunks {
 		for _, side := range []int{2, 1} {
 			mask := cMask{}

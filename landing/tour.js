@@ -8,10 +8,13 @@
   const steps = [
     {target: '#side', title: 'Find your way through the PR', text: 'Every changed file is here. Search by path, browse the folders, or click a file to jump to it.'},
     {target: '#facets-box', title: 'Filter out the noise', text: 'Choose a file type, kind, or module. Click a chip to include it; Shift-click to exclude it. Clear resets your filters.'},
-    {target: '#main', title: example.imageDiff ? 'See the change, not just the SVG' : 'Read the actual change',
-      text: example.imageDiff ? 'These are the real before-and-after images. Try Wipe, Fade, Difference, or Side by side in the image toolbar. Zoom in to inspect the details.' : 'The complete diff is yours to explore. Red is before, green is after. Select a line to leave a note and mark a file viewed when you’re done.'},
+    {target: '#main', title: example.question, text: example.description},
     {target: '#toolbar', title: 'Make the diff easier to read', text: 'Switch between split and unified views, wrap long lines, or fold quiet lines. Display has more ways to hide noise.'},
-    {target: '#map-tools', title: 'See the shape of the change', text: example.visuals
+    ...(example.showcase === 'firmware' ? [{target: '#firmware-btn', title: 'How much memory changed?',
+      text: 'Open C & firmware for two builds of the same I²C example. Compare flash, static RAM and the interrupt handler’s stack frame. Select a symbol to jump to the driver.'}] : []),
+    {target: '#map-tools', title: 'See the shape of the change', text: example.apiAnswer
+      ? 'Open Visuals → API surface to see changed C declarations. Follow a line number into the diff, or open Change map to trace connections between files.'
+      : example.visuals
       ? 'Open Visuals for folders, code moves, file strips and API changes. Change map connects possible file references. Choose a file or line in a visual to jump to its diff.'
       : example.historyCommits ? 'Open Visuals for folders, file strips and the real commit timeline. Select a commit to explore its files, then jump to the image comparison.'
       : 'Open Visuals to explore folders and file strips. Change map shows possible references between files. Available views depend on the code and history in each PR.'},
@@ -47,7 +50,7 @@
     const item = steps[step];
     const filters = item.target === '#facets-box';
     window.lens.run({do: 'set', chat: item.target === '#chat'});
-    document.body.classList.toggle('side-open', filters || item.target === '#side' || item.target === '#analysis-btn' || item.target === '#map-tools');
+    document.body.classList.toggle('side-open', filters || ['#side', '#analysis-btn', '#firmware-btn', '#map-tools'].includes(item.target));
     window.lensDemo.filters(filters || priorFilters);
     $('#side-scroll').scrollTop = filters ? 0 : priorSideScroll;
     $('#demo-tour-count').textContent = `QUICK TOUR · ${step + 1} OF ${steps.length}`;

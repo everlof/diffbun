@@ -455,3 +455,97 @@ esac
 		t.Fatal("unequal trees reported as equal", v)
 	}
 }
+
+func TestFirmwareDefaultBranchDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FW_TEST", dir)
+	t.Setenv("REVIEW_LENS_FIRMWARE", "")
+	t.Setenv("REVIEW_LENS_CACHE", t.TempDir())
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const script = `#!/bin/sh
+case "$2" in
+ repos/acme/device) echo '{"default_branch":"trunk"}' ;;
+ repos/acme/device/actions/artifacts\?per_page=100) cat "$FW_TEST/list" ;;
+ repos/acme/device/actions/artifacts/*/zip) name=$(basename "$(dirname "$2")"); echo "$name" >> "$FW_TEST/requests"; cat "$FW_TEST/$name.archive" ;;
+ repos/acme/device/actions/runs/*/attempts/1) name=$(basename "$(dirname "$(dirname "$2")")"); cat "$FW_TEST/$name.run" ;;
+ *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	src := &Source{HeadMode: "commit", Head: strings.Repeat("a", 40), Base: strings.Repeat("b", 40), PR: map[string]any{"number": float64(3)}, Github: []string{"acme", "device"}}
+	var artifacts []any
+	offer := func(id int, rev, branch, variant string) {
+		b := demoFirmware(rev)
+		b.Build.Run = int64(id)
+		b.Build.Variant = variant
+		b.Build.Branch = "producer-claim"
+		b.Build.Time = time.Unix(int64(id), 0)
+		run := map[string]any{"head_sha": rev, "name": "build", "run_attempt": 1, "conclusion": "success", "head_branch": branch, "event": "push"}
+		saveEvidence(t, filepath.Join(dir, fmt.Sprint(id)+".run"), run)
+		data := saveEvidence(t, filepath.Join(dir, fmt.Sprint(id)+".archive"), b)
+		artifacts = append(artifacts, map[string]any{"name": b.Build.Artifact, "id": id, "size_in_bytes": len(data), "digest": "sha256:" + fw.Digest(data), "workflow_run": map[string]any{"head_sha": rev, "head_branch": branch, "id": id}})
+	}
+	offer(1, src.Base, "release-branch", "release")
+	offer(2, src.Head, "feature", "release")
+	offer(3, strings.Repeat("c", 40), "trunk", "release")
+	offer(4, strings.Repeat("d", 40), "trunk", "release")
+	offer(5, strings.Repeat("e", 40), "trunk", "debug")
+	offer(6, strings.Repeat("f", 40), "main", "release")
+	saveEvidence(t, filepath.Join(dir, "list"), map[string]any{"artifacts": artifacts})
+	h := newFirmwareHistory(t.Context(), src, nil, false)
+	r := h.report("")
+	if r.DefaultBaseline != "Main" || h.builds[r.Defaults["Main"]].Build.Run != 4 || h.builds[r.Defaults["Exact base"]].Build.Run != 1 {
+		t.Fatal(r.Defaults, r.Limits)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "requests")); string(got) != "2\n5\n4\n1\n" {
+		t.Fatalf("download order %q", got)
+	}
+	later := h.builds[r.Defaults["Main"]]
+	later.ID = "later"
+	later.Build.Time = time.Unix(100, 0)
+	h.builds[later.ID] = later
+	if h.report("").Defaults["Main"] != r.Defaults["Main"] {
+		t.Fatal("baseline moved during review")
+	}
+	h.pinned = nil
+	if h.report("").Defaults["Main"] != "later" {
+		t.Fatal("missed newer compatible build")
+	}
+	h.defaultBranch = "other"
+	h.pinned = nil
+	if h.report("").DefaultBaseline != "Exact base" {
+		t.Fatal("missing exact fallback")
+	}
+}
+
+func TestFirmwareMergeUsesDefaultBranch(t *testing.T) {
+	h := firmwareHistory{head: strings.Repeat("a", 40), base: strings.Repeat("b", 40), defaultBranch: "trunk", defaultTip: strings.Repeat("c", 40), pr: 7, builds: map[string]fw.Record{}}
+	add := func(id, sha, kind string, stamp int64) fw.Record {
+		r := fw.Record{ID: id, Summary: demoFirmware(sha)}
+		r.Build.Kind, r.Build.Time, r.Build.Origin = kind, time.Unix(stamp, 0), "build-folder"
+		h.builds[id] = r
+		return r
+	}
+	merge := add("merge", strings.Repeat("d", 40), "merge", 101)
+	merge.Build.PR = h.pr
+	merge.Build.Revision = &fw.FolderRevision{Head: h.head, Base: h.base, PR: h.pr, SHA: merge.Build.Commit}
+	h.builds["merge"] = merge
+	add("base", h.base, "commit", 100)
+	add("tip", h.defaultTip, "commit", 102)
+	pr := add("other", strings.Repeat("f", 40), "head", 103)
+	pr.Build.Branch, pr.Build.PR = "trunk", 99
+	h.builds["other"] = pr
+	if r := h.report(""); r.Selected != "merge" || r.DefaultBaseline != "Main" || r.Defaults["Main"] != "tip" || r.Defaults["Merge base"] != "base" {
+		t.Fatal(r.Selected, r.Defaults)
+	}
+	delete(h.builds, "tip")
+	if r := h.report(""); r.DefaultBaseline != "Merge base" {
+		t.Fatal(r.Defaults)
+	}
+	delete(h.builds, "base")
+	if r := h.report(""); r.DefaultBaseline != "" {
+		t.Fatal(r.Defaults)
+	}
+}

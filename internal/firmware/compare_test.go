@@ -89,16 +89,20 @@ func TestAllocationRegressionsRequireComparableEvidence(t *testing.T) {
 		for _, compare := range []func(Record, Record, map[string]string, []Budget) Comparison{Compare, Overview} {
 			got := compare(record(tc.before), record(tc.after), nil, nil)
 			regressions := slices.DeleteFunc(got.Changes, func(d Delta) bool { return !d.Regression })
-			if len(regressions) != tc.want {
-				t.Fatal(tc, regressions)
+			// An overrun that did not grow stays a finding without a change.
+			listed := slices.DeleteFunc(slices.Clone(got.Findings), func(f Finding) bool { return !f.InChanges })
+			if len(regressions) != tc.want || len(listed) != tc.want {
+				t.Fatal(tc, regressions, got.Findings)
 			}
 		}
 	}
 	a, b := record(12), record(8)
 	a.Stacks[0].Recursive = true
 	a.Regions[0].Capacity = nil
-	if got := allocationRegressions(a, b); len(got) != 0 {
-		t.Fatal(got)
+	var c Comparison
+	c.allocations(a, b)
+	if len(c.Changes) != 0 || len(c.Findings) != 2 || c.Findings[0].Status != "Uncompared" || c.Findings[1].Status != "Uncompared" {
+		t.Fatal(c)
 	}
 }
 
@@ -152,6 +156,27 @@ func TestBudgetRegression(t *testing.T) {
 	budgets[0].Metric = "symbol/b.c/static/timer"
 	if slices.ContainsFunc(Compare(a, b, map[string]string{"a.c": "b.c"}, budgets).Changes, func(d Delta) bool { return d.Regression }) {
 		t.Fatal("rename caused spurious budget regression")
+	}
+}
+
+func TestBudgetFindingsInChanges(t *testing.T) {
+	a, b := Record{Summary: fixture()}, Record{Summary: fixture()}
+	limit := int64(8)
+	budgets := []Budget{{Target: b.Build.Target, Metric: "flash", Maximum: &limit}}
+	// The baseline is 2 B over. Changes lists every current overrun, so only a fixed one is a finding alone.
+	for _, tc := range []struct {
+		used   int64
+		status string
+	}{{7, "Resolved"}, {9, "Improved"}, {10, "Existing"}, {11, "Worsened"}} {
+		b.Regions[0].Used = tc.used
+		c := Compare(a, b, nil, budgets)
+		listed := slices.ContainsFunc(c.Changes, func(d Delta) bool { return d.Kind == "Budget" })
+		if len(c.Findings) != 1 || c.Findings[0].Status != tc.status || c.Findings[0].InChanges != listed || listed != (tc.used > limit) {
+			t.Fatal(tc, c.Findings, c.Changes)
+		}
+	}
+	if f := Uncompared(b, budgets).Findings; len(f) != 1 || f[0].Status != "Uncompared" || !f[0].InChanges {
+		t.Fatal(f)
 	}
 }
 

@@ -197,13 +197,65 @@ def licenses():
         example = next(item for item in EXAMPLES if item["repo"] == repo)
         git = ["git", "-C", str(CACHE / example["id"])]
         names = subprocess.check_output(git + ["ls-tree", "--name-only", example["head"]], text=True).split()
-        name = next(name for name in names if re.fullmatch(r"LICEN[CS]E(\.md|\.txt)?", name))
+        name = next((name for name in names if re.fullmatch(r"LICEN[CS]E(\.md|\.txt)?", name)), None)
+        if not name and "COPYING" in names:
+            name = "COPYING"
+        if not name:
+            raise ValueError(f"{repo}: missing license at the pinned revision")
         text = subprocess.check_output(git + ["show", f'{example["head"]}:{name}'], text=True)
         parts.append((f"The example from https://github.com/{repo}", text))
     return "\n\n".join(f"{'=' * 80}\n{title}\n{'=' * 80}\n\n{text.strip()}" for title, text in parts) + "\n"
 
 
-def decorate(example):
+def picker_item(example):
+    """Include just enough of each pinned diff for the welcome panel."""
+    page = (REPORTS / f'{example["id"]}.html').read_text()
+    files = json.loads(DATA.search(page)[2])["files"]
+    # Keep one small, contiguous excerpt. Include the old side of a
+    # replacement when it immediately precedes the selected line.
+    core = next(f for f in files if f["path"] == example["core"])
+    line = example["firstLine"]
+    rows, start = next((h[5], i) for h in core["hunks"] for i, row in enumerate(h[5]) if row[2] == line)
+    if start and rows[start - 1][0] == 2:
+        start -= 1
+    snippet = [row[:4] for row in rows[start:start + 6]]
+    while snippet and not snippet[-1][3].strip():
+        snippet.pop()
+    keys = ("id", "name", "language", "repo", "number", "files", "label", "question", "description")
+    return {**{key: example[key] for key in keys},
+            "showcase": example.get("showcase"),
+            "added": sum(f["add"] for f in files), "removed": sum(f["del"] for f in files),
+            "location": f'{Path(core["path"]).name}:{line}', "snippet": snippet}
+
+
+def firmware_snapshot(example, files):
+    # This file is a small, deliberately public extract. Never read a local
+    # firmware catalog or embed an executable or a live server configuration.
+    snapshot = json.loads((SOURCE / "ch32fun.json").read_text())
+    if example["repo"] != "cnlohr/ch32fun" or example["number"] != 289 or set(snapshot) != {"Base", "Head", "Symbols"}:
+        raise ValueError("Unexpected firmware example")
+    for side in ("Base", "Head"):
+        build = snapshot[side]
+        if set(build) != {"Commit", "Digest", "Flash", "RAM", "HandlerFrame"} or any(
+                type(build[k]) is not int or build[k] < 0 for k in ("Flash", "RAM", "HandlerFrame")):
+            raise ValueError(f"{side}: unexpected public firmware measurements")
+        if build["Commit"] != example[side.lower()] or not re.fullmatch("[0-9a-f]{64}", build["Digest"]):
+            raise ValueError(f"{side}: rebuild the firmware snapshot for this revision")
+    # Every bar must open a real location in the new side of this diff.
+    lines = {(f["path"], row[2]): row[3] for f in files for h in f["hunks"] for row in h[5] if row[2]}
+    for symbol in snapshot["Symbols"]:
+        if set(symbol) != {"Name", "Path", "Line", "Scope", "Section", "Before", "After", "Change"} or (
+                symbol["Scope"] != "global" or symbol["Section"] not in ("code", "bss") or
+                not re.fullmatch(r"[a-zA-Z_]\w*", symbol["Name"])):
+            raise ValueError("Unexpected public firmware symbol")
+        if symbol["Name"] not in lines.get((symbol["Path"], symbol["Line"]), ""):
+            raise ValueError(f'No matching line for {symbol["Name"]}')
+        if symbol["Change"] != symbol["After"] - (symbol["Before"] or 0):
+            raise ValueError("Inconsistent firmware symbol sizes")
+    return snapshot
+
+
+def decorate(example, picker):
     page = (REPORTS / f'{example["id"]}.html').read_text()
     if "function createVisualOverview(" not in page or "function createChangeMap(" not in page:
         raise ValueError("Cached reports predate the visualizations; rebuild without --reuse-reports")
@@ -248,6 +300,7 @@ def decorate(example):
         raise ValueError("Demo hook changed; inspect the renderer before rebuilding")
     page = page.replace(hook, hook + """
 window.lensDemo = {
+  setFirmwareEvidence,
   message: addMsg, card: addSet, act: cmds => runRemote({from: 'agent', cmds}), open: () => setChatOpen(true), filters: openFilters,
   analysis(report) {
     analysisReport = report;
@@ -270,8 +323,9 @@ window.lensDemo = {
         if page.count(image_hook) != 1:
             raise ValueError("Image defaults changed; inspect the renderer before rebuilding")
         page = page.replace(image_hook, "const preferred = { mode: 'sideBySide', background: 'white' };")
-    payload = {"example": example, "repository": REPOSITORY, "examples": [
-        {key: item[key] for key in ("id", "name", "label", "files")} for item in EXAMPLES]}
+    payload = {"example": example, "repository": REPOSITORY, "examples": picker}
+    if example.get("showcase") == "firmware":
+        payload["firmware"] = firmware_snapshot(example, data["files"])
     if example.get("analysis"):
         payload["analysis"] = json.loads((REPORTS / f'{example["id"]}.analysis.json').read_text())
     extra = (SOURCE / "welcome.html").read_text().replace("{{repository}}", REPOSITORY) + '\n<script id="demo-data" type="application/json">' + script_json(payload) + '</script>\n<script src="tour.js"></script>\n<script src="demo.js"></script>\n'
@@ -291,10 +345,11 @@ def main():
         folder.mkdir(parents=True, exist_ok=True)
     if not args.reuse_reports:
         command([str(ROOT / "build.sh")], cwd=ROOT)
-    for example in EXAMPLES:
-        if not args.reuse_reports:
+        for example in EXAMPLES:
             render(example)
-        decorate(example)
+    picker = [picker_item(example) for example in EXAMPLES]
+    for example in EXAMPLES:
+        decorate(example, picker)
     for name in ("demo.js", "tour.js", "demo.css", "og.png", "icon.png", "apple-touch-icon.png"):
         shutil.copyfile(SOURCE / name, OUTPUT / name)
     (OUTPUT / "licenses.txt").write_text(licenses())

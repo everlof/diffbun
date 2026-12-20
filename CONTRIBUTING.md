@@ -76,6 +76,8 @@ theme and at 1024 pixels wide.
 - **One scroller per pane.** The sidebar scrolls as one (`#side-scroll`, with the Filters box above the file list);
   don't give a part of it a scroller of its own. Closed, the Filters box and the progress stay at its top while the
   list scrolls under them; open, the box scrolls with the list, as it can be taller than the pane.
+- **The sidebar has a box at each end.** Filters is at its top; Change map and Visuals share one at its foot. Both
+  have one border, 8px corners and a `--ctl` row for each thing in them, at any width.
 - **A control that can't do anything isn't shown**, rather than shown disabled, and a figure that says nothing isn't
   either: the score switch and the AI scoring card are hidden without AI scores, the commits card without commits, a
   button's count at 0, and Start here shows what changed rather than "0 focus lines".

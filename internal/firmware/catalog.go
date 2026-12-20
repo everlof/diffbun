@@ -149,6 +149,16 @@ func ReadInsight(ctx context.Context, catalog Catalog, raw, image, metadata, pkg
 	if err := x.populate(ctx, &r); err != nil {
 		return r, err
 	}
+	// Keep the verified producer report usable for images outside our ELF
+	// subset. Populate only missing paths and platform entries.
+	if len(image) >= 4 && string(image[:4]) == "\x7fELF" {
+		extra := r
+		if err := extra.inspectImage(ctx, image, true); err == nil && extra.Graph != nil {
+			r = extra
+		} else {
+			r.Limits = append(r.Limits, "Native call graph unavailable for this image")
+		}
+	}
 	if len(metadata) > 0 {
 		var m struct {
 			CatalogPackage

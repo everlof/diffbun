@@ -1,12 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,28 +20,30 @@ import (
 )
 
 type artifactChoice struct {
-	ID                   int64
-	Name, Commit, Digest string
-	Bytes                int64
-	Expired              bool
-	Run                  int64
-	file                 string
+	ID                           int64
+	Name, Commit, Digest, Branch string
+	Bytes                        int64
+	Expired                      bool
+	Run                          int64
+	file                         string
 }
 type firmwareHistory struct {
-	localCoverage         *fw.LCOV
-	nextPage              int
-	repo, dir, head, base string
-	catalog               string
-	pr                    int64
-	options               fw.Options
-	budgets               []fw.Budget
-	primary               *fw.Target
-	artifact, release     string
-	builds                map[string]fw.Record
-	pinned                map[string]map[string]string
-	choices               []artifactChoice
-	limits                []string
-	renames               map[string]string
+	saved                     *savedFirmware
+	localCoverage             *fw.LCOV
+	nextPage                  int
+	repo, dir, head, base     string
+	defaultBranch, defaultTip string
+	catalog                   string
+	pr                        int64
+	options                   fw.Options
+	budgets                   []fw.Budget
+	primary                   *fw.Target
+	artifact, release         string
+	builds                    map[string]fw.Record
+	pinned                    map[string]map[string]string
+	choices                   []artifactChoice
+	limits                    []string
+	renames                   map[string]string
 }
 type firmwareInline struct {
 	Tests   []fw.TestResult
@@ -48,12 +52,14 @@ type firmwareInline struct {
 }
 
 type firmwareReport struct {
-	Execution            *fw.LCOV `json:",omitempty"`
+	Saved                *fw.Build `json:",omitempty"`
+	Execution            *fw.LCOV  `json:",omitempty"`
 	LocalCoverage        bool
 	Older                bool
 	Loaded               []int64
 	Inline               *firmwareInline
 	Head, Base, Selected string
+	DefaultBaseline      string
 	Catalog              bool
 	Builds               []fw.Build
 	IDs                  []string
@@ -79,11 +85,14 @@ func artifactFile(name string, limit int) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
-	if err != nil || len(data) > limit {
+	// Read once into the exact allocation. Detect growth and truncation
+	// between the size check and the read.
+	data := make([]byte, fi.Size()+1)
+	n, err := io.ReadFull(f, data)
+	if int64(n) != fi.Size() || err != io.ErrUnexpectedEOF && err != io.EOF {
 		return nil, errors.New("could not read bounded artifact")
 	}
-	return data, nil
+	return data[:n], nil
 }
 
 // The API request is fixed by the server. No endpoint supplied by an
@@ -98,7 +107,7 @@ func firmwareRepoAPI(ctx context.Context, repo, endpoint string, limit int) ([]b
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "api", "repos/"+repo+"/"+endpoint)
+	cmd := exec.CommandContext(ctx, "gh", "api", "repos/"+repo+strings.TrimSuffix("/"+endpoint, "/"))
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1")
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -138,8 +147,11 @@ func (h *firmwareHistory) discoverPage(ctx context.Context) {
 			Size         int64 `json:"size_in_bytes"`
 			Expired      bool
 			Run          struct {
-				ID  int64
-				SHA string `json:"head_sha"`
+				ID       int64
+				SHA      string `json:"head_sha"`
+				Branch   string `json:"head_branch"`
+				Repo     int64  `json:"repository_id"`
+				HeadRepo int64  `json:"head_repository_id"`
 			} `json:"workflow_run"`
 		}
 	}
@@ -163,7 +175,11 @@ func (h *firmwareHistory) discoverPage(ctx context.Context) {
 		if slices.ContainsFunc(h.choices, func(c artifactChoice) bool { return c.ID == a.ID }) {
 			continue
 		}
-		h.choices = append(h.choices, artifactChoice{a.ID, a.Name, a.Run.SHA, strings.TrimPrefix(a.Digest, "sha256:"), a.Size, a.Expired, a.Run.ID, ""})
+		c := artifactChoice{ID: a.ID, Name: a.Name, Commit: a.Run.SHA, Digest: strings.TrimPrefix(a.Digest, "sha256:"), Bytes: a.Size, Expired: a.Expired, Run: a.Run.ID}
+		if a.Run.Repo == a.Run.HeadRepo {
+			c.Branch = a.Run.Branch
+		}
+		h.choices = append(h.choices, c)
 	}
 }
 
@@ -180,6 +196,9 @@ func summarySlot(r fw.Record) string {
 	if b.Origin == "build-folder" && b.Adapter == "build-folder/2" {
 		b.Adapter = "build-folder/1"
 	}
+	if b.Origin == "build-folder" && b.Analyzer == fw.ELFAnalyzer {
+		b.Analyzer = "elf/1"
+	}
 	return fw.Identity([]any{b.Target, b.Workflow, b.Run, b.Attempt, b.Artifact, b.Adapter, b.Analyzer, r.ArtifactID}) + ".json"
 }
 
@@ -187,7 +206,7 @@ func (h *firmwareHistory) cached(c artifactChoice) (fw.Record, bool) {
 	var best fw.Record
 	if c.ID > 0 && c.Digest != "" {
 		for _, r := range h.builds {
-			if c.ID == r.ArtifactID && c.Digest == r.ArchiveDigest && r.Build.Run == c.Run && r.Build.Artifact == c.Name {
+			if (!r.NeedsELF() || c.Expired) && c.ID == r.ArtifactID && c.Digest == r.ArchiveDigest && r.Build.Run == c.Run && r.Build.Artifact == c.Name {
 				// Old summaries lack the manifest timestamp. Revisit the
 				// archive under the normal download budget when available.
 				if r.Build.Origin == "build-folder" && r.Build.Commit == "" && r.Build.Revision == nil && !c.Expired {
@@ -235,9 +254,31 @@ func (h *firmwareHistory) importOne(ctx context.Context, c artifactChoice, limit
 	if r, ok := h.cached(downloaded); ok {
 		return r.ID, nil
 	}
+	if c.file != "" && strings.HasSuffix(c.Name, ".firmware.elf") {
+		board, _, _ := strings.Cut(strings.TrimSuffix(c.Name, ".firmware.elf"), ".")
+		target, err := localELFTarget(h.repo, board, data, nil)
+		if err != nil {
+			return "", err
+		}
+		for _, r := range h.builds {
+			if r.Build.Origin == "elf" && r.Build.Artifact == c.Name && r.Build.Target == target && r.ArchiveDigest == digest && r.ELFVersion == fw.ELFAnalyzer {
+				return r.ID, nil
+			}
+		}
+		r, err := fw.ReadELF(ctx, data, target, nil)
+		if err != nil {
+			return "", err
+		}
+		r.Build.Artifact = c.Name
+		r.ID = r.Identity(h.options)
+		if err = r.Validate(); err != nil {
+			return "", err
+		}
+		return h.retain(r)
+	}
 	if c.file != "" {
 		for _, r := range h.builds {
-			if r.ArchiveDigest == digest && r.ArtifactID == 0 {
+			if r.ArchiveDigest == digest && r.ArtifactID == 0 && !r.NeedsELF() {
 				return r.ID, nil
 			}
 		}
@@ -255,8 +296,10 @@ func (h *firmwareHistory) importOne(ctx context.Context, c artifactChoice, limit
 			return "", errors.New("artifact and workflow provenance disagree")
 		}
 		var run struct {
-			SHA                     string `json:"head_sha"`
-			Attempt                 int64  `json:"run_attempt"`
+			SHA                     string    `json:"head_sha"`
+			Branch                  string    `json:"head_branch"`
+			Started                 time.Time `json:"run_started_at"`
+			Attempt                 int64     `json:"run_attempt"`
 			Name, Conclusion, Event string
 			Pulls                   []struct {
 				Number int64
@@ -266,6 +309,23 @@ func (h *firmwareHistory) importOne(ctx context.Context, c artifactChoice, limit
 		meta, err := firmwareGitHub(ctx, h.repo, fmt.Sprintf("runs/%d/attempts/%d", c.Run, b.Attempt), 1<<20)
 		if err != nil || json.Unmarshal(meta, &run) != nil || run.SHA != c.Commit || run.Name != b.Workflow || run.Attempt != b.Attempt || run.Conclusion != "success" {
 			return "", errors.New("successful build attempt not confirmed")
+		}
+		// Only a confirmed push can establish a CI branch baseline. Never
+		// promote a PR whose source branch happens to have the same name.
+		if b.Kind == "main" && (run.Event != "push" || run.Branch == "" || run.Branch != b.Branch) {
+			return "", errors.New("default branch push not confirmed")
+		}
+		if b.Kind == "commit" || b.Kind == "main" {
+			r.Build.Branch = ""
+			if run.Event == "push" {
+				r.Build.Branch = run.Branch
+				if run.Branch != "" && run.Branch == h.defaultBranch && b.PR == 0 {
+					r.Build.Kind = "main"
+				}
+				if !run.Started.IsZero() {
+					r.Build.Time = run.Started
+				}
+			}
 		}
 		if run.Event == "pull_request" && b.Kind != "merge" && b.Kind != "head" {
 			return "", errors.New("PR artifact lacks explicit head or merge identity")
@@ -445,7 +505,7 @@ func newFirmwareHistory(ctx context.Context, src *Source, files []*FileDiff, noG
 				h.limits = append(h.limits, "Only the first 64 local artifacts were listed")
 				break
 			}
-			if !strings.HasSuffix(f.Name(), ".firmware.json") && !strings.HasSuffix(f.Name(), ".firmware.zip") {
+			if !strings.HasSuffix(f.Name(), ".firmware.json") && !strings.HasSuffix(f.Name(), ".firmware.zip") && !strings.HasSuffix(f.Name(), ".firmware.elf") {
 				continue
 			}
 			if info, err := f.Info(); err == nil && info.Mode().IsRegular() {
@@ -461,6 +521,10 @@ func newFirmwareHistory(ctx context.Context, src *Source, files []*FileDiff, noG
 	h.load(ctx)
 	if !noGH && h.pr > 0 && len(src.Github) == 2 {
 		h.discover(ctx)
+	}
+	if len(h.builds) > 0 || len(h.choices) > 0 || h.catalog != "" {
+		online := !noGH && h.pr > 0 && len(src.Github) == 2 && slices.ContainsFunc(h.choices, func(c artifactChoice) bool { return c.Branch != "" })
+		h.defaultBranch, h.defaultTip = firmwareDefaultBranch(ctx, src.Repo, h.repo, online)
 	}
 	remaining := autoBytes
 	for _, c := range h.choices {
@@ -503,6 +567,23 @@ func (h *firmwareHistory) defaultHead() fw.Record {
 	return best
 }
 
+// A verified merge can be the only image produced for this PR. Keep
+// its target selected even when a newer default branch build is imported.
+func (h *firmwareHistory) reviewMerge() fw.Record {
+	var best fw.Record
+	for _, r := range h.builds {
+		b := r.Build
+		v := b.Revision
+		if b.Kind != "merge" || v == nil || v.Head != h.head || v.Base != h.base || h.pr == 0 || b.PR != h.pr || !h.preferred(b) {
+			continue
+		}
+		if best.ID == "" || b.Time.After(best.Build.Time) || b.Time.Equal(best.Build.Time) && r.ID < best.ID {
+			best = r
+		}
+	}
+	return best
+}
+
 // A native image may only carry a short revision. Once one such head is
 // available, keep room for a base before trying another head download.
 // This only schedules downloads. A hint never qualifies as an exact pin.
@@ -528,17 +609,45 @@ func (h *firmwareHistory) baseFolderBytes() int64 {
 // revision. Establish the reviewed target first. A different variant, PR,
 // analyzer or synthetic merge must not end the search for that target.
 func (h *firmwareHistory) autoCI(ctx context.Context, remaining int) {
-	for i, rev := range []string{h.head, h.base} {
-		if rev == "" || i == 1 && h.base == h.head {
+	// Give the default branch first use of the remaining budget once
+	// the reviewed target is known. A single artifact may also be the base.
+	tried := map[int64]bool{}
+	for _, phase := range []string{"head", "default", "base"} {
+		rev := h.head
+		if phase == "base" {
+			rev = h.base
+		}
+		if rev == "" || phase == "base" && h.base == h.head {
 			continue
 		}
 		head := h.defaultHead()
+		choices := h.choices
+		if phase == "default" {
+			if head.ID == "" {
+				head = h.reviewMerge()
+			}
+			if head.ID == "" {
+				continue
+			}
+			if saved, _ := h.savedBaseline(head); saved != nil {
+				continue
+			}
+			choices = slices.Clone(choices)
+			slices.SortStableFunc(choices, func(a, b artifactChoice) int { return cmp.Compare(b.ID, a.ID) })
+		}
 		var reserve int64
-		for _, c := range h.choices {
+		for _, c := range choices {
 			if ctx.Err() != nil {
 				return
 			}
-			if c.file != "" || c.Commit != rev || h.artifact != "" && c.Name != h.artifact {
+			if c.file != "" || h.artifact != "" && c.Name != h.artifact {
+				continue
+			}
+			if phase == "default" {
+				if (c.Branch != cmp.Or(h.defaultBranch, "main") && (c.Branch != "" || c.Commit != h.defaultTip)) || c.Commit == h.head {
+					continue
+				}
+			} else if c.Commit != rev {
 				continue
 			}
 			if fw.FolderAttempt(c.Name, c.Run) != 0 && h.artifact == "" && !h.primaryFolder(c) {
@@ -546,9 +655,10 @@ func (h *firmwareHistory) autoCI(ctx context.Context, remaining int) {
 			}
 			r, ok := h.cached(c)
 			if !ok {
-				if c.Expired || c.Bytes <= 0 || c.Bytes > int64(remaining)-reserve {
+				if tried[c.ID] || c.Expired || c.Bytes <= 0 || c.Bytes > int64(remaining)-reserve {
 					continue
 				}
+				tried[c.ID] = true
 				remaining -= int(c.Bytes)
 				id, err := h.importOne(ctx, c, int(c.Bytes))
 				if err != nil {
@@ -558,7 +668,13 @@ func (h *firmwareHistory) autoCI(ctx context.Context, remaining int) {
 				r = h.builds[id]
 			}
 			b := r.Build
-			if i == 0 && b.Origin == "build-folder" && b.Kind != "merge" && b.Commit == "" && b.RevisionHint != "" && strings.HasPrefix(rev, b.RevisionHint) && h.preferred(b) {
+			if phase == "default" {
+				if h.mainBuild(b) && h.preferred(b) && head.Compatible(r) {
+					break
+				}
+				continue
+			}
+			if phase == "head" && b.Origin == "build-folder" && b.Kind != "merge" && b.Commit == "" && b.RevisionHint != "" && strings.HasPrefix(rev, b.RevisionHint) && h.preferred(b) {
 				if size := h.baseFolderBytes(); size <= int64(remaining) {
 					reserve = size
 				}
@@ -633,15 +749,20 @@ func (h *firmwareHistory) report(selected string) firmwareReport {
 		selected = h.defaultHead().ID
 	}
 	if selected == "" && h.localCoverage == nil {
-		for _, id := range r.IDs {
-			if h.builds[id].Build.Origin != "" && h.preferred(h.builds[id].Build) {
-				selected = id
-				if h.builds[id].Build.Kind == "merge" {
-					r.Limits = append(r.Limits, "No exact head build available. Showing the PR merge build.")
-				} else {
-					r.Limits = append(r.Limits, "No exact head build available. Showing historical evidence only.")
+		selected = h.reviewMerge().ID
+		if selected == "" {
+			for _, id := range r.IDs {
+				if b := h.builds[id].Build; b.Origin != "" && h.preferred(b) {
+					selected = id
+					break
 				}
-				break
+			}
+		}
+		if selected != "" {
+			if h.builds[selected].Build.Kind == "merge" {
+				r.Limits = append(r.Limits, "No exact head build available. Showing the PR merge build.")
+			} else {
+				r.Limits = append(r.Limits, "No exact head build available. Showing historical evidence only.")
 			}
 		}
 	}
@@ -681,6 +802,11 @@ func (h *firmwareHistory) report(selected string) firmwareReport {
 		if b.Compatible(head) && b.Build.Kind != "merge" {
 			// Large file and symbol series load individually on request.
 			b.Symbols = nil
+			if h.mainBuild(b.Build) {
+				b.Build.Kind = "main"
+			} else if b.Build.Kind == "main" {
+				b.Build.Kind = "commit"
+			}
 			r.History = append(r.History, b.Point())
 		}
 	}
@@ -691,8 +817,27 @@ func (h *firmwareHistory) report(selected string) firmwareReport {
 	if h.release != "" && r.Defaults["Release"] == "" && head.Build.Release != h.release {
 		r.Limits = append(r.Limits, "Requested release unavailable for this target · "+h.release)
 	}
+	saved, err := h.savedBaseline(head)
+	if err != nil {
+		r.Limits = append(r.Limits, err.Error())
+	}
+	if saved != nil {
+		r.Saved = &saved.Build
+		// Keep the live pin set independent of the persistent selection.
+		r.Defaults = maps.Clone(r.Defaults)
+		r.Defaults[savedLabel] = "saved/" + saved.ID
+	}
+	for _, label := range []string{savedLabel, "Main", "Exact base", "Merge base"} {
+		if r.Defaults[label] != "" {
+			r.DefaultBaseline = label
+			break
+		}
+	}
 	for k, id := range r.Defaults {
 		b := h.builds[id]
+		if k == savedLabel {
+			b = *saved
+		}
 		c := fw.Overview(b, head, h.comparisonRenames(b, head), h.budgets)
 		for _, d := range c.Changes {
 			if d.Regression || d.Kind == "Bytes" && (d.Name == "flash" || d.Name == "ram" || d.Name == "section/retained") {
@@ -702,12 +847,11 @@ func (h *firmwareHistory) report(selected string) firmwareReport {
 	}
 	return r
 }
-func (h *firmwareHistory) compare(head fw.Record, base string) fw.Comparison {
-	if base == "" {
-		return fw.Comparison{Changes: fw.CheckBudgets(nil, head, h.budgets), Limits: []string{"No comparison baseline selected"}}
+func (h *firmwareHistory) compare(head fw.Record, base *fw.Record) fw.Comparison {
+	if base == nil {
+		return fw.Uncompared(head, h.budgets)
 	}
-	b := h.builds[base]
-	return fw.Compare(b, head, h.comparisonRenames(b, head), h.budgets)
+	return fw.Compare(*base, head, h.comparisonRenames(*base, head), h.budgets)
 }
 
 func (h *firmwareHistory) comparisonRenames(b, head fw.Record) map[string]string {
@@ -776,14 +920,18 @@ func (h *firmwareHistory) importFolder(ctx context.Context, c artifactChoice, at
 		return "", errors.New("successful build attempt not confirmed")
 	}
 	b := fw.Build{Target: fw.Target{Repository: h.repo}, Workflow: run.Name, Run: c.Run, Attempt: attempt, Time: run.Time, Commit: c.Commit, Branch: run.Branch, Kind: "commit", Artifact: c.Name}
-	if run.Event == "push" && run.Branch == "main" {
+	if run.Event == "push" && run.Branch != "" && run.Branch == h.defaultBranch {
 		b.Kind = "main"
+	}
+	if run.Event != "push" {
+		b.Branch = ""
 	}
 	if run.Event == "pull_request" {
 		b.Commit = ""
 		for _, p := range run.Pulls {
 			if p.Head.SHA == c.Commit && p.Number == h.pr && h.pr != 0 {
 				b.Kind = "head"
+				b.Branch = run.Branch
 				b.PR = h.pr
 				b.Commit = c.Commit
 				break

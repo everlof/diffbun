@@ -28,6 +28,7 @@ type SymbolChange struct {
 	Change                     int64
 }
 type Comparison struct {
+	Findings             []Finding `json:",omitempty"`
 	Increases, Decreases []SymbolChange
 	Baseline, Label      string
 	Changes              []Delta
@@ -36,6 +37,9 @@ type Comparison struct {
 }
 
 func (r Record) Compatible(b Record) bool {
+	if r.Graph != nil && b.Graph != nil && (r.Graph.ISA != b.Graph.ISA || r.ELFVersion != b.ELFVersion) {
+		return false
+	}
 	return r.Build.Target == b.Build.Target && r.Build.Adapter == b.Build.Adapter && r.Build.Analyzer == b.Build.Analyzer && r.Schema == b.Schema
 }
 func (r Record) Metrics() map[string]int64 { return r.MetricsFor(nil) }
@@ -88,7 +92,7 @@ func (r Record) MetricsFor(renames map[string]string) map[string]int64 {
 
 type item struct {
 	kind, name, value, path string
-	line, severity          int
+	line                    int
 	symbol                  *Symbol
 }
 
@@ -109,7 +113,9 @@ func stackDescription(s Stack) string {
 	if s.Allocation != nil {
 		total += fmt.Sprintf(" / %d B allocated", *s.Allocation)
 	}
-	if complete {
+	if complete && s.Native {
+		total += " · static estimate"
+	} else if complete {
 		total += " · reported complete"
 	} else {
 		total += " · partial"
@@ -158,24 +164,17 @@ func inventory(r Record, renames map[string]string) (map[string]item, map[string
 		if s.Hash != "" {
 			text += " · " + s.Hash
 		}
-		add(key, item{"Symbol", s.Name, text, s.Path, s.Line, 0, s})
+		add(key, item{"Symbol", s.Name, text, s.Path, s.Line, s})
 	}
 	for _, e := range r.Entries {
-		add("e"+entryKey(e), item{e.Kind, e.Group + " / " + e.Name, e.Value + " · " + e.Handler, e.Path, e.Line, 0, nil})
+		add("e"+entryKey(e), item{e.Kind, e.Group + " / " + e.Name, e.Value + " · " + e.Handler, e.Path, e.Line, nil})
 	}
 	for _, s := range r.Stacks {
-		add("stack"+stackKey(s), item{"Stack", stackKey(s), stackDescription(s), "", 0, 0, nil})
-	}
-	for _, x := range r.Issues {
-		kind, name := "Finding", x.ID
-		if x.Tool == "UBSan" {
-			kind, name = "Runtime report", "UBSan"
-		}
-		add("issue"+kind+x.ID, item{kind, name, fmt.Sprintf("%d · %s", x.Severity, x.Text), x.Path, x.Line, x.Severity, nil})
+		add("stack"+stackKey(s), item{"Stack", stackKey(s), stackDescription(s), "", 0, nil})
 	}
 	for _, region := range r.Regions {
 		if region.Capacity != nil {
-			add("limit"+region.Name, item{"regions", region.Name + " capacity", fmt.Sprint(*region.Capacity) + " B", "", 0, 0, nil})
+			add("limit"+region.Name, item{"regions", region.Name + " capacity", fmt.Sprint(*region.Capacity) + " B", "", 0, nil})
 		}
 	}
 	if p := r.Package; p != nil {
@@ -185,8 +184,8 @@ func inventory(r Record, renames map[string]string) (map[string]item, map[string
 		}
 		hardware := slices.Clone(p.Hardware)
 		slices.Sort(hardware)
-		add("package", item{"Package", "Hardware / debug", cmp.Or(strings.Join(hardware, ", "), "unknown") + " · " + debug + " · " + r.Integrity + " · " + r.Signature, "", 0, 0, nil})
-		add("package-digest", item{"Package", "Package SHA-256", p.Digest, "", 0, 0, nil})
+		add("package", item{"Package", "Hardware / debug", cmp.Or(strings.Join(hardware, ", "), "unknown") + " · " + debug + " · " + r.Integrity + " · " + r.Signature, "", 0, nil})
+		add("package-digest", item{"Package", "Package SHA-256", p.Digest, "", 0, nil})
 	}
 	return m, ambiguous
 }
@@ -215,18 +214,26 @@ func compare(before, after Record, renames map[string]string, budgets []Budget, 
 	if before.Build.Toolchain != after.Build.Toolchain || before.Build.Optimization != after.Build.Optimization {
 		c.Limits = append(c.Limits, "Toolchain or optimization changed. Size differences may come from the build.")
 	}
+	c.findings(before, after, renames)
 	a, b := before.MetricsFor(renames), after.Metrics()
 	if overview {
 		before.Symbols, after.Symbols = nil, nil
 		before.Entries, after.Entries = nil, nil
 		before.Package, after.Package = nil, nil
 	}
-	metricKeys := slices.AppendSeq(slices.Collect(maps.Keys(a)), maps.Keys(b))
+	// Symbols have their own inventory. Avoid sorting thousands of keys
+	// here only to skip them before comparing totals.
+	var metricKeys []string
+	for _, metrics := range []map[string]int64{a, b} {
+		for k := range metrics {
+			if strings.HasPrefix(k, "symbol/") || strings.HasPrefix(k, "stack/") || overview && strings.HasPrefix(k, "file/") {
+				continue
+			}
+			metricKeys = append(metricKeys, k)
+		}
+	}
 	slices.Sort(metricKeys)
 	for _, k := range slices.Compact(metricKeys) {
-		if strings.HasPrefix(k, "symbol/") || strings.HasPrefix(k, "stack/") || overview && strings.HasPrefix(k, "file/") {
-			continue
-		}
 		v, old := a[k]
 		n, now := b[k]
 		if old != now {
@@ -252,8 +259,12 @@ func compare(before, after Record, renames map[string]string, budgets []Budget, 
 			c.Changes = append(c.Changes, Delta{Kind: "Bytes", Name: k, Before: strconv.FormatInt(v, 10), After: fmt.Sprintf("%d (%+d)", b[k], b[k]-v)})
 		}
 	}
-	left, dupA := inventory(before, renames)
-	right, dupB := inventory(after, nil)
+	aFacts, bFacts := before, after
+	if overview {
+		aFacts.Stacks, bFacts.Stacks = nil, nil
+	}
+	left, dupA := inventory(aFacts, renames)
+	right, dupB := inventory(bFacts, nil)
 	keys := slices.AppendSeq(slices.Collect(maps.Keys(left)), maps.Keys(right))
 	slices.Sort(keys)
 	if len(dupA)+len(dupB) > 0 {
@@ -270,7 +281,7 @@ func compare(before, after Record, renames map[string]string, budgets []Budget, 
 		if !now {
 			z = x
 		}
-		coverage := map[string]string{"Finding": "issues", "Runtime report": "ubsan", "Stack": "stacks", "Symbol": "symbols", "Package": "package"}[z.kind]
+		coverage := map[string]string{"Stack": "stacks", "Symbol": "symbols", "Package": "package"}[z.kind]
 		if coverage == "" {
 			coverage = z.kind
 		}
@@ -281,7 +292,7 @@ func compare(before, after Record, renames map[string]string, budgets []Budget, 
 			}
 			continue
 		}
-		delta := Delta{z.kind, z.name, x.value, y.value, z.path, z.line, !now, y.severity > x.severity}
+		delta := Delta{z.kind, z.name, x.value, y.value, z.path, z.line, !now, false}
 		if z.symbol != nil {
 			// Relinking can change thousands of byte sequences without
 			// affecting sizes. Preserve both digests for a separate list.
@@ -317,7 +328,8 @@ func compare(before, after Record, renames map[string]string, budgets []Budget, 
 	})
 	c.Increases = largestChanges(c.Increases, 1)
 	c.Decreases = largestChanges(c.Decreases, -1)
-	c.Changes = append(c.Changes, allocationRegressions(before, after)...)
+	c.allocations(before, after)
+	c.budgetFindings(a, b, &before, after, budgets)
 	c.Changes = append(c.Changes, checkBudgets(a, b, &before, after, budgets)...)
 	slices.SortStableFunc(c.Changes, func(x, y Delta) int {
 		if x.Regression == y.Regression {
@@ -333,35 +345,49 @@ func compare(before, after Record, renames map[string]string, budgets []Budget, 
 
 // Compare the excess, not just the size. An allocation can shrink while
 // the measured depth stays constant. A partial path cannot settle this.
-func allocationRegressions(before, after Record) []Delta {
-	type usage struct{ used, capacity int64 }
-	values := func(r Record) map[string]usage {
-		result := map[string]usage{}
-		for _, region := range r.Regions {
-			if region.Capacity != nil {
-				result[region.Space+" / "+region.Name] = usage{region.Used, *region.Capacity}
-			}
+type usage struct{ used, capacity int64 }
+
+func (r Record) allocations() map[string]usage {
+	result := map[string]usage{}
+	for _, region := range r.Regions {
+		if region.Capacity != nil {
+			result[region.Space+" / "+region.Name] = usage{region.Used, *region.Capacity}
 		}
-		for _, s := range r.Stacks {
-			if depth, complete := s.Estimate(); complete && s.Allocation != nil {
-				result["Stack estimate / "+stackKey(s)] = usage{depth, *s.Allocation}
-			}
-		}
-		return result
 	}
-	a, b := values(before), values(after)
-	var out []Delta
-	for _, k := range slices.Sorted(maps.Keys(b)) {
-		x, ok := a[k]
-		y := b[k]
-		if !ok || y.used-y.capacity <= max(int64(0), x.used-x.capacity) {
+	for _, s := range r.Stacks {
+		if s.Allocation == nil {
 			continue
 		}
-		out = append(out, Delta{Kind: "Allocation", Name: k, Regression: true,
-			Before: fmt.Sprintf("%d / %d B", x.used, x.capacity),
-			After:  fmt.Sprintf("%d / %d B · %d B over", y.used, y.capacity, y.used-y.capacity)})
+		if depth, complete := s.Estimate(); complete {
+			result["Stack estimate / "+stackKey(s)] = usage{depth, *s.Allocation}
+		}
 	}
-	return out
+	return result
+}
+
+func (c *Comparison) allocations(before, after Record) {
+	a, b := before.allocations(), after.allocations()
+	if len(a)+len(b) == 0 {
+		return
+	}
+	keys := slices.AppendSeq(slices.Collect(maps.Keys(a)), maps.Keys(b))
+	slices.Sort(keys)
+	for _, k := range slices.Compact(keys) {
+		x, old := a[k]
+		y, now := b[k]
+		f, over := excess("Allocation", k, x, old, y, now)
+		if !over {
+			continue
+		}
+		// Changes lists the overruns that grew.
+		f.InChanges = f.Status == "New" || f.Status == "Worsened"
+		c.Findings = append(c.Findings, f)
+		if f.InChanges {
+			c.Changes = append(c.Changes, Delta{Kind: "Allocation", Name: k, Regression: true,
+				Before: fmt.Sprintf("%d / %d B", x.used, x.capacity),
+				After:  fmt.Sprintf("%d / %d B · %d B over", y.used, y.capacity, y.used-y.capacity)})
+		}
+	}
 }
 
 func largestChanges(changes []SymbolChange, direction int64) []SymbolChange {

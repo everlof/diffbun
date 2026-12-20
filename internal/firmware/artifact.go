@@ -85,6 +85,7 @@ type Frame struct {
 	Bytes        *int64
 }
 type Stack struct {
+	Native              bool `json:",omitempty"`
 	Depth, Allocation   *int64
 	Name, Context       string
 	Frames              []Frame
@@ -110,6 +111,7 @@ func (s Stack) Estimate() (int64, bool) {
 }
 
 type Issue struct {
+	Root           string `json:",omitempty"`
 	Tool           string
 	ID, Text, Path string
 	Line, Severity int
@@ -145,7 +147,8 @@ func (s *sectionSizes) UnmarshalJSON(data []byte) error {
 }
 
 type Summary struct {
-	CoverageRoot string `json:",omitempty"`
+	Roots        []StackRoot `json:",omitempty"`
+	CoverageRoot string      `json:",omitempty"`
 	Tests        []TestResult
 	Schema       int
 	Build        Build
@@ -159,8 +162,10 @@ type Summary struct {
 	Coverage     []string
 }
 type Record struct {
+	ELFVersion string `json:",omitempty"`
 	Summary
-	Execution                               *LCOV `json:",omitempty"`
+	Graph                                   *CallGraph `json:",omitempty"`
+	Execution                               *LCOV      `json:",omitempty"`
 	ID, ArchiveDigest, Integrity, Signature string
 	ArtifactID                              int64
 	Limits                                  []string
@@ -199,6 +204,10 @@ func (s Summary) Validate() error {
 		}
 	}
 	switch b.Origin {
+	case "elf":
+		if b.Commit != "" || b.Kind != "commit" || b.Run != 0 || b.Attempt != 0 || b.Analyzer != ELFAnalyzer || b.Adapter != "elf/1" || !sha.MatchString(b.Digest) || b.RevisionHint != b.Digest[:12] {
+			return errors.New("invalid local image identity")
+		}
 	case "":
 		if !pinned || b.Run <= 0 || b.Attempt <= 0 || b.RevisionHint != "" {
 			return errors.New("invalid build provenance")
@@ -253,6 +262,16 @@ func (s Summary) Validate() error {
 	for _, e := range s.Entries {
 		if !slices.Contains([]string{"registry", "peripheral", "callback", "interrupt", "command", "protocol", "capability", "thread", "layout", "instruction"}, e.Kind) || e.Group == "" || e.Name == "" || !validLoc(e.Path, e.Line) || !unique("e"+entryKey(e)) {
 			return errors.New("invalid or duplicate platform entry")
+		}
+	}
+	if len(s.Roots) > 256 {
+		return errors.New("too many firmware roots")
+	}
+	for _, root := range s.Roots {
+		if !slices.Contains([]string{"task", "system", "interrupt"}, root.Context) || !clean(root.Entry) ||
+			root.Entry == "" || len(root.Entry) > 512 || !clean(root.Name) || len(root.Name) > 512 ||
+			root.Allocation != nil && !bytesOK(*root.Allocation) {
+			return errors.New("invalid firmware root")
 		}
 	}
 	for _, st := range s.Stacks {
@@ -346,6 +365,9 @@ func Read(ctx context.Context, data []byte, o Options) (Record, error) {
 	if dec.Decode(&r.Summary) != nil || dec.Decode(new(any)) != io.EOF {
 		return r, errors.New("malformed firmware summary")
 	}
+	if r.Has("elf-stack") || slices.ContainsFunc(r.Issues, func(i Issue) bool { return i.Tool == "ELF stack" || i.Root != "" }) || slices.ContainsFunc(r.Stacks, func(s Stack) bool { return s.Native }) {
+		return r, errors.New("reserved ELF evidence")
+	}
 	if r.Build.Origin != "" {
 		return r, errors.New("reserved build origin")
 	}
@@ -390,7 +412,7 @@ func Read(ctx context.Context, data []byte, o Options) (Record, error) {
 	} else if !r.Has("debug") {
 		r.Limits = append(r.Limits, "Debug source coverage unavailable or partial")
 	}
-	if !r.Has("stacks") {
+	if !r.Has("stacks") && (!r.Has("elf-stack") || len(r.Stacks) == 0) {
 		r.Limits = append(r.Limits, "Stack coverage incomplete")
 	}
 	if !r.Has("capability") {
@@ -438,6 +460,12 @@ func (r Record) RunURL() string {
 
 func (r Record) Identity(o Options) string {
 	keys := []any{Reader, r.ArchiveDigest, r.Build.Analyzer, r.Build.Adapter, r.Schema, r.ArtifactID, o.PublicKey}
+	if r.ELFVersion != "" {
+		keys = append(keys, r.ELFVersion)
+	}
+	if r.Build.Origin == "elf" {
+		keys = append(keys, r.Build.Target, r.Build.Artifact, r.Roots)
+	}
 	if r.Build.Origin == "build-folder" {
 		keys = append(keys, r.Build.Component)
 		if v := r.Build.Revision; v != nil && v.SHA != "" {
@@ -445,4 +473,10 @@ func (r Record) Identity(o Options) string {
 		}
 	}
 	return Identity(keys)
+}
+
+// Old image-backed summaries can still be displayed offline. Reanalyze
+// them when their source archive becomes available.
+func (r Record) NeedsELF() bool {
+	return r.ELFVersion != ELFAnalyzer && (r.Build.Origin == "build-folder" && r.Build.Analyzer == "elf/1" || r.Build.Origin == "" && len(r.Sections) > 0 && !slices.Contains(r.Limits, "Analyzer evidence only. Image digest declared, image unavailable."))
 }

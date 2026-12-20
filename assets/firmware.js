@@ -22,7 +22,10 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     return `<lens-select id="fw-${id}" aria-label="${name}">` + sorted.map(([v,t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("") + "</lens-select>";
   };
   const id = () => selected + ":" + base;
-  const build = key => report?.Builds?.[report.IDs.indexOf(key)];
+  const saved = () => report?.Defaults?.["Saved baseline"];
+  const automatic = () => report?.Defaults?.[report.DefaultBaseline] || "";
+  let manualBaseline = false;
+  const build = key => key && key===saved() ? report.Saved : report?.Builds?.[report.IDs.indexOf(key)];
   function revisionEvidence(b) {
     let html=muted(b.Commit || "Exact checkout unconfirmed · historical evidence only");
     const v=b.Revision;
@@ -34,7 +37,7 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     }
     return html;
   }
-  const label = b => [b.Kind, b.Release || (b.Branch !== b.Kind && b.Branch), b.Board, b.Component, b.Variant, b.Commit.slice(0,10) || b.RevisionHint, b.Run ? "#"+b.Run+"."+b.Attempt : b.Artifact].filter(Boolean).join(" · ");
+  const label = b => [b.Origin==="elf"?"ELF":b.Kind, b.Release || (b.Branch !== b.Kind && b.Branch), b.Board, b.Component, b.Variant, b.Commit.slice(0,10) || b.RevisionHint, b.Run ? "#"+b.Run+"."+b.Attempt : b.Artifact].filter(Boolean).join(" · ");
   async function get(part, params = {}, post = false) {
     const query = new URLSearchParams({part, build: host.build, since: host.since || "", ...params});
     const response = await fetch("/api/analysis/firmware?" + query, {
@@ -46,7 +49,7 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
   }
   function countSummary() {
     const n = list(sides?.[1].Notes).length + list(sides?.[0].Notes).length;
-    const issues = list(report?.Deltas?.["Exact base"]).filter(d => d.Regression).length;
+    const issues = list(report?.Deltas?.[report.DefaultBaseline]).filter(d => d.Regression).length;
     count.textContent = issues ? plural(issues, "regression") : selected ? "Build ready" : n ? plural(n, "note") : report && sides ? "Review" : message ? "Unavailable" : "Checking…";
   }
   function location(p, old, revision, repository, captured = false) {
@@ -232,12 +235,18 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
       html+=box(`<strong>${esc(label(b))}</strong>`+muted([b.Toolchain,b.Optimization,b.Config,b.Workflow,b.Artifact].join(" · "))+
         (!b.Run || b.Repository.startsWith("local/") ? "" : `<a target="_blank" rel="noreferrer" href="https://github.com/${esc(b.Repository)}/actions/runs/${b.Run}/attempts/${b.Attempt}">Open workflow attempt</a>`)+
         disclosure("Build provenance",revisionEvidence(b)+muted("Image SHA-256 · "+b.Digest)+muted([b.Time,b.Analyzer,b.Adapter].join(" · "))));
+      const pinned=saved()?.slice(6)||"";
+      const save=b.Kind==="merge" || pinned===selected ? "" : btn("save",selected,pinned?"Replace saved baseline":"Save as baseline");
+      // A button comes before its note, as with the other actions here. Clear sits in the saved baseline's own box.
+      if (save) html+=row(save+muted("Kept on this computer for this repository and target"));
       if (b.Run && !b.Repository.startsWith("local/") && choices.some(c=>loaded.has(c.ID)&&c.Run===b.Run&&c.Name===b.Artifact)) {
         html+=row(btn("earlier",1,"Load earlier builds")+muted("Up to five matching archives · 64 MiB total"));
       }
-      for (const [k,v] of Object.entries(report.Defaults || {})) {
+      const options=Object.entries(report.Defaults || {}).sort(([a],[b])=>Number(b===report.DefaultBaseline)-Number(a===report.DefaultBaseline));
+      for (const [k,v] of options) {
         const a=build(v);
-        html+=box(row(`<strong>${esc(k)}</strong> ${esc(label(a))}`+btn("compare",v,"Compare"))+
+        html+=box(row(`<strong>${esc(k)}</strong>`+(k===report.DefaultBaseline?'<span class="tag">Default</span>':"")+`<span>${esc(label(a))}</span>`+
+          btn("compare",v,"Compare")+(v===saved()?btn("clear",pinned,"Clear baseline"):""))+
           list(report.Deltas[k]).map(d=>row(`<span class="${d.Regression?"fw-bad":""}">${esc(d.Name)} · ${esc(d.Removed?"Removed (was "+d.Before+")":d.After)}</span>`)).join(""));
       }
     }
@@ -307,7 +316,8 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
 
   function changes() {
     const d=details.get(id()), history=list(report.History);
-    const select=row(pick("base","Pinned baseline",[["","No baseline"],...history.filter(p=>p.ID!==selected).map(p=>[p.ID,label(build(p.ID))])],base));
+    const pinned=saved()?[[saved(),"Saved baseline · "+label(report.Saved)]]:[];
+    const select=row(pick("base","Pinned baseline",[["","No baseline"],...pinned,...history.filter(p=>p.ID!==selected).map(p=>[p.ID,label(build(p.ID))])],base));
     if (!d) return select+muted("Loading comparison…");
     const r=d.Current, b=r.Build;
     const link=(x,a)=>x.Path&&a ? row(pathHTML(x.Path)+(a.Commit?location(x,a.Commit===report.Base,a.Commit,a.Repository):"")) : "";
@@ -317,6 +327,24 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
       html+=disclosure("Baseline evidence",revisionEvidence(a)+
         muted([a.Time,a.Config,a.Toolchain,a.Optimization,a.Workflow,a.Artifact].join(" · "))+
         muted("Image SHA-256 · "+a.Digest)+limits(d.Baseline.Limits));
+    }
+    // Regressions and Other changes list the findings that changed. Findings keeps the rest.
+    const findings=list(d.Comparison.Findings).filter(x=>!x.InChanges);
+    if (findings.length) {
+      html+="<h3>Findings</h3>";
+      const finding=x=>{
+        const a=x.BaselineOnly?d.Baseline?.Build:b;
+        return box(row((a?.Commit?location(x,a.Commit===report.Base,a.Commit,a.Repository):"")+`<span><strong>${esc(x.Tool||x.ID)}</strong> · ${esc(x.Text)}</span>`)+
+          (x.BaselineOnly && x.Status==="Uncompared"?muted("Only reported in the baseline"):""));
+      };
+      // Findings in files are listed by file, those without one first.
+      for (const status of ["New","Worsened","Existing","Improved","Resolved","Uncompared"]) {
+        const items=findings.filter(x=>x.Status===status);
+        if (!items.length) continue;
+        const files=[...byPath(items,x=>x.Path||"")].sort(([a],[b])=>Number(!!a)-Number(!!b));
+        html+=disclosure(status+" · "+fmt(items.length),files.map(([path,group])=>path ?
+          `<div class="file-group">${pathHTML(path)}${group.map(finding).join("")}</div>` : group.map(finding).join("")).join(""));
+      }
     }
     const delta=list(d.Comparison.Changes);
     const digests=list(d.Comparison.DigestChanges);
@@ -356,21 +384,44 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
         row(pick("filter","Filter symbols",[["*","All files"],...[...files.keys()].map(p=>[p,p||"Unknown source"])],filter))+(filter&&filter!=="*"?btn("series","file/"+filter,"File history"):"")+
         disclosure("Source and symbol sizes", symbols.filter(x=>filter==="*"||filter===x.Path).sort((a,b)=>b.Bytes-a.Bytes).slice(0,200).map(x=>row(`<code>${esc(x.Name)}</code> ${fmt(x.Bytes)} B · ${esc(x.Scope)} · ${esc(x.Section)}`+link(x,b)+btn("series",["symbol",x.Path,x.Scope,x.Name].join("/"),"Trend"))).join(""));
     }
-    if (r.Stacks?.length) html+="<h3>Stack paths</h3>"+muted("Estimates from reported frames. Partial paths cannot establish an upper bound or stack safety.")+
+    if (r.Graph?.Nodes?.length) {
+      const g=r.Graph;
+      html+="<h3>Call graph · "+esc(g.ISA)+"</h3>"+muted([plural(g.Nodes.length,"function"),g.Direct?plural(g.Direct,"direct call")+(g.Tail?" ("+fmt(g.Tail)+" tail)":""):"",g.Indirect?plural(g.Indirect,"indirect transfer"):""].filter(Boolean).join(" · "))+
+        '<details id="fw-calls"><summary>Explore calls and frames</summary>'+
+        row('<div class="search-wrap"><input type="search" aria-label="Filter functions" placeholder="Filter functions" id="fw-function"></div>')+
+        '<div id="fw-nodes"></div></details>';
+    }
+    if (r.Stacks?.length) html+="<h3>Stack paths</h3>"+muted("Partial paths cannot establish an upper bound. Static estimates cannot establish stack safety.")+
       r.Stacks.map(x=>{
         const frames=list(x.Frames), bytes=x.Depth??frames.reduce((n,f)=>n+(f.Bytes||0),0);
         const partial=!x.Complete||x.Recursive||x.Unresolved?.length||!frames.length||frames.some(f=>!f.Origin||f.Bytes==null);
-        return box(`<strong>${esc(x.Context)} · ${esc(x.Name)}</strong> · ${x.Depth!=null||frames.some(f=>f.Bytes!=null)?fmt(bytes)+" B":"Unknown"}${x.Allocation!=null?" / "+fmt(x.Allocation)+" B allocated":""} · ${partial?"Partial":"Reported complete"}`+
+        return box(`<strong>${esc(x.Context)} · ${esc(x.Name)}</strong> · ${x.Depth!=null||frames.some(f=>f.Bytes!=null)?fmt(bytes)+" B":"Unknown"}${x.Allocation!=null?" / "+fmt(x.Allocation)+" B allocated":""} · ${partial?"Partial":x.Native?"Static estimate":"Reported complete"}`+
           (x.Recursive?muted("Recursion reported"):"")+(x.Unresolved?.length?muted("Unresolved · "+x.Unresolved.join(", ")):"")+
           disclosure("Frame evidence",frames.map(f=>row(`<code>${esc(f.Name)}</code> ${f.Bytes==null?"Unknown":fmt(f.Bytes)+" B"} · ${esc(f.Origin||"Unknown origin")}`)).join("")));
       }).join("");
     if (r.Package) html+="<h3>Package</h3>"+box(esc(r.Integrity)+" · "+esc(r.Signature)+muted("Debug · "+(r.Package.Debug??"unknown")+" · Hardware · "+(r.Package.Hardware?.join(", ")||"unknown"))+muted("SHA-256 · "+r.Package.Digest));
-    const issues=record=>list(record?.Issues).map(x=>box(esc(x.Tool||x.ID)+" · "+esc(x.Text)+link(x,record.Build))).join("");
     return html+disclosure("Function tests",list(r.Tests).map(t=>row(esc([t.Function,t.Name,t.Result].join(" · "))+link(t,b))).join(""))+
       disclosure("Platform entries and protocol values",list(r.Entries).map(e=>row(`<strong>${esc(e.Kind)} · ${esc(e.Group)}</strong> ${esc([e.Name,e.Value,e.Handler].filter(Boolean).join(" · "))}`+link(e,b))).join(""))+
-      disclosure("All current findings",issues(r))+disclosure("Existing baseline findings",issues(d.Baseline))+
       disclosure("Artifact identity",muted("Archive SHA-256 · "+r.ArchiveDigest)+muted("Schema "+r.Schema+" · "+(r.ArtifactID||"Local import")));
   }
+  // Build just the visible page, on demand, even on large images.
+  function showCalls(start=0) {
+    const nodes=details.get(id())?.Current.Graph?.Nodes;
+    if (!nodes) return;
+    const term=$("#fw-function").value.trim().toLowerCase();
+    const matches=term?nodes.filter(n=>n.Name.toLowerCase().includes(term)):nodes;
+    const end=Math.min(start+40,matches.length);
+    // A pager only when there is more than one page, as for the changed-bytes list.
+    const pager=matches.length>40 ? row((start?btn("calls",start-40,"Previous"):"")+
+      `<span>${fmt(start+1)}–${fmt(end)} of ${fmt(matches.length)}</span>`+(end<matches.length?btn("calls",end,"Next"):"")) : "";
+    $("#fw-nodes").innerHTML=(matches.length?pager:muted("No matching functions"))+
+      matches.slice(start,end).map(n=>box("<strong>"+esc(n.Name)+"</strong> · "+fmt(n.Frame)+" B"+
+        (n.Uncertain?" · uncertain frame or control flow":"")+(n.Missing?" · unknown target":"")+(n.Indirect?" · "+n.Indirect+" indirect":"")+
+        list(n.Calls).slice(0,40).map(e=>row(esc((e.Tail?"Tail call → ":"→ ")+(nodes[e.To]?.Name||"unknown"))+" · "+fmt(e.Live)+" B live")).join("")+
+        (n.Calls?.length>40?muted("Showing 40 of "+fmt(n.Calls.length)+" direct calls"):""))).join("");
+  }
+  body.addEventListener("toggle",e=>{if(e.target.id==="fw-calls" && e.target.open) showCalls();},true);
+  body.addEventListener("input",e=>{if(e.target.id==="fw-function") showCalls();});
   function draw() {
     countSummary();
     if (!dialog.open) return;
@@ -390,7 +441,8 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     pending.set(group,token);
     message=""; draw();
     try {
-      const result=await get(part,params,["refresh","import","check","older","catalog","earlier"].includes(part));
+      const edit=part==="save-baseline" || part==="clear-baseline";
+      const result=await get(part,params,edit || ["refresh","import","check","older","catalog","earlier"].includes(part));
       if (token!==pending.get(group)) return;
       if (part==="check") checks.set(params.key,result);
       else if (part==="series") {
@@ -411,21 +463,22 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
         details.set(params.selected+":"+params.base,result);
       }
       else {
-        const keep=selected===result.Selected && part!=="refresh";
+        const keep=selected===result.Selected && part!=="refresh" && !edit;
         // Settings and imported coverage can change independently of the
         // image digest. Never reuse an earlier comparison after a refresh.
-        if (part==="refresh" || part==="catalog") {
+        if (edit || part==="refresh" || part==="catalog") {
           details.clear();
           pending.delete("details");
         }
         report=result; selected=result.Selected;
-        if (!keep || base && !list(report.IDs).includes(base)) {
-          base=report.Defaults?.["Exact base"] || report.Defaults?.["Merge base"] || "";filter="*";page=digestPage=0;
+        if (!keep || base && base!==saved() && !list(report.IDs).includes(base)) manualBaseline=false;
+        if (!manualBaseline && (!keep || base!==automatic())) {
+          base=automatic();filter="*";page=digestPage=0;
         }
         setFirmwareEvidence(report.Inline,selected?label(build(selected)):"", report.Execution,report.LocalCoverage?"Local LCOV":"LCOV");
         if (showHistory && selected) { metric="flash"; navigate("History"); }
         if (compareFrom && list(report.History).some(p=>p.ID===compareFrom)) {
-          base=compareFrom; navigate("Changes");
+          manualBaseline=true; base=compareFrom; navigate("Changes");
         } else if (tab==="Changes" && selected && !details.has(id())) {
           load("details",{selected,base});
         }
@@ -443,7 +496,7 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     switch(e.target.id){
       case "fw-unit": unit[side]=v;break;
       case "fw-build": return load("history",{selected:v});
-      case "fw-base": base=v;return navigate("Changes");
+      case "fw-base": manualBaseline=true; base=v;return navigate("Changes");
       case "fw-metric":metric=v;break;
       case "fw-filter":filter=v;break;
       default:return;
@@ -461,6 +514,9 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     }
     if (d.check) return load("check",{key:d.check});
     if (d.import) return load("import",{id:d.import,selected});
+    if (d.calls!=null) return showCalls(+d.calls);
+    if (d.save) return load("save-baseline",{selected,expected:saved()?.slice(6)||""});
+    if (d.clear) return load("clear-baseline",{selected,expected:d.clear});
     if (d.refresh) return load("refresh");
     if (d.earlier) return load("earlier",{selected});
     if (d.older) return load("older",{selected});
@@ -470,7 +526,7 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     if (d.pair) return load("history",{selected:d.pair},{compareFrom:d.from});
     if (d.compare) {
       if (d.compare===selected) return navigate("Builds");
-      base=d.compare;return navigate("Changes");
+      manualBaseline=true; base=d.compare;return navigate("Changes");
     }
     if (d.fpath) {
       const f=BY_PATH.get(d.fpath), l=rowsAt(f,+d.line,+d.line,+d.old?"old":"new")[0];

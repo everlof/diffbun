@@ -9,6 +9,19 @@
       <p class="demo-eyebrow">A little clarity before you ship.</p>
       <h2 id="demo-title">For the times you actually <span>need to look at the code.</span></h2>
       <p class="demo-description">Find the important changes. Ask why. Review together, right beside the code.</p>
+      <div id="demo-preview">
+        <div><strong id="demo-project"></strong><span id="demo-added"></span><span id="demo-removed"></span></div>
+        <p id="demo-question"></p>
+        <code id="demo-location"></code>
+      </div>
+    </div>
+    <div class="demo-picker">
+      <div class="demo-picker-heading"><h3 id="demo-picker-title">Explore a real pull request</h3><span id="demo-results" role="status"></span></div>
+      <div class="chips" id="demo-languages" role="group" aria-label="Filter by primary language"></div>
+      <div class="demo-examples" id="demo-examples" role="list" aria-labelledby="demo-picker-title"></div>
+      <div id="demo-snippet" hidden></div>
+    </div>
+    <div class="demo-about">
       <div class="demo-local">
         <span class="demo-local-icon" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 6h13M4 4.3v.1M6 4.3v.1m2.5 3.6 3.5 1.4-1.5.6-.6 1.5Z"/></svg></span>
         <div><strong>A Chrome extension for GitHub</strong><p>Click a pull request on GitHub and it opens in diffbun, in the same tab. <button class="link" id="demo-extension">Set it up</button></p></div>
@@ -17,10 +30,6 @@
         <span class="demo-local-icon" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="2"/><path d="M5 7V5a3 3 0 0 1 6 0v2M8 10v1"/></svg></span>
         <div><strong>Your code. Your machine.</strong><p>You don’t upload your code to diffbun.</p><p class="demo-ai-note">Optional AI uses the agent and provider you choose.</p></div>
       </div>
-    </div>
-    <div class="demo-picker">
-      <div class="demo-picker-heading"><h3>Take a real PR for a spin</h3><span class="demo-picker-note">Free and open source</span></div>
-      <div class="demo-examples" id="demo-examples" aria-label="Choose a public pull request"></div>
     </div>
     <div class="demo-intro-footer">
       <div class="demo-footer"><div class="demo-footer-links"><button class="link" id="demo-start">Use on your PR</button><button class="link" id="demo-tour-start">Show me around</button></div><div class="demo-end"><button class="btn" id="demo-chat-start">Try demo chat</button><button class="btn primary" id="demo-explore"><span>Explore this PR</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button></div></div>

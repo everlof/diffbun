@@ -23,6 +23,7 @@ Usage: review-lens [revision|range|PR|patch ...] [options]
        review-lens mcp
        review-lens extension-server [--jev|--ai]
        review-lens wait --browser [--timeout SECONDS] [--json]
+       review-lens elf [--target NAME] [--task ENTRY[:BYTES]] [--base FILE | --save-baseline | --clear-baseline] [--json] FILE
        review-lens render DATA.json -o PAGE.html
        review-lens wait|say|do|lines|state|files|notes|js|find|history|status|stop|commands
        review-lens threads|thread|reply|draft|run
@@ -258,6 +259,9 @@ func isTerminal() bool {
 }
 
 func runCLI(argv []string) error {
+	if len(argv) > 0 && argv[0] == "elf" {
+		return elfCLI(argv[1:], os.Stdout)
+	}
 	if len(argv) > 0 && argv[0] == "render" {
 		return runRender(argv[1:])
 	}

@@ -32,6 +32,7 @@ test('C review pins both translation units and follows a firmware regression', {
   await git('config','user.name','Test');
   await writeFile(path.join(repo,'main.c'),'#include "clock.h"\nint delay(int ticks) {return ticks / RATE;}\n');
   await writeFile(path.join(repo,'compile_commands.json'),JSON.stringify([{directory:'.',file:'main.c',command:'clang -std=c11 -c main.c',board:'demo',variant:'release'}]));
+  let latest;
   for (const i of [1,2]) {
     if (i===2) {
       await git('checkout','-qb','feature');
@@ -57,6 +58,8 @@ test('C review pins both translation units and follows a firmware regression', {
         ...(i===1?[{Kind:'registry',Group:'inputs',Name:'pin',Handler:'sample'}]:[])],
       Stacks:[{Context:'task',Name:'worker',Depth:32,Complete:true,Frames:[{Name:'delay',Bytes:32,Origin:i===1?'compiler':''}]}],
       Issues:i===2?[{ID:'stack',Tool:'UBSan',Text:'<b>Inspect stack</b>',Path:'clock.h',Line:1,Severity:2}]:[]};
+    if (i===2) latest={...summary,Build:{...build,Run:3,Commit:'a'.repeat(40),Kind:'commit',Branch:'main',
+      Time:'2026-01-03T00:00:00Z'},Regions:[{Name:'rom',Space:'flash',Used:512,Capacity:2048}]};
     await writeFile(path.join(folder,i+'.firmware.json'),JSON.stringify(summary));
   }
   const env = {...testEnvironment(path.join(folder,'cache')),REVIEW_LENS_FIRMWARE:folder};
@@ -159,6 +162,57 @@ test('C review pins both translation units and follows a firmware regression', {
   await panel.getByText('Changes',{exact:true}).click();
   await panel.getByText('Regressions · 2',{exact:true}).waitFor();
   assert.match(await panel.innerText(),/Limit 700 B/);
+  // Findings leaves out what Regressions and Other changes list.
+  assert.doesNotMatch(await panel.innerText(),/New · /);
+  await panel.getByText('Builds',{exact:true}).click();
+  // A more recent main build already has this diagnostic. The exact
+  // merge base stays selectable, but only the budget regresses vs main.
+  await writeFile(path.join(folder,'3.firmware.json'),JSON.stringify(latest));
+  await panel.getByText('Refresh builds',{exact:true}).click();
+  await panel.locator('.fw-box').filter({hasText:'aaaaaaaaaa'}).getByText('Default',{exact:true}).waitFor();
+  await page.locator('#firmware-count').filter({hasText:'1 regression'}).waitFor();
+  await panel.getByText('Changes',{exact:true}).click();
+  await panel.getByText('Existing · 1',{exact:true}).waitFor();
+  assert.doesNotMatch(await panel.innerText(),/New · /);
+  assert.match(await panel.locator('#fw-base button').innerText(),/aaaaaaaaaa/);
+  await panel.getByText('Builds',{exact:true}).click();
+  await panel.getByText('Save as baseline',{exact:true}).click();
+  await panel.getByText('Saved baseline',{exact:true}).waitFor();
+  await page.reload();
+  await page.locator('#firmware-count').filter({hasText:'Build ready'}).waitFor();
+  await page.locator('#firmware-btn').click();
+  await panel.getByText('Changes',{exact:true}).click();
+  // The budget is still over. Other changes says so, and Findings keeps the diagnostic.
+  await panel.getByText(/already over budget/).waitFor();
+  await panel.getByText('Existing · 1',{exact:true}).waitFor();
+  assert.doesNotMatch(await panel.innerText(),/Regressions ·|New · /);
+  await panel.getByText('Builds',{exact:true}).click();
+  await panel.getByText('Clear baseline',{exact:true}).click();
+  await page.locator('#firmware-count').filter({hasText:'1 regression'}).waitFor();
+  await panel.locator('.fw-box').filter({hasText:'aaaaaaaaaa'}).getByText('Default',{exact:true}).waitFor();
+  // One Thumb function that saves two registers and calls a callback.
+  const image=Buffer.alloc(360);
+  image.write('\x7fELF\x01\x01\x01');
+  for (const [at,n] of [[16,2],[18,40],[32,64],[46,40],[48,4],[50,1],
+    [104,1],[108,3],[120,240],[124,40],[144,7],[148,1],[152,6],[160,280],[164,8],
+    [184,13],[188,2],[200,300],[204,32],[208,1],[316,21],[320,1],[324,8],[328,0x20012],
+    [280,0xb510],[282,0x4780],[284,0xbd10]]) image.writeUInt32LE(n,at);
+  image.write('\0.strs\0.text\0.symtab\0main\0',240);
+  await writeFile(path.join(folder,'sensor.main.firmware.elf'),image);
+  await panel.getByText('Refresh builds',{exact:true}).click();
+  await panel.locator('#fw-build [role=option]').filter({hasText:'sensor.main.firmware.elf'}).waitFor({state:'attached'});
+  await panel.locator('#fw-build button').click();
+  await panel.locator('#fw-build [role=option]').filter({hasText:'sensor.main.firmware.elf'}).click();
+  await panel.locator('strong').filter({hasText:'sensor.main.firmware.elf'}).waitFor();
+  await panel.getByText('Changes',{exact:true}).click();
+  await panel.getByText('Call graph · Thumb',{exact:true}).waitFor();
+  await panel.getByText('1 function · 1 indirect transfer',{exact:true}).waitFor();
+  await panel.getByText('Uncompared · 1',{exact:true}).waitFor();
+  await panel.getByText('Explore calls and frames',{exact:true}).click();
+  await panel.locator('#fw-function').fill('other');
+  await panel.getByText('No matching functions',{exact:true}).waitFor();
+  await panel.locator('#fw-function').fill('main');
+  assert.match(await panel.locator('#fw-nodes').innerText(),/main · 8 B · 1 indirect/);
   await page.setViewportSize({width:390,height:844});
   assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   assert.deepEqual(errors,[]);

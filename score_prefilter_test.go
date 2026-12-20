@@ -10,9 +10,10 @@ import (
 )
 
 func scoringPatterns() []*signalPattern {
-	patterns := []*signalPattern{todoPattern, importPattern, closerPattern, logPattern, stringOnlyPattern, annotationPattern, pbxSettingPattern, riskyPathPattern, statefulPathPattern, quietPathPattern}
+	rules := sourceSignals()
+	patterns := []*signalPattern{todoPattern, importPattern, closerPattern, rules.log, rules.stringOnly, rules.annotation, pbxSettingPattern, riskyPathPattern, statefulPathPattern, quietPathPattern}
 	patterns = append(patterns, cSignaturePattern, cLogPattern)
-	for _, rules := range [][]scoreRule{codeRules, configRules, lowRules, cRules, firmwareRules} {
+	for _, rules := range [][]scoreRule{rules.code, rules.config, rules.low, cRules, firmwareRules} {
 		for _, rule := range rules {
 			patterns = append(patterns, rule.pattern)
 		}

@@ -1,6 +1,5 @@
 /* Visual overviews share the map's dialog. A chart and its details scroll
    independently, so changing a selection keeps the original mark in place. */
-#visual-btn { flex: 1; }
 #visual-controls, #visual-key, #visual-key > span, .vis-head, .vis-pages, .vis-kinds, .vis-match > div:first-child {
   display: flex;
   align-items: center;
