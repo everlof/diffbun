@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-//go:embed assets/report.html assets/report.css assets/report.js assets/icons.json assets/image-compare.js assets/image-compare.css assets/preview-renderer.js assets/formatted-diff.js assets/hex-diff.js assets/review-tools.css assets/symbols.js assets/firmware.js assets/change-map.js assets/visual-overview.js assets/visual-overview.css assets/vendor/*.gz assets/vendor/*.LICENSE
+//go:embed assets/report.html assets/report.css assets/report.js assets/icons.json assets/markdown.js assets/image-compare.js assets/image-compare.css assets/preview-renderer.js assets/formatted-diff.js assets/hex-diff.js assets/review-tools.css assets/symbols.js assets/firmware.js assets/change-map.js assets/visual-overview.js assets/visual-overview.css assets/vendor/*.gz assets/vendor/*.LICENSE
 var pageAssets embed.FS
 
 func shortHash(s string) string { h := sha1.Sum([]byte(s)); return hex.EncodeToString(h[:])[:12] }
@@ -227,12 +227,17 @@ func BuildPageData(s *Source, files []*FileDiff, a *Args, ai map[string]any) map
 	ordered := append([]*FileDiff(nil), files...)
 	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Path < ordered[j].Path })
 	var github, pr, aiMeta any
-	if len(s.Github) == 2 && s.HeadMode == "commit" {
+	// A pull request read without a clone is a patch, and is on GitHub all the same.
+	if len(s.Github) == 2 && (s.HeadMode == "commit" || s.HeadMode == "patch" && s.PR != nil) {
 		var number any
 		if s.PR != nil {
 			number = s.PR["number"]
 		}
-		github = map[string]any{"owner": s.Github[0], "repo": s.Github[1], "head": nullableString(s.Head), "base": nullableString(s.Base), "pr": number}
+		head, base := s.Head, s.Base
+		if s.HeadMode == "patch" {
+			head, base = asString(s.PR["headRefOid"]), asString(s.PR["baseRefOid"])
+		}
+		github = map[string]any{"owner": s.Github[0], "repo": s.Github[1], "head": nullableString(head), "base": nullableString(base), "pr": number}
 	}
 	if s.PR != nil {
 		pr = map[string]any{"number": s.PR["number"], "url": s.PR["url"], "state": s.PR["state"], "draft": s.PR["isDraft"], "author": asMap(s.PR["author"])["login"]}
@@ -250,6 +255,9 @@ func BuildPageData(s *Source, files []*FileDiff, a *Args, ai map[string]any) map
 			suffix = ""
 		}
 		sub = append(sub, fmt.Sprintf("%d commit%s", n, suffix))
+	}
+	if s.Unlisted > 0 {
+		sub = append(sub, fmt.Sprintf("without %d %s that GitHub doesn't list", s.Unlisted, plural(s.Unlisted, "file")))
 	}
 	ui := map[string]any{}
 	for k, v := range map[string]string{"view": a.View, "group": a.GroupBy, "sort": a.Sort, "theme": a.Theme} {
@@ -303,7 +311,7 @@ var embeddedPage = sync.OnceValues(func() (map[string][]byte, error) {
 		}
 		assets[ext] = content
 	}
-	for _, name := range []string{"preview-renderer.js", "image-compare.js", "image-compare.css", "formatted-diff.js", "hex-diff.js", "review-tools.css", "symbols.js", "firmware.js", "change-map.js", "visual-overview.js", "visual-overview.css"} {
+	for _, name := range []string{"markdown.js", "preview-renderer.js", "image-compare.js", "image-compare.css", "formatted-diff.js", "hex-diff.js", "review-tools.css", "symbols.js", "firmware.js", "change-map.js", "visual-overview.js", "visual-overview.css"} {
 		content, err := pageAssets.ReadFile("assets/" + name)
 		if err != nil {
 			return nil, err
@@ -422,10 +430,10 @@ func PrintSummary(b *Built, w io.Writer) {
 		dels += f.Count(2)
 	}
 	suffix := ""
-	if len(b.Source.Commits) > 0 {
-		suffix = fmt.Sprintf(", %d commits", len(b.Source.Commits))
+	if n := len(b.Source.Commits); n > 0 {
+		suffix = fmt.Sprintf(", %d %s", n, plural(n, "commit"))
 	}
-	fmt.Fprintf(w, "review-lens: %d files, +%d -%d%s\n  %s\n", len(b.Files), adds, dels, suffix, b.Page)
+	fmt.Fprintf(w, "review-lens: %d %s, +%d -%d%s\n  %s\n", len(b.Files), plural(len(b.Files), "file"), adds, dels, suffix, b.Page)
 	if b.Args.Top <= 0 {
 		return
 	}

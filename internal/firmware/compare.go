@@ -98,6 +98,18 @@ type item struct {
 
 var clone = regexp.MustCompile(`\.(?:isra|constprop|part|llvm|cold|clone)(?:\.|$)`)
 
+// Digits writes a number as the page does: 1,024.
+func Digits(n int64) string {
+	if n < 0 {
+		return "−" + Digits(-n)
+	}
+	s := strconv.FormatInt(n, 10)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
 func (s Symbol) comparable() bool {
 	return s.Scope != "" && (s.Path != "" || s.Scope == "global") && !clone.MatchString(s.Name)
 }
@@ -108,10 +120,10 @@ func stackDescription(s Stack) string {
 	n, complete := s.Estimate()
 	total := "unknown"
 	if s.Depth != nil || slices.ContainsFunc(s.Frames, func(f Frame) bool { return f.Bytes != nil }) {
-		total = fmt.Sprintf("%d B", n)
+		total = Digits(n) + " B"
 	}
 	if s.Allocation != nil {
-		total += fmt.Sprintf(" / %d B allocated", *s.Allocation)
+		total += " / " + Digits(*s.Allocation) + " B allocated"
 	}
 	if complete && s.Native {
 		total += " · static estimate"
@@ -130,7 +142,7 @@ func stackDescription(s Stack) string {
 	for _, f := range s.Frames {
 		size := "unknown"
 		if f.Bytes != nil {
-			size = fmt.Sprintf("%d B", *f.Bytes)
+			size = Digits(*f.Bytes) + " B"
 		}
 		frames = append(frames, f.Name+" ("+size+" · "+cmp.Or(f.Origin, "unknown origin")+")")
 	}
@@ -160,7 +172,7 @@ func inventory(r Record, renames map[string]string) (map[string]item, map[string
 			ambiguous[key] = true
 			continue
 		}
-		text := fmt.Sprintf("%d B · %s", s.Bytes, s.Section)
+		text := Digits(s.Bytes) + " B · " + s.Section
 		if s.Hash != "" {
 			text += " · " + s.Hash
 		}
@@ -250,13 +262,17 @@ func compare(before, after Record, renames map[string]string, budgets []Budget, 
 			}
 			d := Delta{Kind: "Bytes", Name: k, Removed: !now}
 			if old {
-				d.Before = fmt.Sprint(v)
+				d.Before = Digits(v) + " B"
 			} else {
-				d.After = fmt.Sprint(n)
+				d.After = Digits(n) + " B"
 			}
 			c.Changes = append(c.Changes, d)
-		} else if b[k] != v {
-			c.Changes = append(c.Changes, Delta{Kind: "Bytes", Name: k, Before: strconv.FormatInt(v, 10), After: fmt.Sprintf("%d (%+d)", b[k], b[k]-v)})
+		} else if n != v {
+			change := Digits(n-v) + " B"
+			if n > v {
+				change = "+" + change
+			}
+			c.Changes = append(c.Changes, Delta{Kind: "Bytes", Name: k, Before: Digits(v) + " B", After: Digits(n) + " B (" + change + ")"})
 		}
 	}
 	aFacts, bFacts := before, after
@@ -384,8 +400,8 @@ func (c *Comparison) allocations(before, after Record) {
 		c.Findings = append(c.Findings, f)
 		if f.InChanges {
 			c.Changes = append(c.Changes, Delta{Kind: "Allocation", Name: k, Regression: true,
-				Before: fmt.Sprintf("%d / %d B", x.used, x.capacity),
-				After:  fmt.Sprintf("%d / %d B · %d B over", y.used, y.capacity, y.used-y.capacity)})
+				Before: fmt.Sprintf("%s / %s B", Digits(x.used), Digits(x.capacity)),
+				After:  fmt.Sprintf("%s / %s B · %s B over", Digits(y.used), Digits(y.capacity), Digits(y.used-y.capacity))})
 		}
 	}
 }
@@ -428,15 +444,15 @@ func checkBudgets(a, b map[string]int64, before *Record, after Record, budgets [
 			continue
 		}
 		add := func(label string) {
-			out = append(out, Delta{Kind: "Budget", Name: rule.Metric, Before: label, After: fmt.Sprintf("%d B", n), Regression: true})
+			out = append(out, Delta{Kind: "Budget", Name: rule.Metric, Before: label, After: Digits(n) + " B", Regression: true})
 		}
 		if rule.Maximum != nil && n > *rule.Maximum {
 			if baseline, known := a[rule.Metric]; !known {
-				out = append(out, Delta{Kind: "Budget", Name: rule.Metric, Before: fmt.Sprintf("Limit %d B", *rule.Maximum), After: fmt.Sprintf("%d B · over budget, baseline unavailable", n)})
+				out = append(out, Delta{Kind: "Budget", Name: rule.Metric, Before: "Limit " + Digits(*rule.Maximum) + " B", After: Digits(n) + " B · over budget, baseline unavailable"})
 			} else if n <= baseline {
-				out = append(out, Delta{Kind: "Budget", Name: rule.Metric, Before: fmt.Sprintf("%d B · limit %d B", baseline, *rule.Maximum), After: fmt.Sprintf("%d B · already over budget", n)})
+				out = append(out, Delta{Kind: "Budget", Name: rule.Metric, Before: fmt.Sprintf("%s B · limit %s B", Digits(baseline), Digits(*rule.Maximum)), After: Digits(n) + " B · already over budget"})
 			} else {
-				add(fmt.Sprintf("Limit %d B", *rule.Maximum))
+				add("Limit " + Digits(*rule.Maximum) + " B")
 			}
 		}
 		if rule.GrowthPercent != nil {
@@ -444,7 +460,7 @@ func checkBudgets(a, b map[string]int64, before *Record, after Record, budgets [
 			if v <= 0 {
 				out = append(out, Delta{Kind: "Budget", Name: rule.Metric, After: "Growth unavailable without a positive baseline"})
 			} else if 100*float64(n-v)/float64(v) > *rule.GrowthPercent {
-				add(fmt.Sprintf("Growth limit %g%% from %d B", *rule.GrowthPercent, v))
+				add(fmt.Sprintf("Growth limit %g%% from %s B", *rule.GrowthPercent, Digits(v)))
 			}
 		}
 	}

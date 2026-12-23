@@ -75,14 +75,10 @@ func RiskUpdates(full, since []Document) []RiskUpdate {
 
 func strictlyWider(c Change) bool {
 	a, b := c.Before.IAM, c.After.IAM
-	if a.Target != b.Target || a.Identity != b.Identity || a.NotAction != b.NotAction || a.Kind != "" || b.Kind != "" {
+	if a.Target != b.Target || a.Identity != b.Identity || a.Kind != "" || b.Kind != "" {
 		return false
 	}
-	d := patternDelta(actionPatterns(a.Actions), actionPatterns(b.Actions))
-	if a.NotAction {
-		d = d.reverse()
-	}
-	d |= patternDelta(resourcePatterns(a.Resources), resourcePatterns(b.Resources))
+	d := actionDelta(a, b) | patternDelta(resourcePatterns(a.Resources), resourcePatterns(b.Resources))
 	cond, _ := conditionDelta(a.Condition, b.Condition)
 	d |= cond
 	if c.After.Level == "Deny" {

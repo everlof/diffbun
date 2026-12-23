@@ -18,6 +18,7 @@ import (
 type pullStandIn struct {
 	mu              sync.Mutex
 	repo, pr, rules map[string]any
+	rest            map[string]any // of the rules' threads and checks, past the first answer
 	reads           int
 	merges          []map[string]any
 	lost, fail      error // what the answer to a merge, or to any question, is instead
@@ -51,6 +52,9 @@ func standInPull(t *testing.T) *pullStandIn {
 			repo, pr = maps.Clone(g.repo), maps.Clone(g.pr)
 		case strings.Contains(query, "requiresConversationResolution"):
 			pr = g.rules
+			if vars["threads"] == "t1" && vars["checks"] == "c1" {
+				pr = g.rest
+			}
 		}
 		repo["pullRequest"] = pr
 		return map[string]any{"repository": repo}, nil
@@ -151,6 +155,16 @@ func TestPullNamesWhatTheRulesAskFor(t *testing.T) {
 	g.set(map[string]any{"mergeable": "CONFLICTING"})
 	if p := readPull("", nil); len(p.Checks) != 2 {
 		t.Errorf("the rules hold for one with conflicts too: %v", p.Checks)
+	}
+	// With more than GitHub gives at once, a check's newest run and the open thread can be in the rest.
+	contexts := func(page, nodes string) string {
+		return `"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{` + page + `"nodes":[` + nodes + `]}}}}]}`
+	}
+	g.rules = parsed(t, `{"baseRef":{"refUpdateRule":{"requiresConversationResolution":true}},"reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"t1"},"nodes":[{"isResolved":true}]},`+
+		contexts(`"pageInfo":{"hasNextPage":true,"endCursor":"c1"},`, check(1, "unit", `"FAILURE"`, true))+`}`)
+	g.rest = parsed(t, `{"reviewThreads":{"nodes":[{"isResolved":false}]},`+contexts("", check(4, "unit", `"SUCCESS"`, true)+","+check(2, "ui", `null`, true))+`}`)
+	if p := readPull("", nil); !p.Threads || !slices.Equal(p.Checks, []string{"ui"}) {
+		t.Errorf("past the first hundred: %v %v", p.Threads, p.Checks)
 	}
 	g.set(map[string]any{"mergeable": "MERGEABLE", "mergeStateStatus": "UNSTABLE"})
 	if p := readPull("", nil); len(p.Checks) != 0 {

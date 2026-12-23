@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-const ELFAnalyzer = "elf/2"
+const ELFAnalyzer = "elf/3"
 
 // ReadELF accepts an unwrapped local executable. Its content hash identifies
 // the image, never a Git checkout or CI run.

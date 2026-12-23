@@ -11,7 +11,7 @@ Images (PNG, JPEG, GIF, WebP, AVIF, SVG, BMP and ICO), PDF pages, DOT/Graphviz (
 
 SVGs and diagrams keep their source diff below the comparison. Markdown also previews top-level `mermaid`, `dot`, and `graphviz` fenced blocks, paired by position within each language. PDFs have page navigation and download links for the original versions; a page absent on one side is shown as absent.
 
-Reports remain self-contained and offline. Bundled Mermaid, Graphviz/WASM and PDF.js render only visible previews in isolated frames that cannot access the report or network. Their compressed runtimes are included only when a report needs that format; ordinary code/image reports do not carry them. Images and PDFs must be smaller than 1.5 MB, with a shared embedding budget of about 10 MB. Diagram sources are capped at 100 KB each and Markdown at 12 diagram blocks per side. Invalid diagrams keep their source diff and show a rendering error. Patch-only reports cannot include previews because their original file contents are unavailable.
+Reports remain self-contained and offline. Bundled Mermaid, Graphviz/WASM and PDF.js render only visible previews in isolated frames that cannot access the report or network. Their compressed runtimes are included only when a report needs that format; ordinary code/image reports do not carry them. Images and PDFs must be smaller than 1.5 MB, with a shared embedding budget of about 10 MB. Diagram sources are capped at 100 KB each, and a file at 12 diagrams per side. Each graph of a DOT file is a diagram of its own. Invalid diagrams keep their source diff and show a rendering error. Reports of a patch file cannot include previews because their original file contents are unavailable.
 
 The renderer versions and licenses are in `assets/vendor/`. To update their exact npm pins and regenerate the checked-in bundles, run `npm ci` followed by `npm run vendor:previews`. Normal Go builds and installed binaries do not need Node, Graphviz, Mermaid CLI, a CDN, or a network connection for previews.
 
@@ -34,11 +34,11 @@ In Safari, turn on **Show features for web developers** in **Settings → Advanc
 
 Open a PR URL such as `https://github.com/owner/repo/pull/123`. With the default scoring, the report fills in as the companion reads the PR. You can start reviewing the diff while commit history loads. The **GitHub** link under the title opens the original PR, and the extension's toolbar popup can disable automatic opening.
 
-If a PR stays on GitHub, check that **Open PRs in Review Lens** is on and the extension has site access to `github.com`. The **GitHub** link adds `review-lens=off` to keep that visit on GitHub. Open the PR from the list again to use Review Lens.
+If a PR stays on GitHub, check that **Open PRs in Review Lens** is on and the extension has site access to `github.com`. The **GitHub** link adds `review-lens=off`, which keeps the tab on GitHub until it leaves that PR. Open the PR from the list again to use Review Lens.
 
-On other systems, build the binary and run `review-lens extension-server` while using the extension. The companion listens only on `127.0.0.1:7716`. Each PR has a loopback port of its own, as with [`--serve`](#serve-it-with-a-chat), so what you did and how you had the page come back with it. A new visit rebuilds the PR, so new commits appear. By default it uses heuristic scores; start it manually with `--jev` or `--ai` to score each opened PR with that provider. Those options require the corresponding API key and may incur costs.
+On other systems, build the binary and run `review-lens extension-server` while using the extension. The companion listens only on `127.0.0.1:7716`. Each PR has a loopback port of its own, as with [`--serve`](#serve-it-with-a-chat), so what you did and how you had the page come back with it. A new visit rebuilds the PR, so new commits appear. When an agent already serves the PR, the extension shows that page instead, with the agent's marks and its chat. By default it uses heuristic scores; start it manually with `--jev` or `--ai` to score each opened PR with that provider. Those options require the corresponding API key and may incur costs.
 
-A browser cannot run the Go, Git and `gh` parts inside a Manifest V3 extension. The local companion is required for the full Review Lens view, including live chat and file context. If it is stopped, the extension shows a retry button and the command to start it.
+A browser cannot run the Go, Git and `gh` parts inside a Manifest V3 extension. The local companion is required for the full Review Lens view, including live chat and file context. If it is stopped, the extension shows the command that starts it, and opens the PR once it runs.
 
 #### Keep one agent connected across browser PRs
 
@@ -90,7 +90,7 @@ codex mcp add review-lens -- ~/.local/bin/review-lens mcp
 review-lens [what] [filters]
 ```
 
-It prints the page's absolute path and the most important files (`--top N`, `--top 0` for none). Pages go to `~/.cache/review-lens/reports/<repo>-<label>.html` unless `-o` says otherwise. Run in a terminal, it serves the page with its chat in the background, at the change's own address, and opens it there. The page fills in as the change is read. When a tab of the change is still open, that tab picks it up instead: see [Launch it again](#launch-it-again). `--no-open` only writes the page. Run by an agent, it serves the page with its chat and opens that: see [Bring in any agent](#bring-in-any-agent). From a script it opens the page only with `--open`.
+It prints the page's absolute path and the most important files (`--top N`, `--top 0` for none). Pages go to `~/.cache/review-lens/reports/<repo>-<label>.html` unless `-o` says otherwise. Run in a terminal, it serves the page with its chat in the background, at the change's own address, and opens it there. The page fills in as the change is read, or says why it can't be. When a tab of the change is still open, that tab picks it up instead: see [Launch it again](#launch-it-again). `--no-open` only writes the page. Run by an agent, it serves the page with its chat and opens that: see [Bring in any agent](#bring-in-any-agent). From a script it opens the page only with `--open`.
 
 ### Say what to review
 
@@ -120,8 +120,10 @@ review-lens prs mobile-app   # mobile-app's open PRs
 - A pull request is read in a clone of its repository, so the page has its commits and the files around each change. review-lens looks in this folder, then in the clones it has run in before, then in the folders under your home folder, three levels down.
 - It remembers each clone it finds or runs in, in `~/.cache/review-lens/checkouts.json`. The search skips Desktop, Documents, Downloads, Library and similar folders, where macOS would ask you first. `REVIEW_LENS_ROOTS=~/code:~/work` names other folders to search.
 - It fetches the PR's commits into that clone. It doesn't check anything out or move your branches.
-- Without a clone, `owner/repo#717` and the link still work. gh gives the diff and its commits, but not the files around the changes.
+- Without a clone, `owner/repo#717` and the link still work. gh gives the diff, its commits and the files that changed, so the lines around a change open and images show. Analysis and running code need a clone. `--no-gh` leaves the files out.
+- GitHub gives no diff of a change with more than 300 files or 20,000 lines. Without a clone, the page is then made from GitHub's list of the files, which has at most 3,000 of them and doesn't say which commit changed which file. When the list is without a file's lines, review-lens reads both versions and compares them, for up to 40 such files. A file that still has none says so.
 - gh is how it reaches GitHub. Without gh, or when gh isn't signed in, a clone still works: git fetches `refs/pull/717/head` and compares it with the default branch, but the page has no PR title or description.
+- Outside a terminal, `prs` only lists: an agent or a script gets each PR by the name that opens it, such as `acme/mobile-app#717`.
 - Options after `prs` apply to the PR you pick, as in `review-lens prs --jev`. Plain `review-lens` outside a git repository is `review-lens prs`.
 - In bash, `#717` on its own starts a comment, so in a clone write `717`.
 
@@ -164,18 +166,19 @@ C scoring recognizes declarations, common interrupt and synchronization calls, m
 - **How it asks.** It sends one request per file, splitting big files at 300 changed lines. The change's title, description, commits and file list sit in a cached system prompt that every request shares. Replies are structured JSON.
 - **Caching.** Replies are cached in `~/.cache/review-lens/ai/`, so a rerun costs nothing. `--ai-refresh` ignores the cache.
 - **Default model.** Claude Opus 5.5 (`claude-opus-5-5`) at low effort. `--ai-model` and `--ai-effort` change them.
+- **Thinking.** The model decides how much to think. `--ai-thinking off` turns it off for Haiku 5.5, Sonnet 5.5, Sonnet 5 and Opus 5, up to high effort. Other models from 5 on always think.
 
-Cost: run `--estimate` first. It prints the cost for every model and sends nothing, as long as no API key is set. With a key, it counts tokens exactly through the API, and that sends the code.
+Cost: run `--estimate` first. It prints the cost for your model and the newest ones, and sends nothing as long as no API key is set. With a key, it counts tokens exactly through the API, and that sends the code.
 
 For reference, a pull request with 4,526 changed lines (82 files sent, 84 requests):
 
 | Model | Standard | `--ai-batch` |
 |---|---|---|
-| Claude Opus 5.5 | $2.05 | $1.02 |
-| Claude Sonnet 5.5 | $1.06 | $0.53 |
+| Claude Opus 5.6 or 5.5 | $2.05 | $1.02 |
+| Claude Sonnet 5.6 or 5.5 | $1.02 | $0.51 |
 | Claude Haiku 5.5 | $0.05 | $0.03 |
 
-- `--ai-max-cost` (default $3) stops before anything is sent; `--yes` goes ahead anyway.
+- `--ai-max-cost` (default $3) stops before anything is sent, as does a model whose price isn't known; `--yes` goes ahead anyway.
 - `--ai-batch` halves the price and takes minutes. Ctrl-C leaves the batch running; `--ai-batch-id` collects it later.
 - `--ai-skip` sets the kinds that are not sent (default `gen,asset`).
 
@@ -207,7 +210,7 @@ How it was tested (December 2026). The test used 28 merged pull requests, taken 
 
 A new review starts with the highest-ranked file in the folder tree. The compact overview shows the score distribution and groups nearby focus lines into stops. Click a histogram bar to change the threshold. **Full overview** opens the detailed charts, file suggestions and commits. The change's description comes next, above the files: a pull request's, with its reviewers first, or a commit's message. Your saved view and reading position carry over when you return.
 
-**Filters** above the file tree picks files by file type, commit, kind, module, source set, signal and review state. Click a chip to include it or Shift-click to exclude it. The toolbar keeps navigation, search, folding, wrapping and the view switch close at hand. **Display** holds the score source when available, import and whitespace folding, invisible characters, heat, line scores and the theme. Wide windows also show shortcuts to common display settings.
+**Filters** above the file tree picks files by status, kind, file type, module, source set, commit, signal and review state. Click a chip to include it or Shift-click to exclude it. The toolbar keeps navigation, search, folding, wrapping and the view switch close at hand. **Display** holds the score source when available, import and whitespace folding, invisible characters, heat, line scores and the theme. Wide windows also show shortcuts to common display settings.
 
 ### Visual overviews
 
@@ -244,7 +247,7 @@ For a served branch, range or pull request backed by a local Git clone, **Save r
 - **Focus ≥.** The focus threshold.
 - **Fold quiet.** Folds the lines below the threshold, and leaves out hunks with no line at or above it.
 - **Hide imports.** Folds each run of import lines into one row, and leaves out hunks that change only imports. It knows the imports of about 70 languages: Kotlin, Swift, Java, TypeScript, Go, Python and Rust, Elixir, Haskell, Clojure, OCaml, F#, Julia, Zig and Perl, Bazel's `load`, shell's `source`, and more. That includes imports over several lines, such as Go's `import ( … )` blocks and Clojure's `(:require …)`.
-- **Heat.** Shows importance as a strip, as coloured lines, or not at all.
+- **Heat.** Shows importance as a strip beside the lines, as a tint on them, or not at all.
 - **Unified / Split.**
 
 Expand **What if** to see how an expression changes in isolation. These previews use no AI and run no project code.
@@ -255,7 +258,7 @@ Expand **What if** to see how an expression changes in isolation. These previews
 - **Likely** means the syntax supports an interpretation, such as a removed early exit or a change to an access predicate. The finding explains the inference.
 - **Include speculative** reveals weaker matches, such as an unverified error result or a check that may have moved into a helper. The default count and **Show in diff** leave those matches out. If only speculative matches exist, the sidebar says so.
 
-The comparison recognizes some equivalent rewrites, including a Go entry guard inverted around the whole function body and a Kotlin null check replaced by a safe call with the same member and literal fallback. When a Go caller drops both a result and its adjacent error check, one finding keeps the trace anchored at the call. These checks use the captured file and can miss refactors across files or ambiguous declarations.
+The comparison recognizes some equivalent rewrites, including early exits joined into one condition, a Go entry guard inverted around the whole function body and a Kotlin null check replaced by a safe call with the same member and literal fallback. When a Go caller drops both a result and its adjacent error check, one finding keeps the trace anchored at the call. These checks use the captured file and can miss refactors across files or ambiguous declarations.
 
 | Edit | What Analysis shows |
 |---|---|
@@ -377,7 +380,7 @@ Open **Permission checks incomplete** to see why checks stopped and jump to each
 
 The permission pass reads up to 128 candidate files and 8 MiB total, with at most 512 KiB per side and 2,048 declarations per snapshot. Analysis shows up to 500 findings across permissions and code. Policy evidence may include unchanged context, so permission checks stay off shared links.
 
-The rail on the right shows focus lines across the whole change. Click a line number to write a note; notes export as Markdown. Served, the same box asks the agent or drafts a comment: see [Ask at a line](#ask-at-a-line). Notes, flags, viewed files, filters and the reading position are kept in the browser for each change. On a served page, notes, flags and viewed files are kept with the change too, so they come back at another address or in another browser. How you like the page, such as its theme, the side by side view and wrapping, goes with you to every change served on this computer.
+The rail on the right shows focus lines across the whole change. Click a line number to write a note, and Shift-click another to take in a range. Notes go with their lines when new commits move them, and export as Markdown. Served, the same box asks the agent or drafts a comment: see [Ask at a line](#ask-at-a-line). Notes, flags, viewed files, filters and the reading position are kept in the browser for each change. On a served page, notes, flags and viewed files are kept with the change too, so they come back at another address or in another browser, together with what you did there. How you like the page, such as its theme, the side by side view, wrapping and whether the chat is open, goes with you to every change served on this computer.
 
 | Key | Action |
 |---|---|
@@ -395,13 +398,15 @@ The rail on the right shows focus lines across the whole change. Click a line nu
 | `a` | score source |
 | `f` | fold quiet lines |
 | `i` | hide imports |
-| `h` | heat display |
+| `h` | heat: strip, lines or off |
 | `s` | unified / split |
 | `w` | wrap lines |
 | `#` | show scores |
 | `t` | theme |
 | `g` | back to the top |
 | `x` | hide the marked lines; the chat keeps them |
+| `V` / `M` | the visual overviews / the change map |
+| `F12` | inspect the names on the selected line |
 | `c` | the chat; on a saved page, what to paste to an agent |
 | `?` | all keys |
 
@@ -411,7 +416,7 @@ The rail on the right shows focus lines across the whole change. Click a line nu
 review-lens --pr 717 --serve
 ```
 
-`--serve` writes the page as usual, then serves it at the change's own address until Ctrl-C or `review-lens stop`. That's a port from 7717 to 7816 that stays the same each time the change is served, unless another program has taken it; `--port` picks one. The served page has a chat beside the diff. Where the chat would cover the diff, it starts closed. Click **Chat** or press `c` to open it. The file on disk works on its own, and its chat isn't live.
+`--serve` writes the page as usual, then serves it at the change's own address until Ctrl-C, the end of its terminal or `review-lens stop`. That's a port from 7717 to 7816 that stays the same each time the change is served, unless another program has taken it; `--port` picks one. The served page has a chat beside the diff. Where the chat would cover the diff, it starts closed. Click **Chat** or press `c` to open it. The file on disk works on its own, and its chat isn't live.
 
 ### Bring in any agent
 
@@ -427,17 +432,17 @@ Run by an agent, review-lens serves the page with its chat and opens it in the b
 
 It knows an agent by what agents set in their commands' environment: `CLAUDECODE` or `AI_AGENT` for Claude Code, `CODEX_THREAD_ID` for Codex. `REVIEW_LENS_AGENT=1` or `0` decides instead. With `--no-open`, `--estimate` or a patch on stdin, an agent gets what a script gets.
 
-`--serve` prints the page's address and the commands for its chat, and `wait` prints the next steps with each message. When no agent is in the chat, the chat shows what to paste to one, with **Copy for an agent**:
+`--serve` prints the page's address and the commands for its chat, and `wait` prints the next steps with each message. While the chat is closed, its button counts the messages you haven't seen. When no agent is in the chat, the chat shows what to paste to one, with **Copy the prompt**. An agent that opened the page gets three minutes to join before it does:
 - **Served page.** The prompt joins this server's chat.
 - **Saved page.** The prompt serves the same change with its chat and opens it. The notes and viewed files kept with the change come back, and the page looks as you last had a served one.
 
-The prompts name the server by its port, `--session 7717`, so they reach the right page when several are served. `--session` takes the port, the page's address or a session file. Without it, the commands use the page served last.
+The prompts name the server by its port, `--session 7717`, so they reach the right page when several are served. `--session` takes the port, the page's address or a session file. Without it, the commands use the page served last, and `status` names the others.
 
 The agent answers the chat with these commands:
 
 | Command | What it does |
 |---|---|
-| `review-lens wait` | waits until the reader writes, then prints it with where they are on the page. Run it in the background, or with `--timeout 100` and again when it times out |
+| `review-lens wait` | waits until the reader writes, then prints it with where they are on the page. Run it in the background, or with `--timeout 100` and again when it times out. `--timeout 0` only looks. When the page is made again meanwhile, it goes on there |
 | `review-lens say "…"` | writes in the chat, in Markdown. `` `File.kt:42` `` becomes a link to that line |
 | `review-lens do '<JSON>'` | runs page commands: one JSON object or a list |
 | `review-lens lines --match '/"[^"]{3,}"/' --path '*.kt'` | lists changed lines with their scores |
@@ -456,7 +461,7 @@ The page commands cover:
 - **Anything else:** `css` and `js`.
 - **Marking lines:** `lens` marks lines as a named set. Each set gets a card in the chat. The reader switches between sets with the cards or the picker in the purple bar, and the agent with `showLens`.
 
-Every change shows in the chat with an Undo button.
+Every change shows in the chat. Its Undo button puts back the settings, filters, search, marks and styles that it changed, and leaves what the reader changed since.
 
 Jev joins the chat when `TYPESAFE_API_KEY` is set where the server runs. In Auto, Jev reads each message first:
 - requests to show or hide files, change the view, go somewhere or reset become page changes at once;
@@ -472,11 +477,13 @@ The server binds only to 127.0.0.1 and accepts local addresses by default:
 
 On a served page, clicking a line number opens one box for everything you can do there. Shift-click a second line
 number to take in a range, such as a whole function.
-- **Note** keeps a note for yourself in this browser, as before (⌘Enter).
+- **Note** keeps a note for yourself, which isn't posted (⌘Enter).
 - **Ask AI** asks the agent about those lines (⌘⇧Enter). It answers in a thread at the lines. Buttons offer common
   what-ifs: a null, a second call, a cancellation halfway, an empty list, a throw.
 - **Write it for me** has the agent write a review comment from your rough words, as a draft you edit (⌥⌘Enter).
-- **Comment** drafts a comment for your GitHub review.
+- **Comment** drafts a comment for your GitHub review. A thread has one draft, so what you add goes after it.
+
+What you write in a thread waits there while you look elsewhere, and after a reload: **Go on writing…** brings it back.
 
 Every entry in a thread can be asked about in turn: a reviewer's comment ("is this comment right?"), the agent's
 answer ("are you sure? run it") or an experiment. The agent gets the entry with the code around it. Each entry shows
@@ -491,11 +498,15 @@ and `N` step from thread to thread.
 change's base and its head:
 - Each run happens in a checkout of its own at that commit. Checkouts are shared clones in
   `~/.cache/review-lens/sandboxes/`, so they add nothing to your repository, and they're kept between runs so build
-  caches survive. Staged and uncommitted changes run as a commit made of them that no branch points to.
-- On macOS each run is sandboxed. It may write only to its checkout, temporary folders and build tools' caches. It
-  can't read credentials such as `~/.ssh` or gh's token, its environment has no tokens, and it reaches no other
-  computer unless the agent turns the network on for that experiment. A build tool's daemon that was already running
-  works outside the sandbox.
+  caches survive, until two weeks go by without a run. Staged and uncommitted changes run as a commit made of them
+  that no branch points to. Git LFS files that your clone hasn't fetched stay pointers, and the run says so.
+- On macOS each run is sandboxed. It may write only to its checkout, temporary folders and build tools' caches, but
+  not to the programs and settings of yours among those, such as `~/.cargo/bin` and `~/.gradle/gradle.properties`.
+  It can't read credentials such as `~/.ssh` or gh's token, nor what review-lens keeps, and its environment has no
+  tokens. It can't use review-lens's pages, your ssh agent, Docker or your other apps, and it reaches no other computer
+  unless the agent turns the network on for that experiment. What a run started ends with it. Gradle runs without its
+  daemon, since one of yours would build outside the sandbox.
+- macOS doesn't start a sandbox inside another, so `swift build` and `swift test` need `--disable-sandbox` in a run.
 - On other systems there is no sandbox. A run has a checkout of its own and an environment without tokens, and can
   otherwise do what you can. The thread says which it was.
 - The agent picks the project's type check, an existing test, or a harness it writes. A harness can write the inputs
@@ -528,9 +539,11 @@ change's base and its head:
 
 **Posting.** **Review** in the header shows every draft: new comments at lines, replies in GitHub's threads, and
 suggestions as the lines they replace. Add a summary, pick Comment, Approve or Request changes, and post them as one
-review. The dialog shows exactly what is posted, and the server checks that each draft is still that. When you
-already have a pending review on GitHub, its comments go out with this one. A reply can resolve its thread. The agent
-drafts but can't post.
+review. On somebody else's open pull request the button is there without a draft too, so you can approve what needs no
+comment. The dialog shows exactly what is posted, and the server checks that each draft is still that. Your summary stays
+until you post, also when you close the dialog. A comment whose lines a later commit changed can't be ticked: its line
+number is other code now. When you already have a pending review on GitHub, its comments go out with this one. A reply
+can resolve its thread. The agent drafts but can't post.
 
 **Merging.** The foot of the **Reviewers** card says what stands in the way of a merge: the files that conflict, a
 missing approval, requested changes, threads to resolve or checks that have to pass. Naming the files takes a clone,
@@ -549,7 +562,7 @@ Threads, experiments and drafts are kept with the change, so they come back when
 Each change has a home in `~/.cache/review-lens/reviews/`, readable only by you. A pull request is known by its number,
 so new commits keep the same home. It holds:
 - the address the change is served at, and the token its page uses;
-- the chat;
+- the chat, with the messages that no agent has read yet;
 - your notes, flags, viewed files and saved review point;
 - the threads, with their experiments and drafts.
 
@@ -562,12 +575,17 @@ Launching the change again, from a terminal or by an agent, serves it at the sam
   `reconnect-<port>` marker in the review folder only when a tab was connected at shutdown.
 - **What you did comes back.** The chat, notes, viewed files and threads are there. A file that changed since you
   viewed it says so.
+- **`--port` can serve it a second time.** While the first server runs, the second one has a chat of its own. The
+  notes and drafts of both are there the next time you open the change.
 - **Threads follow their code.** A thread you started moves with its lines when new commits move them. When the
   lines are gone, it shows above the file's rows with the code it was about.
 
-While a pull request's page is open, its server reads it on GitHub again every three minutes. New comments come
-into their threads as they arrive. When the author pushes, a bar offers **Update**, which serves the change again
-with the new commits, in place. A page served with `--serve` in a terminal asks you to run it there again instead.
+While a pull request's page is open, its server reads it on GitHub again every three minutes, and at once when you
+open the page after a while without or press **Read GitHub again**. New comments come into their threads as they arrive.
+When the author pushes, a bar offers **Update**, which serves the change again with the new commits, in place, and brings
+you back to the line you were reading. **Later** puts the bar away until there are newer ones. When the update can't be
+done, the page stays as it is and says why. A page served with `--serve` in a terminal asks you to run it there again
+instead.
 
 ### Share a trial through ngrok
 
@@ -587,7 +605,7 @@ For a private tailnet, the same option works with Tailscale Serve and its exact 
 Your friend uses the chat in the browser. Jev runs where the server runs when `TYPESAFE_API_KEY` is supplied;
 general conversation still needs an agent listening through MCP or `review-lens wait`. MCP remains local over
 stdio, and the agent's HTTP commands stay local and require their separate token. Keep a separate server for the
-trial: everyone connected to one server shares its chat and page commands.
+trial, with a `--port` of its own: everyone connected to one server shares its chat and page commands.
 
 ## For agents: the MCP server
 
@@ -614,8 +632,9 @@ Channels are a research preview of Claude Code:
 
 ## Develop
 
-Go 1.25+ builds the runtime and runs its tests. Node.js 22+ and npm run the development tools; browser tests and
-benchmarks use Playwright with installed Chrome.
+Go 1.25+ builds the runtime and runs its tests. Node.js 22+ and npm run the development tools. Browser tests and
+benchmarks use Playwright with installed Chrome. Without Chrome, the tests take Playwright's own Chromium, which
+`npx playwright install chromium` downloads.
 
 ```sh
 ./build.sh
@@ -644,9 +663,12 @@ providers.
 | `agent.go`, `mcp.go`, `protocol_help.json` | agent commands, the MCP server and command descriptions |
 | `threads.go`, `agent_threads.go` | threads at lines: asks, answers with evidence, drafts, and the agent's thread tools |
 | `sandbox.go` | experiments: checkouts at the base and the head, the macOS sandbox, runs and their cases |
+| `github_diff.go`, `github_files.go` | a pull request read without a clone: its diff, also when it's too large for GitHub to give in one piece, and its files |
 | `github_threads.go`, `github_reviewers.go`, `github_checks.go`, `github_merge.go` | the pull request's conversation, reviewers, checks and whether it can be merged, from GitHub; posting a review and merging |
 | `reviews.go`, `settings.go` | each change's home and address, and the settings that follow the reader to every change |
 | `assets/report.html`, `report.css`, `report.js` | the page. The data is embedded as JSON; `window.lens` runs the page commands |
+| `progressive.go`, `staged.go`, `assets/loading.css`, `assets/loading.js` | the page while its change is still being read |
+| `assets/markdown.js` | descriptions, comments, the chat and commit messages: Markdown and the HTML that GitHub allows in it, with every character escaped |
 | `assets/change-map.js` | file references before and after the edit, graph layout and navigation |
 | `assets/visual-overview.js`, `assets/visual-overview.css` | folder treemap, matched moves, file strips, commit history and API comparison |
 | `assets/icons.json` | file icons: brand marks from [Simple Icons](https://simpleicons.org) (CC0), and outlines for the rest. A page carries only its own icons. The tables in `metadata.go` select icons and name extensions |
@@ -682,7 +704,7 @@ refresh. Saved reports with inline contents still work, and JSON exports keep th
 serialization preserves existing keys.
 
 `npm run test:browser` checks navigation, sorting, filtering, folding, notes, selection and mobile resizing in
-Chrome, together with the served chat. These checks require Playwright and installed Chrome; Go tests need neither.
+Chrome, or in Playwright's Chromium, together with the served chat. Go tests need neither.
 
 `bench/bench.mjs` times making a page, then opens it in Chrome and times opening it, scrolling it and using it. Its
 synthetic changes are deterministic for each size. Generator 3 uses these targets; the results show the actual
@@ -704,7 +726,8 @@ node bench/bench.mjs --report ~/.cache/review-lens/reports/REPO-PR-123.html   # 
 go test -run '^$' -bench 'Benchmark(Core|BuildPageData|RenderPage|CacheKey)' -benchmem
 ```
 
-Run `npm ci` to install the development dependencies. The browser half uses Playwright and installed Chrome.
+Run `npm ci` to install the development dependencies. The browser half uses Playwright and installed Chrome, or
+Playwright's own with `--browser chromium`.
 `--build-only` skips the browser; `--browser-only` skips measuring report generation. Results go to
 `bench/results/`, which git ignores, and synthetic repositories go to `~/.cache/review-lens/bench/`.
 
@@ -779,7 +802,7 @@ Image comparisons zoom with − and +, with Ctrl/Cmd-scroll or pinching at the p
 
 Markdown has a rendered before/after view with tables. Active HTML and embedded resources are removed, and image alt text is shown without fetching external resources. JSON summaries compare values by JSON Pointer path, preserving numeric precision and array order while ignoring object key order and formatting. Dependency summaries show added, removed and changed package versions for npm, Yarn, pnpm, Cargo, Poetry, uv, Swift Package.resolved and Composer lockfiles; the source diff retains integrity, source and resolution changes. Formatted inputs are limited to 300 KB per side, and summaries to 1,000 changes.
 
-Each of these sits above the file's source diff with a choice of views, and the page remembers the choice for every file of that kind. **Raw** shows only the source diff. JSON also has **Tree**: the document as a tree that folds and unfolds, with `+` for an added value, `−` for a removed one and `~` for one that changed, shown as old → new. Objects and arrays without changes start folded, with a preview of their contents on one line. Array items are matched by content, so one inserted item counts as one change. Click a row or use the arrow keys to fold and unfold, or use **Expand all** and **Collapse all**. An object or array shows its first 500 values. A changed file needs its full text in the page for the tree, which the content budget can leave out.
+Each of these sits above the file's source diff with a choice of views, and the page remembers the choice for every file of that kind. **Raw** shows only the source diff. JSON also has **Tree**: the document as a tree that folds and unfolds, with `+` for an added value, `−` for a removed one and `~` for one that changed, shown as old → new. Objects and arrays without changes start folded, with a preview of their contents on one line. Array items are matched by content, so one inserted item counts as one change. Click a row or use the arrow keys to fold and unfold, or use **Expand all** and **Collapse all**. An object or array shows up to 500 of its values, those that changed before others, and counts the rest where they are. A changed file needs its full text in the page for the tree, which the content budget can leave out.
 
 Any other binary file shows its bytes as `xxd` does: an offset, sixteen bytes in hex and the same bytes as text. The two versions are lined up the way a diff lines up lines, so bytes put in or taken out count as one change rather than moving every row after them. A changed row shows before (`−`) and after (`+`) with the changed bytes marked, and what didn't change is folded behind a button that shows it. When the versions are too different to line up quickly, the bytes are compared at the same offsets, and the page says so. Hex shows versions of up to 512 KB each, within the shared preview budget. Images and PDFs keep their picture comparison and text files their source diff, so neither has a hex view.
 

@@ -1,3 +1,4 @@
 const enabled = document.getElementById("enabled");
-chrome.storage.local.get({enabled: true}).then(result => { enabled.checked = result.enabled; });
+enabled.indeterminate = true;  // not shown before it's known
+chrome.storage.local.get({enabled: true}).then(result => { Object.assign(enabled, {checked: result.enabled, indeterminate: false}); });
 enabled.addEventListener("change", () => chrome.storage.local.set({enabled: enabled.checked}));

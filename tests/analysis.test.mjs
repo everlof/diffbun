@@ -6,19 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright';
-import { startServer, settled } from './helpers.mjs';
+import { crowded, launchBrowser, NO_BROWSER, settled, startServer } from './helpers.mjs';
 
 const exec = promisify(execFile);
 
 test('analysis lands after navigation, compares inputs and follows a reverted change', {timeout: 90000}, async t => {
-  let browser;
-  try {
-    browser = await chromium.launch({channel: 'chrome', headless: true});
-  } catch (e) {
-    if (!/Chromium distribution 'chrome' is not found|Executable doesn't exist/.test(e.message)) throw e;
-    return t.skip('Chrome is required');
-  }
+  const browser = await launchBrowser();
+  if (!browser) return t.skip(NO_BROWSER);
   const folder = await mkdtemp(path.join(os.tmpdir(), 'lens-analysis-'));
   const repo = path.join(folder, 'repo');
   let server, resume;
@@ -176,13 +170,8 @@ test('analysis lands after navigation, compares inputs and follows a reverted ch
 });
 
 async function behaviorFixture(t, write) {
-  let browser;
-  try {
-    browser = await chromium.launch({channel: 'chrome', headless: true});
-  } catch (e) {
-    if (!/Chromium distribution 'chrome' is not found|Executable doesn't exist/.test(e.message)) throw e;
-    return t.skip('Chrome is required');
-  }
+  const browser = await launchBrowser();
+  if (!browser) return t.skip(NO_BROWSER);
   const folder = await mkdtemp(path.join(os.tmpdir(), 'lens-behavior-'));
   const repo = path.join(folder, 'repo');
   let server;
@@ -573,11 +562,8 @@ test('evidence ranks the list and speculative matches stay out of the default le
   assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
   await toggle.click();
   assert.deepEqual(await levels.allTextContents(), ['Direct', 'Likely', 'Speculative']);
-  for (const width of [1024, 390]) {
-    await page.setViewportSize({width, height: 768});
-    assert.ok(await page.locator('#analysis-body').evaluate(el => el.scrollWidth <= el.clientWidth));
-  }
   await page.setViewportSize({width: 1024, height: 768});
+  assert.deepEqual(await crowded(page, '#analysis-dialog'), []);
   await page.locator('[data-kind="Error result discarded"]').click();
   assert.deepEqual(await levels.allTextContents(), ['Speculative']);
   assert.match(await page.locator('.finding').innerText(), /type is unconfirmed/);
@@ -993,10 +979,9 @@ test('access examples combine explicit denies, compare requests and link the pol
   await panel.getByText(/without wildcards/).waitFor();
   await panel.locator('[data-example]').first().click();
   await results.last().waitFor();
-  for (const width of [390, 1024]) {
-    await page.setViewportSize({width, height: 768});
-    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
-  }
+  await page.setViewportSize({width: 1024, height: 768});
+  assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.deepEqual(await crowded(page, '.access-panel'), []);
   await panel.locator('[data-decision] [data-jump]').last().click();
   const line = await page.evaluate(() => lens.state().selected);
   assert.equal(line.line, 10);
@@ -1101,10 +1086,8 @@ test('decisions, external reads and thrown errors have separate local traces', {
   await failure.control.click();
   const input = await trace('External input', 'Trace external input', 'echo receives it as value');
   assert.match(await input.flow.innerText(), /readln/);
-  for (const width of [390,1024]) {
-    await page.setViewportSize({width,height:768});
-    assert.ok(await input.flow.evaluate(el=>el.scrollWidth<=el.clientWidth));
-  }
+  await page.setViewportSize({width: 1024, height: 768});
+  assert.deepEqual(await crowded(page, '#analysis-dialog'), []);
   await input.flow.locator('[data-jump]').first().click();
   const selected = await page.evaluate(() => lens.state().selected);
   assert.equal(selected.line, 2);

@@ -25,6 +25,30 @@ func TestArgumentLabels(t *testing.T) {
 	}
 }
 
+func TestGenericAndExtensionDeclarations(t *testing.T) {
+	for _, tc := range []struct{ lang, src, scope, id string }{
+		{"kotlin", "fun String.label(loud: Boolean = true) { go() }", "String", "label"},
+		{"kotlin", "fun kotlin.String?.label(loud: Boolean = true) { go() }", "String", "label"},
+		{"kotlin", "fun <T> label(loud: Boolean = true) { go() }", "", "label"},
+		{"kotlin", "fun <K, V : List<K>> Map<K, List<V>>.label(loud: Boolean = true) { go() }", "Map", "label"},
+		{"swift", "func label<T: Hashable>(loud: Bool = true) { go() }", "", "label"},
+		{"swift", "extension Cart { func label<K, V: Box<K>>(loud: Bool = true) { go() } }", "Cart", "label"},
+	} {
+		e := New()
+		s, ok := e.Adapters[tc.lang].Index([]byte(tc.src))
+		if !ok || len(s.Symbols.Functions) != 1 || s.Symbols.Functions[0].Name != tc.id || s.Symbols.Functions[0].Scope != tc.scope {
+			t.Errorf("%s: ok=%v %+v", tc.src, ok, s.Symbols.Functions)
+		}
+		if len(s.Symbols.Calls) != 1 || s.Symbols.Calls[0].Name != "go" {
+			t.Errorf("%s: a declaration isn't a call: %+v", tc.src, s.Symbols.Calls)
+		}
+		got, _ := e.Compare(tc.lang, []byte(tc.src), []byte(strings.Replace(tc.src, "true", "false", 1)), []Pair{{1, 1}})
+		if len(got) != 1 || got[0].Kind != "Default argument" {
+			t.Errorf("%s: %+v", tc.src, got)
+		}
+	}
+}
+
 func TestBehaviorAcrossFunctions(t *testing.T) {
 	e := New()
 	for _, tc := range []struct {

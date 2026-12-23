@@ -122,14 +122,23 @@ func stringValues(raw json.RawMessage) []string {
 	return nil
 }
 
+// An address without a prefix length stands for itself.
+func network(s string) (netip.Prefix, error) {
+	if ip, err := netip.ParseAddr(s); err == nil {
+		return ip.Prefix(ip.BitLen())
+	}
+	return netip.ParsePrefix(s)
+}
+
 func compareFilter(a, b string, x, y json.RawMessage) delta {
 	opA, optionalA := strings.CutSuffix(a, "IfExists")
 	opB, optionalB := strings.CutSuffix(b, "IfExists")
+	// A negated test holds without the key, so IfExists adds nothing to it.
 	var optional delta
-	if optionalB && !optionalA {
+	if optionalB && !optionalA && !strings.Contains(opA, "Not") {
 		optional = added
 	}
-	if optionalA && !optionalB {
+	if optionalA && !optionalB && !strings.Contains(opA, "Not") {
 		optional = removed
 	}
 	if opA == opB && string(x) == string(y) {
@@ -182,8 +191,8 @@ func compareFilter(a, b string, x, y json.RawMessage) delta {
 	}
 	switch opA {
 	case "IpAddress", "NotIpAddress":
-		p, err := netip.ParsePrefix(left[0])
-		q, err2 := netip.ParsePrefix(right[0])
+		p, err := network(left[0])
+		q, err2 := network(right[0])
 		if err != nil || err2 != nil {
 			return uncertain
 		}

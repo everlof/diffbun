@@ -223,19 +223,15 @@ func BuildWithOutput(argv []string, log io.Writer) (built *Built, err error) {
 	if out == "" {
 		out = DefaultOutput(s)
 	}
-	out = expandHome(out)
-	if err = os.MkdirAll(filepath.Dir(out), 0755); err != nil {
-		return nil, err
-	}
-	if err = os.WriteFile(out, page, 0644); err != nil {
+	if err = writeArtifact(out, page); err != nil {
 		return nil, err
 	}
 	if a.JSON != "" {
-		if e := os.WriteFile(expandHome(a.JSON), payload.raw, 0644); e != nil {
+		if e := writeArtifact(a.JSON, payload.raw); e != nil {
 			return nil, e
 		}
 	}
-	out, err = filepath.Abs(out)
+	out, err = filepath.Abs(expandHome(out))
 	if err != nil {
 		return nil, err
 	}
@@ -253,9 +249,15 @@ func expandHome(path string) string {
 	}
 	return path
 }
+
+// isTerminal says whether somebody sees the output. /dev/null is a character device too, but nobody does there.
 func isTerminal() bool {
 	s, err := os.Stdout.Stat()
-	return err == nil && s.Mode()&os.ModeCharDevice != 0
+	if err != nil || s.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	null, err := os.Stat(os.DevNull)
+	return err != nil || !os.SameFile(s, null)
 }
 
 func runCLI(argv []string) error {

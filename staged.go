@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -11,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -25,9 +25,7 @@ const stagedEnv = "REVIEW_LENS_STAGED"
 // ServeStaged serves the change from a process of its own that shows the page as it's made, and returns once it
 // listens. A change an agent's MCP server already serves goes back to that server, which keeps the chat.
 func ServeStaged(argv []string, open bool) error {
-	os.Setenv(stagedEnv, "1")
-	defer os.Unsetenv(stagedEnv)
-	return ServeDetached(argv, open)
+	return serveDetached(argv, open, true)
 }
 
 func isStagePath(p string) bool {
@@ -39,7 +37,7 @@ func isStagePath(p string) bool {
 // The deferred lookup reuses the checkout, including a search that found no clone.
 func stagedPRIdentity(a *Args) (*Source, func() (*Source, error)) {
 	patches, _, target := sourceInputs(a)
-	if len(patches) != 0 || len(a.Sources) > 1 || len(target) != 3 || !allDigitsRE.MatchString(target[2]) {
+	if len(patches) != 0 || len(a.Sources) > 1 || a.Staged || a.Worktree || len(target) != 3 || !allDigitsRE.MatchString(target[2]) {
 		return nil, nil
 	}
 	number, err := strconv.Atoi(target[2])
@@ -95,7 +93,13 @@ func serveStaged(argv []string, a *Args) (err error) {
 	hub := s.Hub
 	defer s.Close()
 	hub.Owner = map[string]any{"kind": "detached", "pid": os.Getpid()}
-	hub.onUpdate = relaunch(argv, a)
+	hub.onUpdate = relaunch(hub, argv, a)
+	if os.Getenv(joinsEnv) == "1" {
+		hub.AgentJoins()
+	}
+	stopped := make(chan os.Signal, 1) // from before there is a session to take away again
+	signal.Notify(stopped, stopSignals()...)
+	defer signal.Stop(stopped)
 	if err := s.saveSession(source); err != nil {
 		return err
 	}
@@ -118,23 +122,27 @@ func serveStaged(argv []string, a *Args) (err error) {
 		go s.OpenWhenAlone()
 	}
 	measure.record("shell_ready")
-	if err := s.loadStages(source, a, loadPR); err != nil {
-		s.stages.SetPage(nil, err)
-		fmt.Fprintln(os.Stderr, "review-lens:", err)
-		// The frame says why; give the tab a moment to show it.
-		time.Sleep(5 * time.Second)
-		return err
+	loaded := make(chan error, 1)
+	go func() { loaded <- s.loadStages(source, a, loadPR) }()
+	for {
+		select {
+		case err := <-loaded:
+			if err == nil {
+				loaded = nil
+				continue
+			}
+			s.stages.SetPage(nil, err)
+			fmt.Fprintln(os.Stderr, "review-lens:", err)
+			// The frame says why; give the tab a moment to show it.
+			time.Sleep(5 * time.Second)
+			return err
+		case err := <-done:
+			return err
+		case <-stopped:
+			s.Close()
+			return <-done
+		}
 	}
-	stopped := make(chan os.Signal, 1)
-	signal.Notify(stopped, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(stopped)
-	select {
-	case err = <-done:
-	case <-stopped:
-		s.Close()
-		err = <-done
-	}
-	return err
 }
 
 // The CLI and the extension serve the same frame while GitHub and Git resolve the PR.
@@ -156,17 +164,18 @@ func newStagedServer(source *Source, a *Args) (*LensServer, error) {
 	if addr.Token != "" {
 		hub.PageToken = addr.Token
 	}
-	if err := keepAddress(id, hub, a.Aside); err != nil {
+	hub.beside = LiveReview(id) != nil
+	if err := keepAddress(id, hub); err != nil {
 		listener.Close()
 		return nil, err
 	}
 	hub.Restore(id)
-	stages, err := newProgressiveStages(hub.PageToken, listener.Addr().String())
+	stages, err := newProgressiveStages(hub.PageToken, "")
 	if err != nil {
 		listener.Close()
 		return nil, err
 	}
-	s := &LensServer{Listener: listener, Hub: hub, Seen: seen, stages: stages}
+	s := &LensServer{Listener: listener, Hub: hub, Seen: seen, stages: stages, pullRequest: isPullRequest(source)}
 	s.building.Store(true)
 	s.HTTP = &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	return s, nil
@@ -197,7 +206,7 @@ func (s *LensServer) loadStages(source *Source, a *Args, loadPR func() (*Source,
 			return err
 		}
 		if ReviewID(resolved) != s.Hub.Review {
-			return errors.New("PR identity changed while loading")
+			return errors.New("GitHub answered with another pull request than the one asked for")
 		}
 		// A pull request named by its number alone can be in another repository than the clone's own, such as a fork's.
 		if ahead != nil && NamesRepo(resolved.Github, "", slug[0], slug[1]) {
@@ -219,7 +228,10 @@ func (s *LensServer) makePage(source *Source, a *Args, meta map[string]any) erro
 	stages.SetMeta(metaOf(meta, source))
 	measure.record("meta_ready")
 	files, finish, err := loadFiles(source, a, true, func(indexed []*FileDiff) {
-		stages.SetFiles(previewFiles(indexed))
+		preview, local := previewFiles(indexed), s.Hub.ShareURL == ""
+		preview.Analysis = hasAnalysis(&JevChat{Source: source, Files: indexed}, local)
+		preview.Firmware = local && hasFirmware(source, indexed)
+		stages.SetFiles(preview)
 		measure.record("files_ready")
 	})
 	measure.record("initial_load")
@@ -268,7 +280,7 @@ func (s *LensServer) makePage(source *Source, a *Args, meta map[string]any) erro
 func (s *LensServer) install(source *Source, files []*FileDiff, a *Args, data map[string]any) ([]byte, error) {
 	h := s.Hub
 	threads := NewThreadStore(source, files)
-	threads.ahead = s.ahead
+	threads.ahead, threads.mark = s.ahead, h.mark()
 	threads.publish = func(t *Thread, deleted bool) {
 		h.Publish(map[string]any{"type": "thread", "thread": t, "deleted": deleted})
 	}
@@ -315,19 +327,23 @@ func handBack(live map[string]any, argv []string, open bool) (bool, string) {
 	if err != nil {
 		return false, ""
 	}
-	text, err := HandOff(mcp, argv, cwd, open)
+	text, err := HandOff(mcp, argv, cwd, open, false)
 	if err != nil {
 		return false, ""
 	}
 	return true, text
 }
 
-// GitHubWatch is how often a served pull request is read again on GitHub while a page of it is open.
-var GitHubWatch = 3 * time.Minute
+// GitHubWatch is how often a served pull request is read again on GitHub while a page of it is open. As one opens, what
+// was read within GitHubFresh is new enough.
+var (
+	GitHubWatch = 3 * time.Minute
+	GitHubFresh = time.Minute
+)
 
 // relaunch makes the page again from the same arguments, in a server of its own that takes this one's place: the
 // change's state goes with it, and its tabs reconnect and load the new page.
-func relaunch(argv []string, a *Args) func() error {
+func relaunch(h *Hub, argv []string, a *Args) func() error {
 	own := []string{}
 	for _, arg := range argv {
 		if arg != "--serve" && arg != "--open" {
@@ -336,15 +352,31 @@ func relaunch(argv []string, a *Args) func() error {
 	}
 	argv = own
 	return func() error {
+		if !a.AI && !a.Jev {
+			// The next server takes the address before it has read the pull request. When that can't be read now, this
+			// page stays instead.
+			again, err := ParseArgs(argv)
+			if err != nil {
+				return err
+			}
+			again.Log = io.Discard
+			if _, loadPR := stagedPRIdentity(again); loadPR != nil {
+				if _, err := loadPR(); err != nil {
+					return err
+				}
+			}
+		}
+		env := []string{}
+		if h.AgentThere() {
+			env = append(env, joinsEnv+"=1")
+		}
 		go func() {
-			var err error
-			if a.AI || a.Jev {
-				err = ServeDetached(argv, false)
-			} else {
-				err = ServeStaged(argv, false)
+			said, err := startDetached(argv, false, !a.AI && !a.Jev, func(string) {}, env...)
+			if why := strings.TrimPrefix(lastLine(said), "review-lens: "); err != nil && why != "" {
+				err = errors.New(why)
 			}
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "review-lens: couldn't make the page again:", err)
+				h.UpdateFailed(err)
 			}
 		}()
 		return nil

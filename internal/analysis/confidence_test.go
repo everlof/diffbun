@@ -52,6 +52,15 @@ func TestErrorEvidenceFollowsCallAcrossPushes(t *testing.T) {
 	}
 }
 
+func TestCheckInOneStatementJoinsItsDiscard(t *testing.T) {
+	a := "package p\nfunc run() error { return nil }\nfunc save() error {\n if err := run(); err != nil {\n  return err\n }\n return nil\n}"
+	b := strings.Replace(a, "if err := run(); err != nil {\n  return err\n }", "_ = run()\n\n", 1)
+	got, ok := New().Compare("go", []byte(a), []byte(b), []Pair{{4, 4}, {5, 5}, {6, 6}})
+	if !ok || len(got) != 1 || got[0].Kind != "Error result discarded" || got[0].Confidence != Direct {
+		t.Fatalf("ok=%v %+v", ok, got)
+	}
+}
+
 func TestConfidenceDisambiguation(t *testing.T) {
 	e := New()
 	for _, tc := range []struct{ lang, before, after, kind, level string }{

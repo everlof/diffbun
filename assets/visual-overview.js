@@ -1,6 +1,6 @@
 // All six views share the review's filtered files and path search. Keep the
 // expensive work behind the relevant tab, and keep only data in the caches.
-function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byPath, changeRowsHTML, contentLines,
+function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, countsHTML, byPath, changeRowsHTML, contentLines,
   commits, files, threshold, version, goFile, revealLine}) {
   const dialog = $("#map-dialog"), tabs = $("#visual-views"), body = $("#visual-body"), key = $("#visual-key");
   const count = $("#map-count");
@@ -18,7 +18,7 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
   const sum = (items, prop) => items.reduce((total, item) => total + item[prop], 0);
   const empty = text => `<div class="vis-empty">${text}</div>`;
   const swatch = (color, label) => `<span><i style="background:var(--${color})"></i>${label}</span>`;
-  const changes = f => `<span class="plus">+${fmt(f.add)}</span> <span class="minus">−${fmt(f.del)}</span>`;
+  const changes = f => countsHTML(f.add, f.del);
   let active, scope, matches, page, stack, moveGroups, timeline, apiKind, apiFile, localMoves;
   let redraw, clearHint;
   function setHint(element, text) {
@@ -110,8 +110,10 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
         if (!f.size) continue;
         const end = f.path.indexOf("/", parent.prefix.length);
         const name = end < 0 ? f.path : f.path.slice(0, end + 1);
-        if (!dirs.has(name)) dirs.set(name, {prefix: name, files: [], size: 0, focus: 0});
-        const item = dirs.get(name);
+        // A path is there twice when a link replaced the file: one deleted and one added, each a tile of its own.
+        const id = end < 0 ? f : name;
+        if (!dirs.has(id)) dirs.set(id, {prefix: name, files: [], size: 0, focus: 0});
+        const item = dirs.get(id);
         item.files.push(f);
         item.size += f.size;
         item.focus += f.focus;
@@ -165,7 +167,7 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
     const rows = sorted.slice(page * size, (page + 1) * size).map(f =>
       `<a class="vis-rank" ${jump(f)} href="#file=${encodeURIComponent(f.path)}">${path(f)}<span>${f.size ? changes(f) : f.bin ? "Binary" : "No line edits"}</span>` +
       (f.size ? `<span class="vis-meter"><i style="width:${100 * f.size / sorted[0].size}%;--split:${100 * f.add / f.size}%"></i></span>` : "") + "</a>").join("");
-    const hint = "Area shows changed lines. Select a folder to zoom in.";
+    const hint = "Area shows changed lines. " + (tiles.some(t => t.files.length > 1) ? "Select a folder to zoom in." : "Select a file to open its diff.");
     body.innerHTML = `<section class="vis-main"><div class="vis-head"><div class="vis-crumbs">${crumbs}</div>` +
       (max ? `<span>${plural(sum(sorted, "focus"), "focus line")}</span>` : "") +
       `</div><div id="vis-tree"></div><div class="vis-note" id="tree-info"></div></section>` +
@@ -189,12 +191,14 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
         t.hint = `${label} · ${plural(files.length, "file")} · ${fmt(size)} changed · ${fmt(focus)} in focus (${share(focus, size)})`;
         const large = w > 180 && h > 106;
         const attr = file ? `${jump(file)} href="#file=${encodeURIComponent(file.path)}"` : `href="#folder"`;
+        // A name that would be cut after a few letters says less than none: the line under the map has the whole of it.
+        const named = h > 19 && (w > 110 || w > 20 + 7.5 * name.length);
         const icon = !file && !t.other && w > 110 ? uiIcon('<path d="M1.5 4a1 1 0 0 1 1-1H6l1.5 2H14v8H1.5Z"/>') : "";
         return `<a class="vis-tile${large ? " large" : ""}" data-tile="${i}" ${attr} aria-label="${esc(t.hint)}"` +
           ` style="left:${x}px;top:${y}px;width:${w}px;height:${h}px;--heat:${heat}%">` +
           (large && parent ? `<small>${esc(parent)}</small>` : "") +
-          (w > 36 && h > 19 ? `<b>${icon}<span>${esc(name)}</span></b>` : "") +
-          (w > 52 && h > 53 ? `<span>${fmt(size)}${w > 144 ? " lines" : ""}${large && !file ? " · " + plural(files.length, "file") : ""}</span>` : "") + "</a>";
+          (named ? `<b>${icon}<span>${esc(name)}</span></b>` : "") +
+          (named && h > 53 ? `<span>${fmt(size)}${w > 144 ? " lines" : ""}${large && !file ? " · " + plural(files.length, "file") : ""}</span>` : "") + "</a>";
       }).join("");
     });
   }
@@ -254,7 +258,7 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
       `<button data-local="${i}" aria-pressed="${localMoves === !!i}" class="${localMoves === !!i ? "on" : ""}">${s}</button>`).join("")}</div>`;
     const size = 8, start = page * size, groups = moveGroups.slice(start, start + size);
     count.textContent = plural(moveGroups.reduce((n, p) => n + p.rows.length, 0), "matched line") + " · " + plural(moveGroups.length, "file pair");
-    body.innerHTML = `<section class="vis-main"><div class="vis-head">Original file<span>New location</span></div>` +
+    body.innerHTML = `<section class="vis-main"><div class="vis-head vis-cols"><span>Original file</span><span>New location</span></div>` +
       `<div class="vis-flow-wrap"><div id="vis-flow"></div></div><div class="vis-note" id="flow-info"></div>` +
       pager(moveGroups.length, size) + '</section><div id="vis-inspector"></div>';
     route = start;
@@ -277,7 +281,8 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
       const total = groups.reduce((n, g) => n + g.rows.length, 0);
       const dirs = max * 58 <= h && w > 530;
       const gapNeeded = dirs ? 38 : 20;
-      const unit = Math.min(h * 0.36 / groups[0].rows.length, h * 0.58 / total, (h - gapNeeded * max) / total);
+      // A few lines make a ribbon, not a wall.
+      const unit = Math.min(12, h * 0.36 / groups[0].rows.length, h * 0.58 / total, (h - gapNeeded * max) / total);
       let labels = "";
       for (const [map, side] of [[left, "from"], [right, "to"]]) {
         const gap = (h - unit * total) / map.size;
@@ -358,8 +363,9 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
       return `<a class="vis-strip" href="#file=${encodeURIComponent(f.path)}" ${jump(f, peak)} data-side="${side}"` +
         ` aria-label="${esc(f.path)}, ${label}, line ${peak[side]}">${label}${grid}</a>`;
     }).join("");
+    const n = focus ? f.focus : f.size;
     return `<div class="vis-strip-row"><a ${jump(f)} href="#file=${encodeURIComponent(f.path)}">${path(f)}<span>${changes(f)}</span></a>` +
-      `<div>${pair}</div><b>${fmt(focus ? f.focus : f.size)}</b></div>`;
+      `<div>${pair}</div><b>${n ? fmt(n) : ""}</b></div>`;
   }
   function strips() {
     const ranked = matches.filter(f => f.changed.length).sort((a, b) => b.focus - a.focus || b.size - a.size);
@@ -371,7 +377,7 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
     const partial = rows.some(f => stripsFor(f).partial), focus = sum(ranked, "focus");
     count.textContent = plural(ranked.length, "file") + " · " + (focus ? plural(focus, "focus line") : plural(sum(ranked, "size"), "changed line"));
     key.innerHTML = swatch("line", "Unchanged") + swatch("vis-blue", "Edited") + (focus ? swatch("vis-orange", "Focus ≥ " + threshold()) : "");
-    body.innerHTML = `<section class="vis-main"><div class="vis-head vis-strip-row">File<span>Start<span>End</span></span><span>${focus ? "Focus" : "Changed"}</span></div>` +
+    body.innerHTML = `<section class="vis-main"><div class="vis-head vis-cols vis-strip-row">File<span>Start<span>End</span></span><span>${focus ? "Focus" : "Changed"}</span></div>` +
       `<div class="vis-scroll">${rows.map(f => stripRow(f, focus)).join("")}</div><div class="vis-note" id="strip-info"></div>${pager(ranked.length, size)}</section>`;
     clearHint = () => {
       setHint($("#strip-info"), "Click to jump to the nearest edit." + (partial ? " Files without full source end at the last diff hunk." : ""));
@@ -425,7 +431,7 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
     const most = timeline.reduce((n, item) => Math.max(n, item.files.length), 0);
     count.textContent = plural(timeline.length, "commit") + " · " + plural(matches.filter(f => fileHistory(f).size).length, "file");
     key.innerHTML = swatch("vis-blue", "Files touched") + (peak ? swatch("vis-green", "Added lines still present") : "");
-    const date = new Intl.DateTimeFormat(undefined, {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
+    const date = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
     const single = timeline.length === 1;
     const rows = timeline.slice(start, start + size).map(({commit: c, i, files, lines}, n) => {
       const when = new Date(c.date);
@@ -437,7 +443,7 @@ function createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byP
         `<span class="vis-bars">${bar(files.length, most, "blue")}${peak ? bar(lines, peak, "green") : ""}</span></${single ? "div" : "a"}>`;
     }).join("");
     const note = single ? "The chart groups the changes in this commit by folder." : "Select a commit to explore its files. Each metric uses its own scale.";
-    body.innerHTML = `<section class="vis-main"><div class="vis-head">${single ? "Commit" : "Oldest first"}<span>Changes in the current diff</span></div>` +
+    body.innerHTML = `<section class="vis-main"><div class="vis-head">${single ? "Commit" : "Commits, oldest first"}<span>Changes in the current diff</span></div>` +
       `<div class="vis-scroll">${rows}${timeline.length <= 4 ? '<div id="vis-areas"></div>' : ""}</div><div class="vis-note">${note}</div>` +
       pager(timeline.length, size) + '</section><div id="vis-inspector"></div>';
     selectedCommit = start;

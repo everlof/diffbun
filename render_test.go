@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -69,5 +70,26 @@ func TestBuildWritesStageTimingsAndProfile(t *testing.T) {
 	}
 	if info, err := os.Stat(profile); err != nil || info.Size() == 0 {
 		t.Fatal("missing CPU profile")
+	}
+}
+
+func TestRenderTakesItsOutputInEveryForm(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "report.json")
+	if err := os.WriteFile(input, []byte(`{"meta":{"title":"A change"},"files":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i, form := range [][]string{{"-o", "%"}, {"-o=%"}, {"--output", "%"}, {"--output=%"}} {
+		output := filepath.Join(dir, strconv.Itoa(i)+".html")
+		argv := []string{input}
+		for _, word := range form {
+			argv = append(argv, strings.Replace(word, "%", output, 1))
+		}
+		if err := runRender(argv); err != nil {
+			t.Fatal(form, err)
+		}
+		if _, err := os.Stat(output); err != nil {
+			t.Fatal(form, err)
+		}
 	}
 }

@@ -59,6 +59,8 @@ const PreviewRenderer = (() => {
             maxTextSize: 100000, maxEdges: 500, htmlLabels: false,
             theme: 'default', fontFamily: 'Arial, sans-serif', deterministicIds: true,
             deterministicIDSeed: 'review-lens', flowchart: { htmlLabels: false, useMaxWidth: false },
+            // Without HTML labels, a journey's section names are text in the colour of the band under them.
+            themeCSS: 'text.journey-section { fill: #333; }',
             secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'maxEdges',
               'suppressErrorRendering', 'dompurifyConfig', 'htmlLabels', 'flowchart',
               'theme', 'themeVariables', 'themeCSS', 'fontFamily'],

@@ -3,7 +3,9 @@ package permissions
 import (
 	"bytes"
 	"cmp"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -18,6 +20,10 @@ type token struct {
 }
 
 func readRules(data []byte) (Snapshot, bool) {
+	// Other tools have .rules files too, such as udev.
+	if !bytes.Contains(data, []byte("cloud.firestore")) && !bytes.Contains(data, []byte("firebase.storage")) {
+		return Snapshot{}, true
+	}
 	var tokens []token
 	pos, line := 0, 1
 	matches := ruleTokens.FindAllIndex(data, 64001)
@@ -120,7 +126,7 @@ func readRules(data []byte) (Snapshot, bool) {
 				return Snapshot{}, false
 			}
 			var operations []string
-			for i++; i < len(tokens) && tokens[i].text != ":"; i++ {
+			for i++; i < len(tokens) && tokens[i].text != ":" && tokens[i].text != ";"; i++ {
 				switch op := tokens[i].text; op {
 				case "read", "write", "get", "list", "create", "update", "delete":
 					operations = append(operations, op)
@@ -128,6 +134,11 @@ func readRules(data []byte) (Snapshot, bool) {
 				default:
 					return Snapshot{}, false
 				}
+			}
+			// Without a condition the rule always allows.
+			if len(operations) > 0 && i < len(tokens) && tokens[i].text == ";" {
+				uses = append(uses, ruleUse{scope, operations, []token{{"true", t.line}}, t.line})
+				continue
 			}
 			i++
 			if len(operations) == 0 || i >= len(tokens) || tokens[i].text != "if" {
@@ -188,7 +199,7 @@ func addFirebase(s Snapshot, scope, op, expr string, line int) bool {
 		auth = "auth"
 	}
 	level := "unknown"
-	compact := strings.Join(strings.Fields(expr), "")
+	compact := strictOperators.Replace(strings.Join(strings.Fields(expr), ""))
 	signedIn := auth + "!=null"
 	switch compact {
 	case "true":
@@ -198,7 +209,11 @@ func addFirebase(s Snapshot, scope, op, expr string, line int) bool {
 	case signedIn:
 		level = "signed in"
 	default:
-		id, ok := strings.CutPrefix(strings.TrimPrefix(compact, signedIn+"&&"), auth+".uid==")
+		test := strings.TrimPrefix(compact, signedIn+"&&")
+		id, ok := strings.CutPrefix(test, auth+".uid==")
+		if !ok {
+			id, ok = strings.CutSuffix(test, "=="+auth+".uid")
+		}
 		if ok && namePattern.MatchString(id) && (strings.Contains(scope, "{"+id+"}") || s.Platform == realtime && strings.HasPrefix(id, "$") && strings.Contains(scope+"/", "/"+id+"/")) {
 			level = "matching UID"
 		}
@@ -207,7 +222,94 @@ func addFirebase(s Snapshot, scope, op, expr string, line int) bool {
 	return s.add(label, Rule{Label: label, Value: "if " + expr, Line: line, Level: level})
 }
 
+// Realtime Database rules are JavaScript, where === is the usual comparison.
+var strictOperators = strings.NewReplacer("===", "==", "!==", "!=")
+
 var namePattern = regexp.MustCompile(`^\$?[A-Za-z_][A-Za-z_0-9]*$`)
+
+// Firestore and Storage name whole groups of operations as read and write.
+var operationParts = map[string][]string{"read": {"get", "list"}, "write": {"create", "update", "delete"}}
+
+// Where one side has a rule for read and the other only for its parts, compare
+// the parts. Splitting a rule is not a change, and leaving out a part is one.
+func splitOperations(side, other Snapshot) Snapshot {
+	rules, missing := maps.Clone(side.Rules), maps.Clone(side.Unknown)
+	declared := func(key string) bool { return other.Rules[key].Line != 0 || other.Unknown[key] }
+	parts := func(key string) []string {
+		op, scope, _ := strings.Cut(key, " ")
+		var keys []string
+		for _, part := range operationParts[op] {
+			keys = append(keys, part+" "+scope)
+		}
+		if declared(key) || !slices.ContainsFunc(keys, declared) {
+			return nil
+		}
+		return keys
+	}
+	for key, r := range side.Rules {
+		for _, part := range parts(key) {
+			r.Label = part
+			if own, exists := side.Rules[part]; exists {
+				rules[part] = either(own, r)
+			} else {
+				rules[part] = r
+			}
+			delete(rules, key)
+		}
+	}
+	for key := range side.Unknown {
+		for _, part := range parts(key) {
+			missing[part] = true
+		}
+	}
+	side.Rules, side.Unknown = rules, missing
+	return side
+}
+
+// Rules for one operation on one path add up: it is allowed where either is.
+func either(a, b Rule) Rule {
+	levels := []string{"never", "matching UID", "signed in", "public"}
+	x, y := slices.Index(levels, a.Level), slices.Index(levels, b.Level)
+	switch {
+	case x == 3 || y == 0 || x >= y && y > 0:
+		return a
+	case y == 3 || x == 0 || x > 0 && y > 0:
+		return b
+	}
+	tests := append(strings.Split(strings.TrimPrefix(a.Value, "if "), " || "), strings.Split(strings.TrimPrefix(b.Value, "if "), " || ")...)
+	slices.Sort(tests)
+	return Rule{Label: a.Label, Value: "if " + strings.Join(slices.Compact(tests), " || "), Line: a.Line, Level: "unknown"}
+}
+
+// {name} and $name stand for one segment of a path, {name=**} for any number.
+// A Realtime Database rule also covers everything below its own path.
+func rulePath(pattern, target string, database bool) bool {
+	if database && pattern == "/" {
+		return true
+	}
+	rest := func(name string) bool { return strings.HasSuffix(name, "=**}") }
+	want, got := strings.Split(pattern, "/"), strings.Split(target, "/")
+	i, j, star, restart := 0, 0, -1, 0
+	for j < len(got) {
+		switch {
+		case i < len(want) && rest(want[i]):
+			star, restart = i, j
+			i++
+		case i < len(want) && (want[i] == got[j] || strings.HasPrefix(want[i], "{") || database && strings.HasPrefix(want[i], "$")):
+			i++
+			j++
+		case star >= 0:
+			restart++
+			i, j = star+1, restart
+		default:
+			return database && i == len(want)
+		}
+	}
+	for i < len(want) && rest(want[i]) {
+		i++
+	}
+	return i == len(want)
+}
 
 func (c *Change) firebaseChange() {
 	a, b := c.Before, c.After

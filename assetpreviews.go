@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 )
@@ -41,6 +42,8 @@ func loadAssetPreviews(f *FileDiff, old, current []byte, budget *int) {
 			previewIssue(f, side, "Source contents could not be loaded.")
 		case len(data) == 0:
 			previewIssue(f, side, "The source file is empty.")
+		case bytes.HasPrefix(data, []byte("version https://git-lfs.github.com/spec/v1\n")):
+			previewIssue(f, side, "Git LFS has the file; the repository has only a pointer to it.")
 		case len(data) >= 1500000:
 			previewIssue(f, side, "The file exceeds the 1.5 MB image/PDF preview limit.")
 		default:

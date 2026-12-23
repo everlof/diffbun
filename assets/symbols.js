@@ -412,8 +412,8 @@ function symbolInspector(host, {esc, tokenizeFile, tokens, paint, mainEl, fileAt
   function key(e) {
     if (panel.hidden || e.defaultPrevented) return false;
     const inside = panel.contains(e.target);
-    if (!inside && (e.target.closest("input, textarea, [contenteditable], .drawer, .modal, .chat") ||
-        document.querySelector(".modal:not([hidden]), .drawer:not([hidden]), :popover-open"))) return false;
+    if (!inside && (e.target.closest("input, textarea, [contenteditable], .drawer, .chat") ||
+        document.querySelector(".drawer:not([hidden]), :popover-open"))) return false;
     if (e.key === "Escape") close();
     else if (e.altKey && e.key === "ArrowLeft" && stack.length) back.click();
     else if (e.altKey && e.key === "ArrowRight" && future.length) forward.click();

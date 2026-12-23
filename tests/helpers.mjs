@@ -5,6 +5,14 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { chromium } from 'playwright';
+
+// Git as it comes, for the fixtures and for what's tested: without anybody's own settings, and without the upkeep that
+// a commit starts, which still writes to the repository when a test removes it.
+Object.assign(process.env, {
+  GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '2',
+  GIT_CONFIG_KEY_0: 'maintenance.auto', GIT_CONFIG_VALUE_0: 'false', GIT_CONFIG_KEY_1: 'gc.auto', GIT_CONFIG_VALUE_1: '0',
+});
 
 const exec = promisify(execFile);
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -17,6 +25,20 @@ export function testEnvironment(cache) {
   delete env.REVIEW_LENS_SESSION;
   return env;
 }
+
+// Google Chrome, as people have it, or else the Chromium that Playwright installs. Without either it's null, and the
+// browser checks are skipped.
+export async function launchBrowser() {
+  for (const channel of ['chrome', undefined]) {
+    try {
+      return await chromium.launch({ channel, headless: true });
+    } catch (error) {
+      if (!/Chromium distribution 'chrome' is not found|Executable doesn't exist/.test(error.message)) throw error;
+    }
+  }
+  return null;
+}
+export const NO_BROWSER = 'Browser checks need Google Chrome, or Chromium from: npx playwright install chromium';
 
 export async function requireBinary() {
   try {
@@ -66,6 +88,42 @@ export async function assertCardGeometry(page) {
   }
 }
 
+// What lies over something else, sticks out of its row or is cut off without an ellipsis in what the selector picks, at
+// each of the widths: what an eye would find, and a list or a title at its longest brings about.
+export async function crowded(page, selector, widths = [1024, 390, 320]) {
+  const size = page.viewportSize(), found = [];
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: size.height });
+    await settled(page);
+    found.push(...(await page.locator(selector).evaluateAll(roots => {
+      const wrong = new Set(), name = el => el.outerHTML.slice(0, 80);
+      const seen = el => {
+        const r = el.getBoundingClientRect();
+        return r.width > 1 && r.height > 1 && el.checkVisibility({ visibilityProperty: true }) && !/absolute|fixed/.test(getComputedStyle(el).position);
+      };
+      // Code scrolls, a file's tags leave when there's no room, and the faces of a thread lie over each other.
+      for (const el of roots.flatMap(root => [root, ...root.querySelectorAll('*')])) {
+        if (el.closest('svg, canvas, .r, .r2, .tags, .avs, #map-graph') || !seen(el)) continue;
+        const style = getComputedStyle(el), box = el.getBoundingClientRect();
+        if (/hidden|clip/.test(style.overflowX) && style.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 1) wrong.add(`cut off: ${name(el)}`);
+        if (!/flex|grid/.test(style.display)) continue;
+        const parts = [...el.children].filter(seen).map(part => [part, part.getBoundingClientRect()]);
+        for (const [i, [part, r]] of parts.entries()) {
+          if (!/auto|scroll/.test(style.overflow) && (r.left < box.left - 1 || r.right > box.right + 1)) wrong.add(`sticks out: ${name(part)}`);
+          for (const [other, o] of parts.slice(i + 1)) {
+            const over = Math.min(r.right, o.right) - Math.max(r.left, o.left) > 1.5 && Math.min(r.bottom, o.bottom) - Math.max(r.top, o.top) > 3.5;
+            if (over) wrong.add(`${name(part)} lies over ${name(other)}`);
+          }
+        }
+      }
+      return [...wrong];
+    })).map(what => `${width}px: ${what}`));
+  }
+  await page.setViewportSize(size);
+  await settled(page);
+  return found;
+}
+
 export async function newPage(browser, url, t) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
@@ -91,10 +149,10 @@ export async function sessionFiles(cache) {
   }
 }
 
-export async function startServer(repo, folder, { change = ['main...feature', '--no-gh'], env = testEnvironment(path.join(folder, 'cache')) } = {}) {
+export async function startServer(repo, folder, { change = ['main...feature', '--no-gh'], env = testEnvironment(path.join(folder, 'cache')), port = 0 } = {}) {
   const cache = env.REVIEW_LENS_CACHE;
   const child = spawn(binary, [
-    '--repo', repo, ...change, '--serve', '--port', '0', '--no-open', '--top', '0',
+    ...(repo ? ['--repo', repo] : []), ...change, '--serve', '--port', String(port), '--no-open', '--top', '0',
     '-o', path.join(folder, 'served.html'),
   ], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   // Drain both streams without exposing process arguments, environments, or session data.

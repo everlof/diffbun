@@ -23,12 +23,24 @@ type Assignment struct {
 }
 
 func (s Snapshot) assignment(key, label string, line int, g Assignment) {
-	for _, list := range [][]string{g.Subjects, g.Operations, g.Resources} {
+	set := func(list ...string) []string {
 		slices.Sort(list)
+		return slices.Compact(list)
 	}
-	g.Subjects = slices.Compact(g.Subjects)
-	g.Operations = slices.Compact(g.Operations)
-	g.Resources = slices.Compact(g.Resources)
+	g.Subjects, g.Operations, g.Resources = set(g.Subjects...), set(g.Operations...), set(g.Resources...)
+	// Two bindings of a role add up, and so do two grants on a table. Others
+	// with the same name can't be told apart.
+	if old, exists := s.Rules[key]; exists {
+		delete(s.Rules, key)
+		o := old.Grant
+		if o == nil || g.Role != o.Role || g.Namespace != o.Namespace || g.Kind != o.Kind || g.Conditional != o.Conditional || !slices.Equal(g.Resources, o.Resources) ||
+			!slices.Equal(g.Subjects, o.Subjects) && !slices.Equal(g.Operations, o.Operations) {
+			s.Unknown[key] = true
+			return
+		}
+		g.Subjects, g.Operations = set(slices.Concat(g.Subjects, o.Subjects)...), set(slices.Concat(g.Operations, o.Operations)...)
+		line = old.Line
+	}
 	value := strings.Join(g.Subjects, ", ") + " → " + strings.Join(g.Operations, ", ") + " on " + strings.Join(g.Resources, ", ")
 	if g.Role != "" {
 		if len(g.Subjects) == 0 {
@@ -98,7 +110,9 @@ func (c *Change) assignmentChange() {
 	}
 	if a.Grant == nil && b.Grant == nil {
 		c.Title = "Row security changed · " + cmp.Or(b.Label, a.Label)
-		c.High = b.Broad || (a.Level == "enable" || a.Level == "force") && b.Line == 0
+		// A restrictive policy only takes rows away.
+		opened := strings.Contains(a.Value, " as restrictive") && !strings.Contains(b.Value, " as restrictive")
+		c.High = b.Broad || opened || (a.Level == "enable" || a.Level == "force") && b.Line == 0
 	}
 }
 

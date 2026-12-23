@@ -478,5 +478,5 @@ func (r Record) Identity(o Options) string {
 // Old image-backed summaries can still be displayed offline. Reanalyze
 // them when their source archive becomes available.
 func (r Record) NeedsELF() bool {
-	return r.ELFVersion != ELFAnalyzer && (r.Build.Origin == "build-folder" && r.Build.Analyzer == "elf/1" || r.Build.Origin == "" && len(r.Sections) > 0 && !slices.Contains(r.Limits, "Analyzer evidence only. Image digest declared, image unavailable."))
+	return r.ELFVersion != ELFAnalyzer && (r.Build.Origin == "build-folder" && strings.HasPrefix(r.Build.Analyzer, "elf/") || r.Build.Origin == "" && len(r.Sections) > 0 && !slices.Contains(r.Limits, "Analyzer evidence only. Image digest declared, image unavailable."))
 }

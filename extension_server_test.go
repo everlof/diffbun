@@ -306,16 +306,122 @@ func TestExtensionLeavesAnotherServerItsAddress(t *testing.T) {
 		map[string]any{"url": theirs.URL + "/", "token": "t", "pid": os.Getppid(), "review": id, "port": address.Port}); err != nil {
 		t.Fatal(err)
 	}
+	waiting := []map[string]any{{"id": 1, "from": "you", "text": "For the other server's agent"}}
+	if err := saveReviewFile(id, "inbox.json", waiting); err != nil {
+		t.Fatal(err)
+	}
 	page := browserPage(t, s, "owner/repo#1")
 	if page.Hub.Review != id || page.Hub.Port == address.Port {
 		t.Fatalf("review %s at %d", page.Hub.Review, page.Hub.Port)
 	}
+	if queued := page.Hub.Queued(); len(queued) != 0 {
+		t.Fatalf("both agents would answer what waits at the other server: %v", queued)
+	}
+	_, _ = page.Hub.Chat("Is this safe?", "agent", nil)
 	var kept reviewAddress
 	if !loadReviewFile(id, "address.json", &kept) || kept != address {
 		t.Fatalf("the change's address is the other server's: %+v", kept)
 	}
-	if again := browserPage(t, s, "owner/repo#1"); again.Hub.Port != page.Hub.Port {
+	again := browserPage(t, s, "owner/repo#1")
+	if again.Hub.Port != page.Hub.Port {
 		t.Fatalf("a page beside another server should keep its address too: %d, then %d", page.Hub.Port, again.Hub.Port)
+	}
+	if queued := again.Hub.Messages(); len(queued) != 1 || queued[0]["text"] != "Is this safe?" {
+		t.Fatalf("the page's own question should come along: %v", queued)
+	}
+	again.Hub.Flush()
+	if !loadReviewFile(id, "inbox.json", &waiting) || len(waiting) != 1 || waiting[0]["text"] != "For the other server's agent" {
+		t.Fatalf("the page wrote over what waits at the other server: %v", waiting)
+	}
+}
+
+// Where an agent's own server has the pull request, the extension shows that page. A second one would have none of the
+// agent's marks and chat. A server that nobody uses any more makes way for a new page.
+func TestExtensionShowsThePageAnAgentServes(t *testing.T) {
+	s := companionPages(t)
+	t.Setenv("REVIEW_LENS_ROOTS", t.TempDir())
+	const ref = "acme/mobile-app#7"
+	source, _ := stagedPRIdentity(&Args{Sources: []string{ref}})
+	built := func([]string) (*Built, error) {
+		b := reviewBuilt(t)
+		b.Source = source
+		return b, nil
+	}
+	s.build = built
+	b, _ := built(nil)
+	theirs, err := MakeServer(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(theirs.Close)
+	go func() { _ = theirs.Run() }()
+	served := func(kind string) {
+		t.Helper()
+		theirs.Hub.Owner = map[string]any{"kind": kind}
+		file, err := WriteSession(theirs.Hub, source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session, err := readSession(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session["pid"] = os.Getppid() // go test is as good another program as any
+		if _, err := writePrivateJSON(filepath.Dir(file), filepath.Base(file), session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shows := func(who string) {
+		t.Helper()
+		if url, err := s.open(t.Context(), ref); err != nil || url != theirs.Hub.URL || len(s.pages) != 0 {
+			t.Fatalf("%s: %s, not %s (%v)", who, url, theirs.Hub.URL, err)
+		}
+	}
+	served("mcp")
+	shows("an agent's MCP server")
+	if w := serverRequest(t, theirs, "GET", "/", "", nil); w.Header().Get("Content-Security-Policy") != extensionAncestors || w.Header().Get("X-Frame-Options") != "" {
+		t.Fatal("the extension can't show the page:", w.Header())
+	}
+
+	served("detached")
+	tab, _ := theirs.Hub.Subscribe()
+	shows("a page that somebody looks at")
+	theirs.Hub.Unsubscribe(tab)
+	theirs.Hub.AgentActs()
+	theirs.Hub.mu.Lock()
+	theirs.Hub.agent = "working"
+	theirs.Hub.mu.Unlock()
+	shows("an agent at work")
+	theirs.Hub.mu.Lock()
+	theirs.Hub.agent = "none"
+	theirs.Hub.mu.Unlock()
+	url, err := s.open(t.Context(), ref)
+	if err != nil || url != theirs.Hub.URL || len(s.pages) != 1 {
+		t.Fatalf("a new page at the same address: %s (%v), %d pages", url, err, len(s.pages))
+	}
+	select {
+	case <-theirs.Hub.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server that nobody uses goes on")
+	}
+}
+
+func TestOnlyAPullRequestIsFramedForTheExtension(t *testing.T) {
+	t.Setenv("REVIEW_LENS_CACHE", t.TempDir())
+	page := &LensServer{pullRequest: true}
+	if page.framed() {
+		t.Fatal("nobody frames a page while the extension's server isn't running")
+	}
+	s, err := NewExtensionServer(nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page.framed() || (&LensServer{}).framed() {
+		t.Fatal("the extension shows pull requests and nothing else")
+	}
+	s.Close()
+	if page.framed() {
+		t.Fatal("the extension's server has gone")
 	}
 }
 
@@ -377,5 +483,19 @@ func TestExtensionUpdatesAPRInItsPlace(t *testing.T) {
 	second := loaded(first)
 	if second.Hub.URL != first.Hub.URL || !strings.Contains(second.Hub.PageHTML(), "Load safely, again") {
 		t.Fatalf("expected the newest version at %s, got %s", first.Hub.URL, second.Hub.URL)
+	}
+}
+
+func TestExtensionServerTakesOptionsWithTheirValue(t *testing.T) {
+	// The wrong option at the end keeps it from starting, and is the one it should name.
+	for _, argv := range [][]string{{"--jev", "--jev-model=fast", "--wrong"}, {"--ai", "--ai-model", "large", "--ai-effort=high", "--wrong"}} {
+		if err := RunExtensionServer(argv); err == nil || !strings.Contains(err.Error(), "--wrong") {
+			t.Fatalf("%v: %v", argv, err)
+		}
+	}
+	for _, argv := range [][]string{{"--ai-model"}, {"--jev=yes"}} {
+		if err := RunExtensionServer(argv); err == nil || !strings.Contains(err.Error(), strings.TrimSuffix(argv[0], "=yes")) {
+			t.Fatalf("%v: %v", argv, err)
+		}
 	}
 }

@@ -1,7 +1,9 @@
 package permissions
 
 import (
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -22,7 +24,7 @@ func readSQL(data []byte) (Snapshot, bool) {
 	}
 	s := snapshot(postgres)
 	raw := string(data)
-	line, start := 1, 0
+	line, start, from := 1, 0, 0
 	var buf strings.Builder
 	for i := 0; i < len(raw); {
 		rest := raw[i:]
@@ -67,7 +69,12 @@ func readSQL(data []byte) (Snapshot, bool) {
 				return Snapshot{}, false
 			}
 			line += strings.Count(raw[i:j+1], "\n")
-			buf.WriteByte('?')
+			// A plain name means the same with and without its quotes.
+			if name := raw[i+1 : j]; q == '"' && sqlName.MatchString(name) {
+				buf.WriteString(name)
+			} else {
+				buf.WriteByte('?')
+			}
 			i = j + 1
 			continue
 		}
@@ -77,8 +84,8 @@ func readSQL(data []byte) (Snapshot, bool) {
 			line++
 		}
 		if ch == ';' {
-			s.sqlStatement(buf.String(), start)
-			start = 0
+			s.sqlStatement(buf.String(), raw[from:i], start)
+			start, from = 0, i
 			buf.Reset()
 			continue
 		}
@@ -87,21 +94,74 @@ func readSQL(data []byte) (Snapshot, bool) {
 		}
 		buf.WriteByte(ch)
 	}
-	s.sqlStatement(buf.String(), start)
+	s.sqlStatement(buf.String(), raw[from:], start)
 	if len(s.Rules)+len(s.Unknown) == 0 {
 		return Snapshot{}, true
 	}
 	return s, true
 }
 
-func (s Snapshot) sqlStatement(text string, line int) {
+// An unreadable statement may hold a declaration that seems to be missing, if
+// it names the same policy, table and roles and the other side doesn't have it.
+func withUnreadSQL(side, other Snapshot) Snapshot {
+	words := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" ,()", r) })
+	}
+	shared := map[string]bool{}
+	for _, text := range other.Opaque["sql"] {
+		shared[text] = true
+	}
+	var unread []map[string]bool
+	for _, text := range side.Opaque["sql"] {
+		if shared[text] {
+			continue
+		}
+		named := map[string]bool{"on": true, "for": true, "forced": true}
+		text, _, _ = strings.Cut(text, "\x00")
+		for _, word := range words(text) {
+			named[word] = true
+		}
+		unread = append(unread, named)
+	}
+	side.Unknown = maps.Clone(side.Unknown)
+	for key := range other.Rules {
+		if len(unread) == 0 || side.Rules[key].Line != 0 {
+			continue
+		}
+		need := words(key)
+		table := need[slices.Index(need, "on")+1]
+		schema, _, _ := strings.Cut(table, ".")
+		if slices.ContainsFunc(unread, func(named map[string]bool) bool {
+			all := named["tables"] && (named[schema] || schema == table)
+			return !slices.ContainsFunc(need, func(word string) bool { return !named[word] && !(all && word == table) })
+		}) {
+			side.Unknown[key] = true
+		}
+	}
+	return side
+}
+
+func (s Snapshot) sqlStatement(text, raw string, line int) {
 	q := strings.ToLower(strings.Join(strings.Fields(text), " "))
 	if !sqlCandidate.MatchString(q) {
 		return
 	}
-	unknown := func() { s.Unknown["sql:"+strconv.Itoa(line)] = true }
+	unknown := func() {
+		s.Unknown["sql:"+strconv.Itoa(line)] = true
+		text := q
+		if strings.Contains(q, "?") { // the strings tell two statements apart
+			text += "\x00" + strings.TrimSpace(raw)
+		}
+		s.Opaque["sql"] = append(s.Opaque["sql"], text)
+	}
+	// The last statement decides. A migration often drops a policy to create it
+	// again, and enables row security before it forces it on the owner too.
 	if m := sqlSecurity.FindStringSubmatch(q); m != nil {
 		key := "row security on " + m[1]
+		if strings.HasSuffix(m[2], "force") {
+			key = "forced " + key
+		}
+		delete(s.Rules, key)
 		if !s.add(key, Rule{Label: key, Line: line, Value: q, Level: m[2], Broad: m[2] == "disable" || m[2] == "no force"}) {
 			unknown()
 		}
@@ -109,11 +169,18 @@ func (s Snapshot) sqlStatement(text string, line int) {
 	}
 	if m := sqlPolicy.FindStringSubmatch(q); m != nil {
 		key := "policy " + m[2] + " on " + m[3]
+		old := s.Rules[key]
+		delete(s.Rules, key)
 		if strings.Contains(q, "?") {
 			unknown()
 			return
 		}
-		if !s.add(key, Rule{Label: key, Line: line, Value: q, Broad: strings.Contains(q, "(true)") || m[1] == "drop"}) {
+		r := Rule{Label: key, Line: line, Value: q, Broad: strings.Contains(q, "(true)") || m[1] == "drop"}
+		// ALTER leaves what it doesn't mention as it was.
+		if m[1] == "alter" && old.Line != 0 {
+			r.Value, r.Broad = old.Value+"; "+q, r.Broad || old.Broad
+		}
+		if !s.add(key, r) {
 			unknown()
 		}
 		return
@@ -129,13 +196,13 @@ func (s Snapshot) sqlStatement(text string, line int) {
 		switch op {
 		case "select", "insert", "update", "delete", "truncate", "references", "trigger", "all", "all privileges", "maintain":
 			ops = append(ops, op)
+			if m[6] != "" {
+				ops = append(ops, op+m[6])
+			}
 		default:
 			unknown()
 			return
 		}
-	}
-	if m[6] != "" {
-		ops = append(ops, "with grant option")
 	}
 	var subjects []string
 	for _, subject := range strings.Split(m[5], ",") {
@@ -146,6 +213,6 @@ func (s Snapshot) sqlStatement(text string, line int) {
 		}
 		subjects = append(subjects, subject)
 	}
-	key := m[1] + " on " + m[3] + " for " + strings.Join(subjects, ", ")
+	key := m[1] + " on " + m[3] + " for " + sorted(subjects)
 	s.assignment(key, key, line, Assignment{Subjects: subjects, Operations: ops, Resources: []string{m[3]}, Kind: m[1]})
 }

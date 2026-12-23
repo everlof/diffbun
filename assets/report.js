@@ -135,6 +135,7 @@ const uiIcon = d => `<svg viewBox="0 0 16 16" aria-hidden="true">${d}</svg>`;
 const ESC = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"};
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ESC[c]);
 const fmt = n => Number(n || 0).toLocaleString("en-US");
+const signed = n => (n > 0 ? "+" : n < 0 ? "−" : "") + fmt(Math.abs(n));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const bucket = s => s == null ? 0 : Math.min(9, Math.floor(s / 10));
 // The browser extension opens a pull request's address here again, unless it says that GitHub's own page is wanted.
@@ -144,15 +145,32 @@ function onGitHub(address) {
   url.searchParams.set("review-lens", "off");
   return url.href;
 }
+// A name as the page writes it, with its first letter large. Filters and commands take the value behind it as it is.
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const kindName = kind => ({ci: "CI", gen: "Generated"})[kind] || cap(kind);
+// What went wrong, as the page says it: the program's errors start small. A path or a command keeps its letters.
+const reason = e => String((e && e.message) || e).replace(/^(?!(?:gh|git) )[a-z]+(?=[ ',;])/, word => cap(word));
+// The same in a paragraph, with its full stop.
+const sentence = e => reason(e).replace(/[^.!?…]$/, "$&.");
+// Lines added and deleted. A side that has none isn't said.
+const countsHTML = (add, del) => [add && `<span class="plus">+${fmt(add)}</span>`, del && `<span class="minus">−${fmt(del)}</span>`].filter(Boolean).join(" ");
 const plural = (n, word, many) => `${fmt(n)} ${n === 1 ? word : (many || word + "s")}`;
-// A share of a whole as a percentage that never shows a non-zero part as 0%.
-const share = (n, total) => !total || !n ? "0%" : n * 100 < total ? "<1%" : Math.round(100 * n / total) + "%";
+// A share of a whole as a percentage that never shows a non-zero part as 0%, nor less than all of it as 100%.
+const share = (n, total) => !total || !n ? "0%" : n * 100 < total ? "<1%" :
+  Math.min(Math.round(100 * n / total), n < total ? 99 : 100) + "%";
+// What a browser can't store, as it lets nothing be stored or is full, is known until the page closes.
+const UNSTORED = new Map();
 const store = {
-  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* private mode or full */ } },
+  get(k, d) { try { const v = UNSTORED.get(k) ?? localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) {
+    const text = JSON.stringify(v);
+    try { localStorage.setItem(k, text); UNSTORED.delete(k); } catch (e) { UNSTORED.set(k, text); }
+  },
 };
 // A folder's, a card's or a menu's chevron: it points right, and turns down while its thing is open.
 const CHEVRON = uiIcon('<path d="m6 3.5 4.5 4.5L6 12.5"/>');
+// What marks a line of a set, everywhere it's said.
+const DOT = '<span class="lens-dot" aria-hidden="true"></span>';
 // Lists of things in files share these pieces (AGENTS.md). A path as a heading: the folder muted, the name bold and
 // kept whole, breaking only after a slash.
 const pathHTML = path => {
@@ -181,8 +199,8 @@ function changeRowsHTML(before, after) {
 }
 
 // <lens-select>: a choice from a list, drawn like the page's other controls, as a <select> looks different in every
-// browser. Its <option>s are its choices; like a <select> it has a value and fires change. The menu opens below it:
-// arrows and Home/End move, Enter or Space chooses, Escape closes.
+// browser. Its <option>s are its choices; like a <select> it has a value and fires change. The menu opens below it, or
+// above it where the window ends sooner: arrows and Home/End move, Enter or Space chooses, Escape closes.
 class LensSelect extends HTMLElement {
   connectedCallback() {
     if (this.button) return;
@@ -198,7 +216,9 @@ class LensSelect extends HTMLElement {
     this.list.innerHTML = this.choices.map((c, k) => `<div role="option" id="${esc(this.id)}-${k}" data-value="${esc(c.value)}">${esc(c.text)}</div>`).join("");
     this.replaceChildren(this.button, this.list);
     this.value = this._value ?? this.choices[0]?.value;
-    this.button.addEventListener("click", () => this.open());
+    // A press on the button shuts its open menu, as one anywhere else does, and the click that ends it doesn't open it again.
+    this.button.addEventListener("pointerdown", () => { this.shut = this.list.matches(":popover-open"); });
+    this.button.addEventListener("click", () => { if (!this.shut) this.open(); this.shut = false; });
     this.button.addEventListener("keydown", e => {
       if (["ArrowDown", "ArrowUp", "Enter", " "].includes(e.key)) { e.preventDefault(); this.open(); }
     });
@@ -234,11 +254,16 @@ class LensSelect extends HTMLElement {
     this.active = k;
     [...this.list.children].forEach((o, i) => o.classList.toggle("active", i === k));
     this.list.setAttribute("aria-activedescendant", this.list.children[k].id);
+    this.list.children[k].scrollIntoView({block: "nearest"});
   }
   open() {
-    const r = this.button.getBoundingClientRect();
-    Object.assign(this.list.style, {top: `${r.bottom + 4}px`, left: `${r.left}px`, minWidth: `${r.width}px`});
+    const r = this.button.getBoundingClientRect(), below = innerHeight - 12 - r.bottom, above = r.top - 12, {style} = this.list;
+    Object.assign(style, {minWidth: `${r.width}px`, maxHeight: ""});
     this.list.showPopover();
+    const h = this.list.offsetHeight, up = h > below && above > below;
+    Object.assign(style, {maxHeight: `${Math.max(80, up ? above : below)}px`, left: `${clamp(r.left, 8, Math.max(8, innerWidth - this.list.offsetWidth - 8))}px`,
+      top: `${up ? r.top - 4 - Math.min(h, above) : r.bottom + 4}px`});
+    this.list.classList.toggle("up", up);
     this.activate(Math.max(0, this.choices.findIndex(c => c.value === this._value)));
     this.list.focus();
   }
@@ -256,12 +281,26 @@ function debounce(fn, ms) {
   let t = 0;
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
 }
-function toast(msg) {
+// An open dialog covers the rest of the page, so what has to show over it goes into it.
+const raise = el => {
+  const at = $$("dialog[open]").at(-1) || document.body;
+  if (el.parentNode !== at) at.append(el);
+};
+// A short message, for as long as it takes to read. One that offers something to do about it stays longer.
+function toast(msg, label, act) {
   const el = $("#toast");
+  raise(el);
   el.textContent = msg;
+  if (act) {
+    const b = document.createElement("button");
+    b.className = "link";
+    b.textContent = label;
+    b.addEventListener("click", () => { el.hidden = true; act(); });
+    el.append(b);
+  }
   el.hidden = false;
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => { el.hidden = true; }, 1600);
+  toast.t = setTimeout(() => { el.hidden = true; }, act ? 8000 : Math.max(1600, String(msg).length * 60));
 }
 async function copyText(text) {
   try {
@@ -290,7 +329,7 @@ function commitLabel(i) {
 // the page's root element, and go back as the reader changes them. What changed last wins.
 
 const GLOBAL_KEYS = ["theme", "view", "heat", "wrap", "fold", "hideImports", "hideWhitespace", "showWhitespace", "nums", "sideW", "filtersOpen",
-  "jsonView", "markdownView", "lockView", "msgpackView"];
+  "chatOpen", "jsonView", "markdownView", "lockView", "msgpackView"];
 const DEFAULTS = {
   theme: "auto", view: "unified", heat: "strip", wrap: false, fold: false, hideImports: false, hideWhitespace: false, showWhitespace: false, nums: false, sideW: 320,
   // How a JSON, Markdown, lock or MessagePack file is shown above its source diff (FormattedDiff's views).
@@ -299,6 +338,8 @@ const DEFAULTS = {
   hideViewed: false, ovOpen: false,
   // The Filters box starts closed, so the file list is right under it; it stays as the reader leaves it.
   filtersOpen: false,
+  // Whether a served change opens with its chat, where there's room for it beside the diff.
+  chatOpen: true,
 };
 const globals = from => Object.fromEntries(GLOBAL_KEYS.filter(k => k in from).map(k => [k, from[k]]));
 const OWN = store.get("review-lens:prefs", {}), KEPT = JSON.parse(document.documentElement.dataset.settings || "{}");
@@ -311,7 +352,7 @@ if (saved.generated !== META.generated) {
   for (const [k, v] of Object.entries(META.ui || {})) if (v != null) S[k] = v;
 }
 if (!HAS_AI) S.source = "heur";
-S.threshold = clamp(+S.threshold || 40, 0, 100);
+S.threshold = clamp(+(S.threshold ?? 40), 0, 100);
 
 // The setting that keeps the reader's view of each kind of formatted preview, and the view a file is drawn with.
 const FORMAT_VIEWS = {json: "jsonView", markdown: "markdownView", lock: "lockView", msgpack: "msgpackView"};
@@ -352,9 +393,26 @@ function saveViewed() {
   keptLocally();
 }
 const saveNotes = () => { store.set(KEY + ":notes", NOTES); keptLocally(); };
+// Another tab with this page kept a note or a viewed file. This tab takes them over: it keeps all of its own at once,
+// so its next one would undo them.
+window.addEventListener("storage", e => {
+  if (e.key === KEY + ":notes") NOTES = store.get(e.key, {});
+  else if (e.key === KEY + ":viewed") VIEWED = store.get(e.key, {});
+  else if (e.key === KEY + ":later-files") LATER = new Set(store.get(e.key, []));
+  else if (e.key === KEY + ":parked") { PARKED.clear(); for (const [at, text] of store.get(e.key, [])) PARKED.set(at, text); }
+  else return;
+  HEADS++;
+  refresh("filters", true);
+  renderNotesCount();
+  if (!$("#notes-drawer").hidden) renderNotes();
+});
+
+// What a file is marked viewed by: its path. One that became a link is two files with one path, the old one deleted and
+// the link added, and each has a mark of its own.
+const viewedKey = f => BY_PATH.get(f.path) === f ? f.path : `${f.st} ${f.path}`;
 
 function reviewState(f) {
-  const v = VIEWED[f.path];
+  const v = VIEWED[viewedKey(f)];
   return v == null ? "todo" : v === f.hash ? "done" : "stale";
 }
 
@@ -413,17 +471,18 @@ function recomputeScores() {
 const QUIET_SIGNALS = new Set(["test", "whitespace", "moved", "comment", "import", "logging", "copy text"]);
 const FACETS = [
   {id: "st", title: "Status", values: f => [f.st], label: v => STATUS[v] || v},
-  {id: "kind", title: "Kind", values: f => [f.kind]},
+  {id: "kind", title: "Kind", values: f => [f.kind], text: kindName, tip: kindName},
   {id: "ext", title: "File type", values: f => [f.ext ? "." + f.ext : "(none)"], label: v => extName(v),
     icon: v => typeOf(extOf(v))[0], tip: v => v === "(none)" || extName(v).includes(v) ? extName(v) : `${extName(v)} (${v})`},
   {id: "mod", title: "Module", values: f => [f.mod || "(root)"]},
-  {id: "set", title: "Source set", values: f => [f.set || "(none)"], hide: () => !FILES.some(f => f.set)},
+  {id: "set", title: "Source set", values: f => [f.set || "(none)"], text: v => v === "(none)" ? "No source set" : v, hide: () => !FILES.some(f => f.set)},
   // A commit is a row of its own, numbered, the subject as long as the list is wide.
   {id: "commit", title: "Commit", values: f => f.commits.map(String), label: v => commitLabel(+v),
     rows: true, card: true, num: v => +v + 1, text: v => COMMITS[+v] ? COMMITS[+v].subj : `#${+v + 1}`,
     hide: () => COMMITS.length < 2, order: (a, b) => +a - +b},
-  {id: "sig", title: "Signals at focus", values: f => [...f.signals].filter(s => !QUIET_SIGNALS.has(s))},
-  {id: "rev", title: "Review", values: f => LATER.has(f.path) ? [reviewState(f), "later"] : [reviewState(f)],
+  {id: "sig", title: "Signals at focus", values: f => [...f.signals].filter(s => !QUIET_SIGNALS.has(s)), text: cap, tip: cap},
+  // Its values come and go as the reader reviews, so it's there from the start.
+  {id: "rev", title: "Review", always: true, values: f => LATER.has(f.path) ? [reviewState(f), "later"] : [reviewState(f)],
     label: v => ({todo: "Not viewed", done: "Viewed", stale: "Changed since viewed", later: "Review later"})[v] || v},
   // Picked by the agent, Jev or a script rather than from chips, so only the picked values are listed.
   {id: "dir", title: "Folder", values: f => folders(f), pinned: true},
@@ -465,7 +524,8 @@ function globRe(p) {
   for (let i = 0; i < p.length; i++) {
     const c = p[i];
     if (c === "*") {
-      if (p[i + 1] === "*") { re += ".*"; i++; } else re += "[^/]*";
+      if (p.startsWith("**/", i) && (!i || p[i - 1] === "/")) { re += "(?:.*/)?"; i += 2; }  // any folders, or none
+      else if (p[i + 1] === "*") { re += ".*"; i++; } else re += "[^/]*";
     } else if (c === "?") re += "[^/]";
     else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
@@ -547,7 +607,7 @@ function computeOrder() {
     };
     for (const f of files) {
       if (S.group === "module") add(f.mod || "(root)", f.mod || "(root)", f);
-      else if (S.group === "kind") add(f.kind, f.kind, f);
+      else if (S.group === "kind") add(f.kind, kindName(f.kind), f);
       else if (S.group === "ext") add(f.ext || "", extName(f.ext ? "." + f.ext : "(none)"), f);
       else if (S.group === "commit") {
         if (!f.commits.length) add("~", "(no commit)", f);
@@ -650,9 +710,11 @@ function searchMatcher(q) {
     };
   }
   const sensitive = q !== q.toLowerCase();
-  const needle = sensitive ? q : q.toLowerCase();
+  // Of all letters only İ becomes two characters, which would move the hits behind it.
+  const lower = s => { const low = s.toLowerCase(); return low.length === s.length ? low : s.replaceAll("İ", "i").toLowerCase(); };
+  const needle = sensitive ? q : lower(q);
   return text => {
-    const hay = sensitive ? text : text.toLowerCase();
+    const hay = sensitive ? text : lower(text);
     const out = [];
     let k = hay.indexOf(needle);
     while (k >= 0 && out.length < 50) {
@@ -690,6 +752,7 @@ function search() {
 }
 
 function buildHitList() {
+  const cur = HITLIST[HCUR];
   HITLIST = [];
   for (const f of ORDER) {
     const m = HITS.get(f.i);
@@ -700,6 +763,16 @@ function buildHitList() {
       for (let k = 0; k < ranges.length; k++) HITLIST.push({f, hi, li, k});
     }
   }
+  // A filter or another order moves the hit the reader is at, or takes it away.
+  HCUR = cur ? HITLIST.findIndex(h => h.f === cur.f && h.hi === cur.hi && h.li === cur.li && h.k === cur.k) : -1;
+}
+
+const hitsText = () => !QUERY ? "" : !HITLIST.length ? "no hits" : HCUR < 0 ? plural(HITLIST.length, "hit") : `${fmt(HCUR + 1)}/${fmt(HITLIST.length)}`;
+// Beside what was typed, which leaves room for it at its longest and so doesn't move as the reader goes through them.
+function showHits() {
+  const el = $("#search-hits"), room = String(2 * fmt(HITLIST.length).length + 1), box = el.parentElement;
+  el.textContent = hitsText();
+  if (box.style.getPropertyValue("--hits") !== room) box.style.setProperty("--hits", room);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -824,25 +897,39 @@ function lensWhat() {
   return `${parts.join(" and ")} in ${plural(lensFileCount(), "file")}`;
 }
 
+// The marks and a newer version each have a bar under the toolbar's row. One that comes or goes takes its height from
+// what has scrolled past, so what the reader looks at stays put. Only at the very top it pushes the page down.
+function showBar(bar, on, draw) {
+  const toolbar = $("#toolbar"), held = mainEl.scrollTop > 0 && bar.hidden === on, before = held ? toolbar.offsetHeight : 0;
+  bar.hidden = !on;
+  if (on) draw();
+  const grown = held ? toolbar.offsetHeight - before : 0;
+  if (!grown) return;
+  const jumped = fileJump && fileJump.y === mainEl.scrollTop;
+  mainEl.scrollTop += grown;
+  if (jumped) fileJump.y = mainEl.scrollTop;
+}
+
 function renderLensBar() {
   const bar = $("#lens-bar");
-  bar.hidden = !LENS;
   renderSetCards();
-  if (!LENS) return;
+  if (!LENS) { showBar(bar, false); return; }
   const from = {jev: "Jev", agent: "the agent"}[LENS.from] || LENS.from;
   const hidden = ORDER.length < lensFileCount() ? ` · ${fmt(lensFileCount() - ORDER.length)} hidden by filters` : "";
-  // With other sets in the chat, the name picks between them.
-  const sets = [...SETS.values()].reverse();
+  // With other sets in the chat, the name picks between them. The toolbar has the way to the next mark.
+  const sets = [...SETS.values()].reverse(), picked = String(LENS.card ?? "");
   const name = sets.length > 1 || (sets.length && LENS.card == null)
-    ? `<select class="lens-pick" data-lens="pick" title="Show another set of marks from the chat">` +
-      (LENS.card == null ? `<option value="" selected>${esc(LENS.name)}</option>` : "") +
-      sets.map(s => `<option value="${s.id}"${s.id === LENS.card ? " selected" : ""}>${esc(s.name)}</option>`).join("") + `</select>`
+    ? `<lens-select id="lens-pick" aria-label="Marks" title="Show another set of marks from the chat">` +
+      (LENS.card == null ? `<option value="">${esc(LENS.name)}</option>` : "") +
+      sets.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join("") + `</lens-select>`
     : `<span class="lens-name" title="${esc(LENS.name)}">${esc(LENS.name)}</span>`;
-  bar.innerHTML = `<span class="lens-dot" aria-hidden="true">◆</span>${name}` +
-    `<span class="lens-what">${lensWhat()}${from ? " · from " + esc(from) : ""}${hidden}</span>` +
+  const html = DOT + name + `<span class="lens-what">${lensWhat()}${from ? " · from " + esc(from) : ""}${hidden}</span>` +
     `<label class="lens-only" title="Hide the files and fold the rows that aren't marked"><input type="checkbox" data-lens="only"${LENS.only ? " checked" : ""}> Only these</label>` +
-    `<button class="btn" data-lens="prev" title="Previous marked line (N)">↑</button><button class="btn" data-lens="next" title="Next marked line (n)">↓</button>` +
     `<button class="link" data-lens="clear" title="Hide the marks; the chat keeps them (x)">Hide</button>`;
+  if (html + picked === bar._html && !bar.hidden) return;
+  bar._html = html + picked;
+  showBar(bar, true, () => redraw(bar, html));
+  if ($("#lens-pick")) $("#lens-pick").value = picked;
 }
 
 function setLens(lens) {
@@ -968,21 +1055,24 @@ const KW = {
 };
 const LIT = words("true false null nil None True False undefined NaN Infinity YES NO");
 const C_LIKE = {line: "//", block: ["/*", "*/"], str: "\"'", types: true, ann: "@"};
+// dot has the words that stay keywords after a dot. Any other is the name of a member there, such as in state.value or
+// map.get(key), and with arrow after -> too. In a language with glue, a dot puts two strings together.
+const JVM_DOT = words("class this super");
 const LANGDEF = {
   kotlin: Object.assign({}, C_LIKE, {kw: KW.kotlin, triple: ['"""']}),
-  swift: Object.assign({}, C_LIKE, {kw: KW.swift, triple: ['"""'], str: '"', ann: "@#"}),
-  java: Object.assign({}, C_LIKE, {kw: KW.java}),
-  scala: Object.assign({}, C_LIKE, {kw: KW.java, triple: ['"""']}),
-  groovy: Object.assign({}, C_LIKE, {kw: KW.java, triple: ['"""', "'''"]}),
-  js: Object.assign({}, C_LIKE, {kw: KW.js, str: "\"'`", multi: "`"}),
-  ts: Object.assign({}, C_LIKE, {kw: KW.js, str: "\"'`", multi: "`"}),
-  go: Object.assign({}, C_LIKE, {kw: KW.go, str: "\"'`", multi: "`", ann: ""}),
-  rust: Object.assign({}, C_LIKE, {kw: KW.rust, str: '"', ann: "#"}),
-  c: Object.assign({}, C_LIKE, {kw: KW.c, ann: "#@"}),
-  cpp: Object.assign({}, C_LIKE, {kw: KW.c, ann: "#@"}),
-  objc: Object.assign({}, C_LIKE, {kw: KW.c, ann: "#@"}),
-  csharp: Object.assign({}, C_LIKE, {kw: KW.c, ann: "#@"}),
-  php: Object.assign({}, C_LIKE, {kw: KW.js, ann: "$"}),
+  swift: Object.assign({}, C_LIKE, {kw: KW.swift, dot: words("self init"), triple: ['"""'], str: '"', ann: "@#"}),
+  java: Object.assign({}, C_LIKE, {kw: KW.java, dot: JVM_DOT, triple: ['"""']}),
+  scala: Object.assign({}, C_LIKE, {kw: KW.java, dot: JVM_DOT, triple: ['"""']}),
+  groovy: Object.assign({}, C_LIKE, {kw: KW.java, dot: JVM_DOT, triple: ['"""', "'''"]}),
+  js: Object.assign({}, C_LIKE, {kw: KW.js, str: "\"'`", multi: "`", regex: true}),
+  ts: Object.assign({}, C_LIKE, {kw: KW.js, str: "\"'`", multi: "`", regex: true}),
+  go: Object.assign({}, C_LIKE, {kw: KW.go, str: "\"'`", multi: "`", raw: "`", ann: ""}),
+  rust: Object.assign({}, C_LIKE, {kw: KW.rust, dot: words("await"), str: '"', ann: "#"}),
+  c: Object.assign({}, C_LIKE, {kw: KW.c, arrow: true, ann: "#@"}),
+  cpp: Object.assign({}, C_LIKE, {kw: KW.c, arrow: true, ann: "#@"}),
+  objc: Object.assign({}, C_LIKE, {kw: KW.c, arrow: true, ann: "#@"}),
+  csharp: Object.assign({}, C_LIKE, {kw: KW.c, ann: "#@", triple: ['"""']}),
+  php: Object.assign({}, C_LIKE, {kw: KW.js, arrow: true, glue: true, ann: "$"}),
   dart: Object.assign({}, C_LIKE, {kw: KW.dart, triple: ['"""', "'''"]}),
   proto: Object.assign({}, C_LIKE, {kw: words("syntax package import option message enum service rpc returns repeated optional required oneof map reserved")}),
   css: {block: ["/*", "*/"], str: "\"'", keys: "css"},
@@ -1001,7 +1091,7 @@ const LANGDEF = {
   ocaml: {kw: KW.ocaml, block: ["(*", "*)"], str: '"', types: true},
   fsharp: {kw: KW.ocaml, line: "//", block: ["(*", "*)"], str: '"', triple: ['"""'], types: true},
   julia: {kw: KW.julia, line: "#", block: ["#=", "=#"], str: '"', triple: ['"""'], types: true, ann: "@"},
-  perl: {kw: KW.perl, line: "#", str: "\"'", vars: true},
+  perl: {kw: KW.perl, arrow: true, glue: true, line: "#", str: "\"'", vars: true},
   clojure: {kw: KW.clojure, line: ";", str: '"'},
   powershell: {kw: KW.powershell, ci: true, line: "#", block: ["<#", "#>"], str: "\"'", vars: true},
   r: {line: "#", str: "\"'"},
@@ -1030,10 +1120,17 @@ function closeQuote(text, i, q, raw) {
   return -1;
 }
 
+// isMember says that the word at i is a member of what stands before it. Two dots or three make a range or a spread.
+const isMember = (text, i, L) => text[i - 1] === "." ? !L.glue && text[i - 2] !== "." : !!L.arrow && text[i - 1] === ">" && text[i - 2] === "-";
+
 function nextChar(text, i) {
   while (i < text.length && (text[i] === " " || text[i] === "\t")) i++;
   return text[i];
 }
+
+// A pattern between slashes, as long as it is on one line.
+const REGEX_RE = /\/(?![*/>])(?:[^\\/[]|\\.|\[(?:[^\]\\]|\\.)*\])+\/[a-z]*/y;
+const BEFORE_REGEX = /(?:^|[(,=:[!&|?{;+*%~^-]|=>|\b(?:return|typeof|case|in|of|do|else|void|delete|throw|new|await|yield))\s*$/;
 
 function tokenize(text, L, st) {
   if (!L || text.length > 3000) return [];
@@ -1048,7 +1145,7 @@ function tokenize(text, L, st) {
     i = e + L.block[1].length;
     st.blk = false;
   } else if (st.str) {
-    const e = closeQuote(text, 0, st.str, st.str.length === 3);
+    const e = closeQuote(text, 0, st.str, st.str.length === 3 || L.raw === st.str);
     if (e < 0) return [[0, n, "s"]];
     out.push([0, e, "s"]);
     i = e;
@@ -1075,6 +1172,11 @@ function tokenize(text, L, st) {
       out.push([i, n, "c"]);
       return out;
     }
+    if (L.regex && c === "/") {
+      REGEX_RE.lastIndex = i;
+      const m = REGEX_RE.exec(text);
+      if (m && BEFORE_REGEX.test(text.slice(0, i))) { out.push([i, i + m[0].length, "s"]); i += m[0].length; continue; }
+    }
     if (L.triple) {
       const q = L.triple.find(t => text.startsWith(t, i));
       if (q) {
@@ -1086,7 +1188,7 @@ function tokenize(text, L, st) {
       }
     }
     if (L.str && L.str.includes(c)) {
-      const e = closeQuote(text, i + 1, c, false);
+      const e = closeQuote(text, i + 1, c, L.raw === c);
       if (e < 0) {
         if (L.multi && L.multi.includes(c)) { out.push([i, n, "s"]); st.str = c; return out; }
         if (c === "'") { i++; continue; }
@@ -1124,7 +1226,7 @@ function tokenize(text, L, st) {
       if (L.keys === "css") {
         if (nextChar(text, e) === ":" && !/^\s*[{]/.test(text.slice(e))) cls = "y";
       } else if (LIT.has(w)) cls = "n";
-      else if (L.kw && L.kw.has(L.ci ? w.toLowerCase() : w)) cls = "k";
+      else if (L.kw && L.kw.has(L.ci ? w.toLowerCase() : w) && (!isMember(text, i, L) || L.dot && L.dot.has(w))) cls = "k";
       else if (L.types && code >= 65 && code <= 90 && w.length > 1) cls = "t";
       else if (nextChar(text, e) === "(") cls = "f";
       if (cls) out.push([i, e, cls]);
@@ -1184,18 +1286,43 @@ function tokenizeMarkdown(text, st) {
   return out;
 }
 
+// The lines of the new file that begin inside a comment, a string or a fence from further up, with that state. A file
+// that ends inside one was misread somewhere, so then none of its lines is known to.
+function openLines(f, L) {
+  if (f._open) return f._open;
+  const open = f._open = new Map(), st = {};
+  const starts = L.markup ? ["<!--"] : L.md ? ["```", "~~~"] : [...(L.block ? [L.block[0]] : []), ...(L.triple || []), ...(L.multi || "")];
+  if (f.content == null || !starts.some(s => f.content.includes(s))) return open;
+  contentLines(f).forEach((line, i) => {
+    const inside = st.blk || st.str || st.fence;
+    if (inside) open.set(i + 1, {...st});
+    if (inside || starts.some(s => line.includes(s))) tokenize(line, L, st);
+  });
+  if (st.blk || st.str) open.clear();
+  return open;
+}
+
 function tokenizeFile(f) {
   if (f._tok) return;
   f._tok = true;
   const L = LANGDEF[f.lang];
   if (!L) return;
+  const open = openLines(f, L);
+  // A change can begin a comment or a string on one side only, and then a line that both sides have is read for each.
+  const same = () => !so.blk === !sn.blk && (so.str || "") === (sn.str || "") && !so.fence === !sn.fence;
+  let so = {}, sn = {}, next = 1;
   for (const h of f.hunks) {
-    const so = {}, sn = {};
+    const first = h.nl > 0 ? h.ns : h.ns + 1;
+    if (!open.size || same()) so = {...open.get(first)};
+    else for (; next < first; next++) tokenize(contentLines(f)[next - 1] ?? "", L, so);
+    sn = {...open.get(first)};
     for (const l of h.lines) {
       if (l.t === 2) l.tk = tokenize(l.x, L, so);
       else if (l.t === 1) l.tk = tokenize(l.x, L, sn);
-      else { l.tk = tokenize(l.x, L, sn); Object.assign(so, sn); }
+      else if (same()) { l.tk = tokenize(l.x, L, sn); so = {...sn}; }
+      else { l.tk = tokenize(l.x, L, sn); tokenize(l.x, L, so); }
     }
+    next = first + h.nl;
   }
 }
 
@@ -1231,24 +1358,41 @@ function paint(text, toks, overlays) {
   for (const t of toks) { cuts.add(t[0]); cuts.add(t[1]); }
   for (const o of overlays) { cuts.add(clamp(o[0], 0, text.length)); cuts.add(clamp(o[1], 0, text.length)); }
   const pts = [...cuts].sort((a, b) => a - b);
-  let out = "", ti = 0;
+  // One box for a mark, round the syntax colours in it: a box for each would show seams within a mark.
+  let out = "", ti = 0, open = "";
   for (let k = 0; k + 1 < pts.length; k++) {
     const s = pts[k], e = pts[k + 1];
     if (s >= e) continue;
     while (ti < toks.length && toks[ti][1] <= s) ti++;
-    const cls = [];
-    if (ti < toks.length && toks[ti][0] <= s) cls.push("sy-" + toks[ti][2]);
-    for (const o of overlays) if (o[0] <= s && o[1] >= e) cls.push(o[2]);
+    const on = overlays.filter(o => o[0] <= s && o[1] >= e), id = on.map(o => overlays.indexOf(o)).join();
+    if (id !== open) {
+      if (open) out += "</span>";
+      if (id) out += `<span class="${on.map(o => o[2]).join(" ")}">`;
+      open = id;
+    }
     const t = codeText(text.slice(s, e), s, trailing);
-    out += cls.length ? `<span class="${cls.join(" ")}">${t}</span>` : t;
+    out += ti < toks.length && toks[ti][0] <= s ? `<span class="sy-${toks[ti][2]}">${t}</span>` : t;
   }
-  return out;
+  return open ? out + "</span>" : out;
+}
+
+// Where something else changed too, in a line or in the one it stands against, its indentation isn't what to look at.
+const indentOf = text => text.length - text.trimStart().length;
+const beyondIndent = l => !!l?.wd?.some(r => r[1] > indentOf(l.x));
+function counterpart(f, l) {
+  const {move, pair} = l.detail;
+  return move ? BY_PATH.get(move.path)?.hunks[move.hunk]?.lines[move.row] : pair == null ? null : f.hunks[l.hi].lines[pair];
 }
 
 function lineCode(f, l) {
   const text = l.x;
   const overlays = [];
-  if (l.wd) for (const r of toUnits(text, l.wd)) overlays.push([r[0], r[1], "wd"]);
+  if (l.wd) {
+    const from = !S.showWhitespace && (beyondIndent(l) || beyondIndent(counterpart(f, l))) ? indentOf(text) : 0;
+    for (const [s, e] of toUnits(text, l.wd)) if (e > from) overlays.push([Math.max(s, from), e, "wd"]);
+  }
+  // On a blank line the spaces are what changed, and nothing else would show it.
+  else if (l.t && text && !text.trim()) overlays.push([0, text.length, "wd"]);
   const hits = HITS.get(f.i);
   if (hits) {
     const r = hits.get(l.hi + ":" + l.li);
@@ -1263,7 +1407,7 @@ function lineCode(f, l) {
   let html = paint(text, l.tk || [], overlays);
   if (l.detail.noNewline) html += '<span class="eof-marker">No final newline</span>';
   const move = l.detail.move;
-  if (move) html += `<button class="move-link${move.edited ? " edited" : ""}" data-move="${l.hi}:${l.li}" title="Jump to the other location">${move.edited ? "Moved with edits" : "Moved"} ${l.t === 1 ? "from" : "to"} ${esc(move.path)}:${move.line}</button>`;
+  if (move) html += `<button class="move-link${move.edited ? " edited" : ""}" data-move="${l.hi}:${l.li}" title="Jump to the other location">${move.edited ? "Moved with edits" : "Moved"} ${l.t === 1 ? "from" : "to"} ${move.path === f.path || move.path === f.old ? `line ${move.line}` : `${esc(move.path)}:${move.line}`}</button>`;
   return html;
 }
 
@@ -1306,20 +1450,22 @@ function gaps(f) {
 const noteKey = l => l.t === 2 ? "o" + l.o : "n" + l.n;
 const noteOf = (f, nk) => (NOTES[f.path] || {})[nk];
 
+// A short text, with its `code` as code.
+const ticked = text => esc(text).replace(/`([^`\n]+)`/g, "<code>$1</code>");
+
 function lensNoteHTML(f, l) {
   const note = l && lensNote(f, l);
-  return note ? `<div class="lnote"><b aria-hidden="true">◆</b> ${esc(note)}</div>` : "";
+  return note ? `<div class="lnote">${DOT}${ticked(note)}</div>` : "";
 }
 
-function noteHTML(f, nk, line) {
+function noteHTML(f, nk) {
   const note = noteOf(f, nk);
-  const editing = EDITING && EDITING.fi === f.i && EDITING.nk === nk && !EDITING.thread;
-  if (!note && !editing) return "";
-  const where = (nk[0] === "o" ? "old line " + nk.slice(1) : "line " + nk.slice(1)) + (note && note.by ? ` · by ${note.by}` : "");
-  if (editing) return composerHTML(f, nk, note);
-  return `<div class="note" data-nk="${nk}"><div class="meta"><span>Note on ${where}</span>` +
+  if (EDITING && EDITING.fi === f.i && EDITING.nk === nk && !EDITING.thread) return composerHTML(f, nk, note);
+  if (!note) return "";
+  const said = (note.by ? ` · by ${esc(note.by)}` : "") + (lineChanged(f, nk, note) ? " · its line changed since" : "");
+  return `<div class="note" data-nk="${nk}"><div class="meta"><span>Note on ${noteWhere(nk, note)}${said}</span>` +
     `<button class="link" data-note="edit">Edit</button><button class="link" data-note="delete">Delete</button></div>` +
-    `${esc(note.text)}</div>`;
+    `${ticked(note.text)}</div>`;
 }
 
 // Keep annotations outside .cd, so selecting code and looking up the
@@ -1426,7 +1572,7 @@ function rowUnified(f, l, blocks) {
     `<span class="im i${b}" data-k="${k}"></span>` +
     `<span class="sg">${l.t === 1 ? "+" : l.t === 2 ? "−" : ""}</span>` +
     `<span class="cd i${b}">${lineCode(f, l)}</span></div>`;
-  const extra = cLineEvidence(f, l) + lensNoteHTML(f, l) + noteHTML(f, nk, l) +
+  const extra = cLineEvidence(f, l) + lensNoteHTML(f, l) + noteHTML(f, nk) +
     (talk ? threadsHTML(f, keys) : "");
   if (blocks) return blocks.add(l, row, extra);
   return row + extra;
@@ -1490,7 +1636,11 @@ function expandedRow(f, n, o, split) {
   const text = (lines[n - 1] ?? "").replace(/\r$/, "");
   if (!f._xtok) f._xtok = new Map();
   let tk = f._xtok.get(n);
-  if (!tk) { tk = tokenize(text, LANGDEF[f.lang], {}); f._xtok.set(n, tk); }
+  if (!tk) {
+    const L = LANGDEF[f.lang];
+    tk = L ? tokenize(text, L, {...openLines(f, L).get(n)}) : [];
+    f._xtok.set(n, tk);
+  }
   const code = paint(text, tk, []);
   const nk = "n" + n;
   const keys = THREADS.size ? [nk, "o" + o] : null, talk = keys && threadsAt(f, keys).length > 0;
@@ -1503,14 +1653,24 @@ function expandedRow(f, n, o, split) {
   return row + noteHTML(f, nk) + (talk ? threadsHTML(f, keys) : "");
 }
 
+// data-to is the way the lines open, which the button's icon shows.
 function gapButtons(g, remaining, tail, cut) {
-  const b = (dir, label, title) => `<button data-x="${g}:${dir}" title="${esc(title)}">${label}</button>`;
-  if (remaining <= 20) return b("all", tail ? "↓" : "↕", `Show ${remaining} more lines`);
+  const b = (dir, to, title) => `<button data-x="${g}:${dir}" data-to="${to}" title="${title}" aria-label="${title}"></button>`;
+  if (remaining <= 20) return b("all", tail ? "down" : "both", `Show ${plural(remaining, "more line")}`);
   let html = "";
-  if (g > 0 && !cut) html += b("down", "↓", "Show 20 lines below the previous change");
-  if (!tail) html += b("up", "↑", "Show 20 lines above this change");
-  return html + b("all", "↕", `Show all ${remaining} lines`);
+  if (g > 0 && !cut) html += b("down", "down", "Show 20 lines below the previous change");
+  if (!tail) html += b("up", "up", "Show 20 lines above this change");
+  return html + b("all", "both", `Show all ${fmt(remaining)} lines`);
 }
+
+// What Git names a hunk by is the nearest line above it that starts at the margin. An import or the line that names the
+// package says nothing about where it is.
+function hunkPlace(f, h) {
+  const place = h.sec || "";
+  return /^(package|namespace)\s+[\w.\\]+\s*[;{]?$/.test(place) || importStep(importsOf(f) || (() => false), place)[0] ? "" : place;
+}
+const hunkHead = (f, h, buttons) => `<div class="hh"><span class="xb">${buttons}</span>` +
+  `<span class="ht">@@ -${h.os},${h.ol} +${h.ns},${h.nl} @@ <b>${esc(hunkPlace(f, h))}</b></span></div>`;
 
 // `cut`: the change above is left out, so lines opened here only grow upwards from this one.
 function gapHTML(f, g, gap, state, split, hunk, cut = false) {
@@ -1522,8 +1682,7 @@ function gapHTML(f, g, gap, state, split, hunk, cut = false) {
   let html = "";
   for (let n = gap.from; n < gap.from + top; n++) html += expandedRow(f, n, n + gap.delta, split);
   if (hunk && (remaining > 0 || !size)) {
-    html += `<div class="hh"><span class="xb">${remaining > 0 ? gapButtons(g, remaining, false, cut) : ""}</span>` +
-      `<span class="ht">@@ -${hunk.os},${hunk.ol} +${hunk.ns},${hunk.nl} @@ <b>${esc(hunk.sec)}</b></span></div>`;
+    html += hunkHead(f, hunk, remaining > 0 ? gapButtons(g, remaining, false, cut) : "");
   } else if (!hunk && remaining > 0) {
     html += `<div class="hh tail"><span class="xb">${gapButtons(g, remaining, true)}</span>` +
       `<span class="ht">${plural(remaining, "more line")} to the end of the file</span></div>`;
@@ -1637,12 +1796,14 @@ function importStep(starts, text, end) {
   return start ? [true, start === true ? null : start] : [false, null];
 }
 
+const importsOf = f => IMPORTS[f.lang] || IMPORTS[IMPORT_LANGS[f.ext] || IMPORT_LANGS[f.name]];
+
 // Marks the file's lines that belong to an import, as l.imp, the first time it's asked. A hunk can start inside an
 // import block; where the page has the new file, the lines above the hunk say so.
 function markImports(f) {
   if (f._imports) return;
   f._imports = true;
-  const starts = IMPORTS[f.lang] || IMPORTS[IMPORT_LANGS[f.ext] || IMPORT_LANGS[f.name]];
+  const starts = importsOf(f);
   if (!starts) return;
   const full = contentLines(f);
   const open = [];
@@ -1703,13 +1864,27 @@ function foldRuns(f, units, imports = []) {
   return runs;
 }
 
+// Runs of rows that change only whitespace, as [first, last] row indexes. Marked rows, and ones with a note, stay out.
+function whitespaceRuns(f, units) {
+  const quiet = u => u.every(l => !l || l.t && l.detail.whitespace) && !u.some(l => l && (inLens(f, l) || spoken(f, l)));
+  const runs = [];
+  for (let k = 0; k < units.length; k++) {
+    if (!quiet(units[k])) continue;
+    const first = k;
+    while (k + 1 < units.length && quiet(units[k + 1])) k++;
+    runs.push([first, k]);
+  }
+  return runs;
+}
+
 // With quiet lines folded, a hunk with no line that counts is left out, and with imports hidden, a hunk that only
 // changes imports. Opening "h<n>", or "*" for all of a file's hunks, in FOLDOPEN brings it back.
 function hunkShown(f, hi) {
   const open = FOLDOPEN.get(f.i);
   if (open && (open.has("*") || open.has("h" + hi))) return true;
   const lines = f.hunks[hi].lines;
-  if (S.hideWhitespace && lines.some(l => l.t) && lines.every(l => !l.t || l.detail.whitespace)) return false;
+  if (S.hideWhitespace && lines.some(l => l.t) && lines.every(l => !l.t || l.detail.whitespace) &&
+    !lines.some(l => inLens(f, l) || spoken(f, l))) return false;
   if (S.hideImports && importsOnly(f, lines)) return false;
   return !(S.fold || (LENS && LENS.only)) || lines.some(l => isHot(f, l) || spoken(f, l));
 }
@@ -1739,46 +1914,50 @@ function rowBlocks(lines) {
   }};
 }
 
+// Rows left out, as one that shows them.
+const foldHTML = (key, what) => `<div class="fold" role="button" tabindex="0" data-fold="${key}">${what}<span class="muted">click to show</span></div>`;
+
 function hunkRows(f, h, split) {
   const units = split ? splitPairs(h.lines, f.aligned) : h.lines.map(l => [l]);
+  const spaces = S.hideWhitespace ? whitespaceRuns(f, units) : [];
   const imports = S.hideImports ? importRuns(f, units) : [];
   const runs = S.fold || (LENS && LENS.only) ? foldRuns(f, units, imports) : [];
   const open = FOLDOPEN.get(f.i);
   const folds = FOLDS.get(f.i);
   const blocks = !split && !S.hideWhitespace && !imports.length && !runs.length && h.lines.length >= 192
     ? rowBlocks(h.lines) : null;
-  let html = "", r = 0, ir = 0;
+  let html = "", r = 0, ir = 0, wr = 0;
   for (let k = 0; k < units.length; k++) {
-    if (S.hideWhitespace && units[k].every(l => !l || l.t && l.detail.whitespace)) {
-      let end = k;
-      while (end + 1 < units.length && units[end + 1].every(l => !l || l.t && l.detail.whitespace)) end++;
-      const lines = units.slice(k, end + 1).flat().filter(Boolean), hi = lines[0].hi;
-      const from = Math.min(...lines.map(l => l.li)), to = Math.max(...lines.map(l => l.li)), key = `w${hi}:${from}`;
+    while (wr < spaces.length && spaces[wr][1] < k) wr++;
+    const space = spaces[wr] && spaces[wr][0] <= k ? spaces[wr] : null;
+    if (space) {
+      const lines = units.slice(k, space[1] + 1).flat().filter(Boolean), hi = lines[0].hi;
+      const from = Math.min(...lines.map(l => l.li)), to = Math.max(...lines.map(l => l.li));
+      const key = `w${hi}:${units[space[0]].find(Boolean).li}`;  // the whole run's, so opening it shows all of it
       if (!open?.has(key)) {
         folds.push({hi, from, to, key});
-        html += `<div class="fold" data-fold="${key}">⋯ Whitespace-only changes<span class="muted">click to show</span></div>`;
-        k = end; continue;
+        html += foldHTML(key, "Whitespace-only changes");
+        k = space[1]; continue;
       }
     }
     while (ir < imports.length && imports[ir][1] < k) ir++;
     while (r < runs.length && runs[r][1] < k) r++;
-    const imp = imports[ir] && k === imports[ir][0];
-    const run = imp ? imports[ir++] : runs[r] && k === runs[r][0] ? runs[r++] : null;
+    // A run folds from here on when whitespace took its first rows.
+    const imp = !space && imports[ir] && k >= imports[ir][0];
+    const run = space ? null : imp ? imports[ir++] : runs[r] && k >= runs[r][0] ? runs[r++] : null;
     if (run) {
       const lines = new Set();
-      for (let q = run[0]; q <= run[1]; q++) for (const l of units[q]) if (l) lines.add(l);
+      for (let q = k; q <= run[1]; q++) for (const l of units[q]) if (l) lines.add(l);
       const lis = [...lines].map(l => l.li);
       const hi = h.lines[0].hi, from = Math.min(...lis), to = Math.max(...lis);
       const key = (imp ? "i" : "") + hi + ":" + from;
-      if (!(open && open.has(key))) {
+      if (!(open && open.has(key)) && !(imp && [...lines].every(l => !l.imp))) {
         const counted = imp ? [...lines].filter(l => l.imp) : [...lines];  // not the blank lines around imports
         const changed = counted.filter(l => l.t);
         const max = changed.reduce((m, l) => l.s != null && l.s > m ? l.s : m, -1);
         folds.push({hi, from, to, key});
         const what = plural(counted.length, imp ? "import line" : LENS ? "unmarked line" : "quiet line");
-        html += `<div class="fold" data-fold="${key}">⋯ ${what}` +
-          (changed.length ? ` · ${fmt(changed.length)} changed` : "") +
-          (max >= 0 ? ` · highest ${riskPill(max)}` : "") + `<span class="muted">click to show</span></div>`;
+        html += foldHTML(key, what + (changed.length ? ` · ${fmt(changed.length)} changed` : "") + (max >= 0 ? ` · highest ${riskPill(max)}` : ""));
         k = run[1];
         continue;
       }
@@ -1816,7 +1995,7 @@ function bodyRows(f) {
   if (!f.hunks.length) {
     const what = [f.st === "R" ? `Renamed from ${esc(f.old)}${f.sim != null ? ` (${f.sim}% similar)` : ""}` : "",
       f.mode ? `Mode ${esc(f.mode)}` : ""].filter(Boolean).join(" · ");
-    return preview + `<div class="binary">${what || "No changes to the content"}</div>`;
+    return preview + (what || !f.previewIssues?.lines ? `<div class="binary">${what || "No changes to the content"}</div>` : "");
   }
   tokenizeFile(f);
   const split = S.view === "split";
@@ -1828,14 +2007,13 @@ function bodyRows(f) {
     const why = S.hideWhitespace && f.changed.length && f.changed.every(l => l.detail.whitespace) ? "Only whitespace changed"
       : S.hideImports && f.hunks.every(h => importsOnly(f, h.lines)) ? "Only imports changed"
       : LENS ? "No marked lines" : `No lines at ${S.threshold} or more`;
-    return preview + `<div class="fold" data-fold="*">⋯ ${why}: ` +
-      `${plural(f.hunks.length, "hunk")} folded<span class="muted">click to show</span></div>`;
+    return preview + foldHTML("*", `${why}: ${plural(f.hunks.length, "hunk")} folded`);
   }
   let html = preview;
   f.hunks.forEach((h, hi) => {
     if (!shown[hi]) return;
     if (g) html += gapHTML(f, hi, g[hi], ex[hi] || [0, 0], split, h, hi > 0 && !shown[hi - 1]);
-    else html += `<div class="hh"><span class="xb"></span><span class="ht">@@ -${h.os},${h.ol} +${h.ns},${h.nl} @@ <b>${esc(h.sec)}</b></span></div>`;
+    else html += hunkHead(f, h, "");
     html += hunkRows(f, h, split);
   });
   if (g && shown[f.hunks.length - 1]) html += gapHTML(f, f.hunks.length, g[f.hunks.length], ex[f.hunks.length] || [0, 0], split, null);
@@ -1942,10 +2120,10 @@ function measureCards(keepFile) {
 function githubLink(f) {
   const gh = META.github;
   if (!gh) return null;
-  const base = `https://github.com/${gh.owner}/${gh.repo}`;
+  const base = `https://github.com/${gh.owner}/${gh.repo}`, at = path => path.split("/").map(encodeURIComponent).join("/");
   if (gh.pr && f.ghd) return `${base}/pull/${gh.pr}/files#diff-${f.ghd}`;
-  if (f.st === "D") return `${base}/blob/${gh.base}/${encodeURI(f.old || f.path)}`;
-  return `${base}/blob/${gh.head}/${encodeURI(f.path)}`;
+  if (f.st === "D") return `${base}/blob/${gh.base}/${at(f.old || f.path)}`;
+  return `${base}/blob/${gh.head}/${at(f.path)}`;
 }
 
 const FLAG = uiIcon('<path d="M3 14.5V2m0 .5C6 0 9 5 13 2v7c-4 3-7-2-10 .5"/>');
@@ -1955,20 +2133,21 @@ function cardHeader(f) {
   const gh = githubLink(f);
   const later = LATER.has(f.path);
   const tags = [];
-  if (f.mod) tags.push(`<span class="tag" title="Module">${esc(f.mod)}</span>`);
+  if (f.mod && f.mod !== "(root)") tags.push(`<span class="tag" title="Module">${esc(f.mod)}</span>`);
   if (f.set) tags.push(`<span class="tag" title="Source set">${esc(f.set)}</span>`);
-  tags.push(`<span class="tag kind-${esc(f.kind)}" title="Kind">${esc(f.kind)}</span>`);
+  tags.push(`<span class="tag kind-${esc(f.kind)}" title="Kind">${esc(kindName(f.kind))}</span>`);
   const riskTitle = `File importance ${f.risk ?? "–"}` + (f.arisk != null ? ` · AI ${f.arisk}` : "") +
     ` · heuristics ${f.hrisk}` + (f.focus ? ` · ${plural(f.focus, "focus line")}` : "");
-  return `<button class="chev" data-act="toggle" aria-label="Collapse">${CHEVRON}</button>` +
+  const folds = isCollapsed(f) ? "Expand" : "Collapse";
+  return `<button class="chev" data-act="toggle" title="${folds} (o)" aria-label="${folds}">${CHEVRON}</button>` +
     `<span class="st ${f.st}" title="${esc(STATUS[f.st] || f.st)}">${f.st}</span>` +
     // The folder is drawn right to left so a narrow header cuts its start, not the file name.
     `<span class="path ${f.ico}" data-act="toggle" title="${esc(f.path)}${f.old ? " ← " + esc(f.old) : ""}">` +
-    (f.dir ? `<span class="dir">\u200e${esc(f.dir)}\u200e</span>` : "") + `<span class="name">${esc(f.name)}</span>` +
+    (f.dir ? `<span class="dir">${esc(f.dir)}</span>` : "") + `<span class="name">${esc(f.name)}</span>` +
     (f.old ? `<span class="from">← ${esc(f.old)}</span>` : "") + `</span>` +
-    `<span class="tags">${tags.join("")}</span>` +
+    `<span class="tags" data-act="toggle">${tags.join("")}</span>` +
     riskPill(f.risk, riskTitle) +
-    `<span class="counts"><span class="plus">+${fmt(f.add)}</span> <span class="minus">−${fmt(f.del)}</span></span>` +
+    `<span class="counts">${countsHTML(f.add, f.del)}</span>` +
     (THREADS.size ? threadPill(f) : "") + `<span class="acts">` + (gh ? `<a class="icon-btn" href="${esc(onGitHub(gh))}" target="_blank" rel="noopener" title="Open on GitHub" aria-label="Open on GitHub">` +
     uiIcon('<path d="M9.5 2.5h4v4M13.5 2.5l-6 6M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/>') + `</a>` : "") +
     (symbols?.supports(f) ? `<button class="icon-btn" data-act="inspect" title="Inspect symbols · Ctrl or Cmd-click a name (F12)" aria-label="Inspect symbols">` +
@@ -1977,7 +2156,7 @@ function cardHeader(f) {
     uiIcon('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/>') + `</button></span>` +
     `<button class="icon-btn later${later ? " on" : ""}" data-act="later" aria-pressed="${later}" title="${later ? "Remove from Review later" : "Review later"} (l)">${FLAG}</button>` +
     `<label class="viewed${st === "done" ? " on" : st === "stale" ? " stale" : ""}" title="${st === "stale" ? "Changed since you marked it viewed" : "Mark as viewed (r)"}">` +
-    `<input type="checkbox" data-act="viewed"${st === "done" ? " checked" : ""}> ${st === "stale" ? "Changed" : "Viewed"}</label>`;
+    `<input type="checkbox" data-act="viewed"${st === "done" ? " checked" : ""}><span class="lbl">${st === "stale" ? "Changed" : "Viewed"}</span></label>`;
 }
 
 function extraHTML(f) {
@@ -2025,7 +2204,7 @@ function updateCardHead(f) {
   if (!c) return;
   c.heads = HEADS;
   const html = cardHeader(f);
-  if (html !== c.headHTML) c.head.innerHTML = c.headHTML = html;
+  if (html !== c.headHTML) redraw(c.head, c.headHTML = html);
 }
 
 function estimateHeight(f) {
@@ -2089,6 +2268,7 @@ function renderCard(f) {
   }
   ImageCompare.dispose(c.inner);
   c.inner.innerHTML = bodyHTML(f);
+  seatBoxes(f, c.inner);
   c.body.style.height = "";
   c.body.classList.add("drawn");
   ImageCompare.mount(c.inner, f);
@@ -2170,6 +2350,7 @@ function renderNear() {
     // Folding may make the first batch much shorter than estimated. Fill the newly exposed space as one batch.
     if (pass === 2) renderNearSoon();
   }
+  if (anchor && anchor.at) keepRow(anchor.at);
 }
 
 let nearQueued = false;
@@ -2190,8 +2371,10 @@ function invalidateBodies(only) {
   });
 }
 
-// Keeps what the reader looks at in place while the page above it changes.
-function keepAnchor(fn) {
+// Keeps what the reader looks at in place while the page above it changes. With `rows`, the rows of their file change
+// too, so the line they're at keeps its place, and not only the top of its card.
+function keepAnchor(fn, rows) {
+  const at = rows ? readingRow() : null;
   const f = currentFile();
   const c = f && CARDS.get(f.i);
   const before = c && c.el.isConnected ? c.el.getBoundingClientRect().top : null;
@@ -2201,12 +2384,47 @@ function keepAnchor(fn) {
     const after = c.el.getBoundingClientRect().top;
     mainEl.scrollTop += after - before;
   }
+  if (at) keepRow(at);
   renderNear(true);
+}
+
+// The line the reader is at, the selected one or else the top one, and where on the screen it is.
+function readingRow(f = currentFile()) {
+  if (cursorOnScreen()) {
+    const {f, hi, li} = CURSOR, nk = noteKey(f.hunks[hi].lines[li]);
+    return {f, hi, li, nk, top: $(`.im[data-k="${hi}:${li}"]`, CARDS.get(f.i).inner).getBoundingClientRect().top};
+  }
+  const row = f && topRow(f, ".r, .r2"), ln = row && $(".ln[data-nk]", row);
+  if (!ln) return null;
+  // A line shown between the hunks goes before the next one's first.
+  const nk = ln.dataset.nk, n = +nk.slice(1), before = () => [gaps(f).findIndex(x => n >= x.from && n <= x.to), -1];
+  const [hi, li] = row.dataset.k ? row.dataset.k.split(":").map(Number) : before();
+  return {f, hi, li, nk, top: ln.getBoundingClientRect().top};
+}
+
+// Puts that line back where it was. With it folded away the next one takes its place, or the last; a file without any,
+// as when it's collapsed from its middle, has its header at the top.
+function keepRow({f, hi, li, nk, top}) {
+  if (ORDER[f.pos] !== f) return;
+  const c = getCard(f);
+  if (!c.rendered) renderCard(f);  // its new height may have left it off the screen
+  measureCards(f);
+  const later = im => { const [h, l] = im.dataset.k.split(":").map(Number); return h > hi || h === hi && l > li; };
+  let cell = $(`.ln[data-nk="${nk}"]`, c.inner);
+  if (!cell) { const ims = $$(".im[data-k]", c.inner); cell = ims.find(later) || ims.at(-1); }
+  if (!cell) {
+    if (c.el.getBoundingClientRect().top < mainEl.getBoundingClientRect().top + toolbarHeight()) scrollToCard(f);
+    return;
+  }
+  for (let k = 0; k < 2; k++) {  // twice, since drawing the cards above changes their heights
+    mainEl.scrollTop += cell.getBoundingClientRect().top - top;
+    renderNear();
+  }
 }
 
 // Draws the bodies again: every file's, or those of the files whose indexes are in only
 function rerenderBodies(only) {
-  keepAnchor(() => invalidateBodies(only));
+  keepAnchor(() => invalidateBodies(only), true);
 }
 
 function setCollapsed(f, collapsed) {
@@ -2217,6 +2435,8 @@ function setCollapsed(f, collapsed) {
   c.collapsed = collapsed;
   c.height = null;
   c.el.classList.toggle("collapsed", collapsed);
+  const arrow = $(".chev", c.head), folds = collapsed ? "Expand" : "Collapse";
+  if (arrow) { arrow.title = `${folds} (o)`; arrow.setAttribute("aria-label", folds); }
   // Collapsed, it lets go of its rows; expanded, it's drawn when near the screen: expanding every file mustn't draw
   // them all.
   if (collapsed && c.rendered) { keepDraft(f, c); setPlaceholder(f, c); }
@@ -2245,12 +2465,12 @@ const TREE_FOLDER = uiIcon('<path d="M2.5 4.5a1 1 0 0 1 1-1h2.8l1.5 1.6h4.7a1 1 
 function fileRow(f, depth, showDir) {
   const st = reviewState(f);
   const tick = LATER.has(f.path) ? `<span class="tick later" title="Review later">${FLAG}</span>`
-    : st === "done" ? `<span class="tick">✓</span>` : st === "stale" ? `<span class="tick stale" title="Changed since viewed">●</span>` : `<span class="tick"></span>`;
+    : `<span class="tick${st === "done" ? ` done" title="Viewed` : st === "stale" ? ` stale" title="Changed since viewed` : ""}"></span>`;
   return `<div class="tr leaf${st === "done" ? " seen" : ""}" data-i="${f.i}" style="--d:${depth}" title="${esc(f.path)}">` +
     `<span class="stc ${f.st}">${f.st}</span><span class="nm ${f.ico}">${esc(f.name)}` +
     (showDir && f.dir ? ` <span class="dim-name">${esc(f.dir.replace(/\/$/, ""))}</span>` : "") + `</span>` +
-    `<span class="mini"><span class="plus">+${fmt(f.add)}</span> <span class="minus">−${fmt(f.del)}</span></span>` +
-    (lensFile(f) ? `<span class="lens-n" title="${esc(lensCount(f) ? plural(lensCount(f), "marked line") : "Marked as a whole")}">◆${lensCount(f) || ""}</span>` : "") +
+    `<span class="mini">${countsHTML(f.add, f.del)}</span>` +
+    (lensFile(f) ? `<span class="lens-n" title="${esc(lensCount(f) ? plural(lensCount(f), "marked line") : "Marked as a whole")}">${DOT}${lensCount(f) || ""}</span>` : "") +
     riskPill(f.risk) + tick + `</div>`;
 }
 
@@ -2281,6 +2501,8 @@ function renderTree() {
       if (!closed) for (const f of g.files) addFile(f, 1, true);
     }
   }
+  // The page beside it has the way to see them again.
+  if (!rows.length) rows.push({html: `<div class="tree-empty">${FILES.every(f => reviewState(f) === "done") ? "All files viewed" : "No files match"}</div>`});
   treeRows = rows;
   treeFiles = files;
   treeOffsets = new Float64Array(rows.length + 1);
@@ -2364,7 +2586,7 @@ function renderProgress() {
   const hidden = total - SHOWN.length;
   const detail = [later ? `${fmt(later)} for later` : "", hidden ? `${fmt(hidden)} hidden` : ""].filter(Boolean).join(" · ");
   $("#progress").innerHTML = `<div class="totals"><span><strong>${fmt(done)} of ${fmt(total)}</strong> ${total === 1 ? "file" : "files"} viewed</span>` +
-    (lines ? `<span class="line-count">${esc(pct)} of lines</span>` : "") +
+    (doneLines ? `<span class="line-count">${esc(pct)} of lines</span>` : "") +
     `<button class="link summary-link" data-summary title="Review summary">Summary</button></div>` +
     `<div class="bar"><i style="width:${100 * (lines ? doneLines / lines : done / (total || 1))}%"></i></div>` +
     (detail ? `<span class="hidden-count">${detail}</span>` : "");
@@ -2427,23 +2649,24 @@ function drawFacets() {
   const html = [];
   let active = 0;
   for (const facet of FACETS) {
-    if (facet.hide && facet.hide()) continue;
     const inc = F.inc[facet.id] || [], exc = F.exc[facet.id] || [];
-    if (facet.pinned && !inc.length && !exc.length) continue;
-    const counts = new Map(), totals = new Map();
-    if (facet.pinned) for (const v of [...inc, ...exc]) counts.set(v, 0);
-    else for (const f of FILES) for (const v of facet.values(f)) { counts.set(v, 0); totals.set(v, (totals.get(v) || 0) + 1); }
+    if (!inc.length && !exc.length && (facet.pinned || facet.hide && facet.hide())) continue;
+    // A picked value is listed though no file has it any more, or nothing would say why no file shows.
+    const counts = new Map([...inc, ...exc].map(v => [v, 0])), totals = new Map();
+    if (!facet.pinned) for (const f of FILES) for (const v of facet.values(f)) { counts.set(v, 0); totals.set(v, (totals.get(v) || 0) + 1); }
     for (const [f, failed] of fails) {
       if (failed === null || failed === facet) for (const v of facet.values(f)) if (counts.has(v)) counts.set(v, counts.get(v) + 1);
     }
-    if (!counts.size) continue;
+    // One choice that every file has is no choice.
+    if (!counts.size || !facet.always && !inc.length && !exc.length && totals.size === 1 && [...totals.values()][0] === FILES.length) continue;
     active += inc.length + exc.length;
     // Ordered by the files with each value whatever the filters, and each count as wide as its largest, so a chip
     // keeps its place and size while the filters change the counts.
-    const total = v => totals.get(v) || 0;
-    const vals = [...counts.keys()].sort(facet.order || ((a, b) => (total(b) - total(a)) || (a < b ? -1 : 1)));
+    // The files without one come last.
+    const total = v => totals.get(v) || 0, none = v => v === "(none)";
+    const vals = [...counts.keys()].sort(facet.order || ((a, b) => none(a) - none(b) || total(b) - total(a) || (a < b ? -1 : 1)));
     html.push(`<div class="facet"><h3><span>${esc(facet.title)}</span>` +
-      (inc.length || exc.length ? `<button class="link" data-clear="${facet.id}">clear</button>` : "") + `</h3>` +
+      (inc.length || exc.length ? `<button class="link" data-clear="${facet.id}">Clear</button>` : "") + `</h3>` +
       `<div class="chips${facet.rows ? " rows" : ""}">` +
       vals.map(v => {
         const n = counts.get(v);
@@ -2463,97 +2686,61 @@ function drawFacets() {
 // ---------------------------------------------------------------------------------------------------------------
 // Overview
 
-// The outer pipes are optional. Escaped pipes and those inside inline code are part of the cell.
-function markdownCells(line) {
-  const text = line.trim(), cells = [];
-  let start = 0;
-  for (const match of text.matchAll(/\\.|`[^`]*`|\|/g)) {
-    if (match[0] !== "|") continue;
-    if (match.index > 0) cells.push(text.slice(start, match.index));
-    start = match.index + 1;
+// Fenced code in the page's colours, by the language that its fence names. A diff keeps its added and removed lines.
+const FENCES = {bash: "shell", sh: "shell", zsh: "shell", console: "shell", javascript: "js", jsx: "js", mjs: "js", typescript: "ts",
+  tsx: "ts", py: "python", rb: "ruby", golang: "go", rs: "rust", kt: "kotlin", kts: "kotlin", yml: "yaml", md: "markdown", "c++": "cpp",
+  h: "c", cs: "csharp", "c#": "csharp", m: "objc", "objective-c": "objc", docker: "dockerfile", makefile: "make", jsonc: "json", json5: "json",
+  vue: "html", svelte: "html", svg: "xml", scss: "css", less: "css", ini: "properties", ex: "elixir", hs: "haskell", ps1: "powershell",
+  protobuf: "proto"};
+function colourCode(lines, name) {
+  if (name === "diff" || name === "patch") {
+    return lines.map(line => `<span class="${line[0] === "+" ? "add" : line[0] === "-" ? "del" : "same"}">${esc(line)}\n</span>`).join("");
   }
-  if (!start) return [];
-  if (start < text.length) cells.push(text.slice(start));
-  return cells.map(cell => cell.trim().replace(/\\\|/g, "|"));
+  const lang = Object.hasOwn(FENCES, name) ? FENCES[name] : name, L = Object.hasOwn(LANGDEF, lang) ? LANGDEF[lang] : null, state = {};
+  return lines.map(line => {
+    let html = "", at = 0;
+    for (const [start, end, cls] of tokenize(line, L, state)) {
+      if (start < at) continue;
+      html += esc(line.slice(at, start)) + `<span class="sy-${cls}">${esc(line.slice(start, end))}</span>`;
+      at = end;
+    }
+    return html + esc(line.slice(at));
+  }).join("\n");
 }
 
-function markdownTable(lines, at, inline) {
-  if (!lines[at].includes("|") || !lines[at + 1]?.includes("-")) return null;
-  const dividers = markdownCells(lines[at + 1]);
-  if (!dividers.length || !dividers.every(cell => /^:?-+:?$/.test(cell))) return null;
-  const headers = markdownCells(lines[at]);
-  if (headers.length !== dividers.length) return null;
-  const align = dividers.map(d => !d.endsWith(":") ? "" : d.startsWith(":") ? ' class="center"' : ' class="right"');
-  const row = (cells, tag) => "<tr>" + cells.map((cell, i) =>
-    `<${tag}${align[i]}>${inline(cell)}</${tag}>`).join("") + "</tr>";
-  const body = [];
-  let end = at + 2;
-  while (end < lines.length && lines[end].includes("|") && !/^\s*```/.test(lines[end])) {
-    const cells = markdownCells(lines[end]);
-    if (cells.length !== headers.length) break;
-    body.push(row(cells, "td"));
-    end++;
+const REPO = META.github ? `${META.github.owner}/${META.github.repo}` : "";
+// The file of the change that a name such as File.kt:42 means, with its line, if it fits only one. An address of this
+// pull request's diff on GitHub means one too, by its path's hash.
+const NAMED = new Map();
+const IN_DIFF = /^(?:diffhunk:\/\/|https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)\/(?:files|changes)[^#]*)#diff-([\da-f]{64})(?:-?R(\d+))?/;
+function namedFile(name) {
+  if (!NAMED.has(name)) {
+    const m = /^([^\s:#]+)(?:(?::|#L)(\d+))?(?:[-–]L?\d+)?$/.exec(name.trim()), at = IN_DIFF.exec(name);
+    let f = null, line = m && m[2];
+    if (at) {
+      if (!at[1] || (at[1] === REPO && +at[2] === META.github.pr)) f = FILES.find(x => x.ghd === at[3]);
+      line = at[4];
+    } else {
+      try { f = m && (BY_PATH.get(m[1]) || (/[./]/.test(m[1]) && findFile(m[1]))); } catch (e) { /* it fits several */ }
+    }
+    NAMED.set(name, f ? f.path + (line ? ":" + line : "") : "");
   }
-  return {end, html: `<div class="md-table"><table><thead>${row(headers, "th")}</thead><tbody>${body.join("")}</tbody></table></div>`};
+  return NAMED.get(name);
 }
+// The whole hash of one of the change's commits, by its start.
+const namedCommit = text => (/^[\da-f]{7,40}$/.test(text) && COMMITS.find(c => c.sha && c.sha.startsWith(text))?.sha) || "";
 
-// A picture in Markdown is a link to it: the page loads nothing from elsewhere, and GitHub shows a private
-// repository's pictures only to a browser that's signed in there.
-const pictureLink = (alt, url) => `<a class="md-pic" href="${url}" target="_blank" rel="noopener">` +
-  uiIcon('<rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.5" cy="6.5" r="1"/><path d="m2.5 12 3.5-3 2 1.5 3-3L14 10"/>') +
-  `${!alt.trim() || /^image$/i.test(alt) ? "Picture" : alt}</a>`;
-
-// breaks keeps single line breaks, as GitHub does in descriptions and comments, though not in commit messages.
-function renderMarkdown(src, breaks = false) {
-  src = String(src || "").replace(/<!--[\s\S]*?-->/g, "").replace(/\r/g, "");
-  const join = breaks ? "\n" : " ";
-  const out = [];
-  let list = null, para = [], code = null;
-  const inline = s => esc(s)
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
-    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>")
-    .replace(/\[!\[([^\]]*)\]\([^)\s]*\)\](?=\()/g, (m, alt) => `[${alt || "Picture"}]`)  // a badge: its link, by its words
-    .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (m, alt, url) => pictureLink(alt, url))
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
-    .replace(/\n/g, "<br>");
-  const flushPara = () => { if (para.length) { out.push(`<p>${inline(para.join(join))}</p>`); para = []; } };
-  const flushList = () => { if (list) { out.push(`<${list.tag}>${list.items.map(i => `<li>${inline(i)}</li>`).join("")}</${list.tag}>`); list = null; } };
-  const lines = src.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (code != null) {
-      if (/^\s*```/.test(line)) { out.push(`<pre>${esc(code.join("\n"))}</pre>`); code = null; } else code.push(line);
-      continue;
-    }
-    if (/^\s*```/.test(line)) { flushPara(); flushList(); code = []; continue; }
-    const table = markdownTable(lines, i, inline);
-    if (table) {
-      flushPara(); flushList();
-      out.push(table.html);
-      i = table.end - 1;
-      continue;
-    }
-    const h = /^(#{1,6})\s+(.*)$/.exec(line);
-    if (h) { flushPara(); flushList(); out.push(`<h${h[1].length > 2 ? 5 : 4}>${inline(h[2])}</h${h[1].length > 2 ? 5 : 4}>`); continue; }
-    const li = /^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/.exec(line);
-    if (li) {
-      flushPara();
-      const tag = li[1] ? "ol" : "ul";
-      if (!list || list.tag !== tag) { flushList(); list = {tag, items: []}; }
-      list.items.push(li[2].replace(/^\[( |x)\]\s*/i, (m, x) => x.trim() ? "☑ " : "☐ "));
-      continue;
-    }
-    if (!line.trim()) { flushPara(); flushList(); continue; }
-    if (list && /^\s{2,}\S/.test(line)) { list.items[list.items.length - 1] += join + line.trim(); continue; }
-    flushList();
-    para.push(line.trim());
-  }
-  if (code != null) out.push(`<pre>${esc(code.join("\n"))}</pre>`);
-  flushPara();
-  flushList();
-  return out.join("");
+const Markdown = markdownRenderer({esc, clamp, uiIcon, colourCode, keepDetails});
+// What the agent and Jev write. GitHub's own text has its HTML and its line breaks too.
+const renderMarkdown = (src, breaks = false) => Markdown.html(src, {breaks, file: namedFile});
+const ON_GITHUB = {repo: REPO, file: namedFile, commit: REPO ? namedCommit : null};
+const commitWords = src => Markdown.html(src, ON_GITHUB);
+const githubWords = (src, fence) => Markdown.html(src, {...ON_GITHUB, breaks: true, html: true, fence});
+// The same on one line of plain text, for a list, a folded thread or a review.
+const ON_A_LINE = new Map();
+function githubLine(src) {
+  if (!ON_A_LINE.has(src)) ON_A_LINE.set(src, Markdown.line(src, {repo: REPO, file: namedFile}));
+  return ON_A_LINE.get(src);
 }
 
 // Scores change much less often than filters, sorting, marks or viewed state. Reuse each file's overview totals.
@@ -2601,8 +2788,8 @@ let ovHTML = "", ovKey = null;
 // What a file in Start here is about: its summary, else its focus lines, else how much it changed.
 function startLine(f) {
   const summary = (f.ai && f.ai.summary) || f.hsum;
-  if (summary) return esc(summary);
-  return f.focus ? plural(f.focus, "focus line") : `<span class="plus">+${fmt(f.add)}</span> <span class="minus">−${fmt(f.del)}</span>`;
+  if (summary) return esc(cap(summary));
+  return f.focus ? plural(f.focus, "focus line") : countsHTML(f.add, f.del);
 }
 
 function overviewBrief() {
@@ -2650,19 +2837,19 @@ function overviewBody() {
   }
   const ai = META.ai;
   // Only figures that say something: no count of no commits, and no card for AI scores there aren't (the foot says
-  // where the scores come from).
+  // where the scores come from). Each is a number and its name, and what else there is to say about it is its tooltip.
+  const word = (n, one) => n === 1 ? one : one + "s";
   const kpis = [
-    [fmt(files.length), "files", FILES.length !== files.length ? `of ${fmt(FILES.length)}` : ""],
-    [`<span class="plus">+${fmt(adds)}</span> <span class="minus">−${fmt(dels)}</span>`, "lines", ""],
-    [fmt(focus), `focus lines (≥ ${T})`, `${plural(focusFiles, "file")} · ${share(focus, scored)} of changed lines`],
-    ...COMMITS.length ? [[fmt(COMMITS.length), COMMITS.length === 1 ? "commit" : "commits", ""]] : [],
-    [`${fmt(viewed)}/${fmt(FILES.length)}`, "viewed", ""],
-    ...ai ? [[ai.cost != null ? "$" + ai.cost.toFixed(ai.cost < 0.1 ? 3 : 2) : "cached", "AI scoring", `${esc(ai.model)} · ${plural(ai.requests, "request")}${ai.failed ? ` · ${ai.failed} failed` : ""}`]] : [],
+    [fmt(files.length), FILES.length !== files.length ? `of ${plural(FILES.length, "file")}` : word(files.length, "file")],
+    ...adds + dels ? [[countsHTML(adds, dels), word(adds + dels, "line")]] : [],
+    [fmt(focus), word(focus, "focus line"), `${T} or more: ${share(focus, scored)} of the changed lines, in ${plural(focusFiles, "file")}`],
+    ...COMMITS.length ? [[fmt(COMMITS.length), word(COMMITS.length, "commit")]] : [],
+    [`${fmt(viewed)}/${fmt(FILES.length)}`, "viewed"],
+    ...ai ? [[ai.cost != null ? "$" + ai.cost.toFixed(ai.cost < 0.1 ? 3 : 2) : "Cached", "AI scoring" + (ai.failed ? `, ${fmt(ai.failed)} failed` : ""), `${ai.model}, ${plural(ai.requests, "request")}`]] : [],
   ];
   const parts = [];
-  // A card's small print keeps to one line; the whole of it is in its tooltip.
-  parts.push(`<div class="ov-body"><div class="kpis">` + kpis.map(([v, l, s]) =>
-    `<div class="kpi"><div class="v">${v}</div><div class="l">${esc(l)}</div>${s ? `<div class="s" title="${esc(s.replace(/<[^>]*>/g, ""))}">${s}</div>` : ""}</div>`).join("") + `</div><div class="cards">`);
+  parts.push(`<div class="ov-body"><div class="kpis">` + kpis.map(([v, l, tip]) =>
+    `<div class="kpi"${tip ? ` title="${esc(tip)}"` : ""}><div class="v">${v}</div><div class="l">${esc(l)}</div></div>`).join("") + `</div><div class="cards">`);
 
   if (ai && ai.plan) {
     parts.push(`<div class="card plan wide"><h3>Review plan <small>${esc(ai.model)}</small></h3><p>${esc(ai.plan.overview || "")}</p>` +
@@ -2673,19 +2860,19 @@ function overviewBody() {
     const marked = [];
     for (const f of ORDER) for (const h of f.hunks) for (const l of h.lines) if (inLens(f, l)) marked.push({f, l});
     const shown = marked.slice(0, 12);
-    parts.push(`<div class="card lens-card wide"><h3><span class="lens-dot" aria-hidden="true">◆</span> ${esc(LENS.name)} <small>${lensWhat()}</small></h3>` +
-      (shown.length ? `<ul class="list">` + shown.map(({f, l}) =>
-        `<li data-line="${f.i}:${l.hi}:${l.li}">${riskPill(l.s)}<div class="main-text"><div class="t1">${esc(f.name)}:${lineNumber(l)}` +
+    parts.push(`<div class="card lens-card wide"><h3>${DOT} ${esc(LENS.name)} <small>${lensWhat()}</small></h3>` +
+      (shown.length ? `<div class="list">` + shown.map(({f, l}) =>
+        `<div role="button" tabindex="0" data-line="${f.i}:${l.hi}:${l.li}">${riskPill(l.s)}<div class="main-text"><div class="t1">${esc(f.name)}:${lineNumber(l)}` +
         ` <span class="muted small">${esc(f.dir)}</span></div><code class="t2">${esc(l.x.trim().slice(0, 140))}</code>` +
-        (lensNote(f, l) ? `<div class="t2">${esc(lensNote(f, l))}</div>` : "") + `</div></li>`).join("") + `</ul>` : "") +
+        (lensNote(f, l) ? `<div class="t2">${ticked(lensNote(f, l))}</div>` : "") + `</div></div>`).join("") + `</div>` : "") +
       (marked.length > shown.length ? `<p class="muted small">and ${plural(marked.length - shown.length, "more line")}; n and N step through them all.</p>` : "") +
       (!marked.length ? `<p class="muted small">${LENS.files.size ? "Whole files are marked; they're listed in the sidebar." : "No marked lines in the files shown."}</p>` : "") + `</div>`);
   }
 
   const start = files.filter(f => f.changed.length).sort((a, b) => ((b.risk ?? -1) - (a.risk ?? -1)) || (b.focus - a.focus)).slice(0, 7);
-  parts.push(`<div class="card"><h3>Start here <small>most important files</small></h3><ul class="list">` + start.map(f =>
-    `<li data-go="${f.i}">${riskPill(f.risk)}<div class="main-text"><div class="t1"><b>${esc(f.name)}</b> <span class="muted small">${esc(f.dir)}</span></div>` +
-    `<div class="t2">${startLine(f)}</div></div></li>`).join("") + `</ul></div>`);
+  parts.push(`<div class="card"><h3>Start here <small>most important files</small></h3><div class="list">` + start.map(f =>
+    `<div role="button" tabindex="0" data-go="${f.i}">${riskPill(f.risk)}<div class="main-text"><div class="t1"><b>${esc(f.name)}</b> <span class="muted small">${esc(f.dir)}</span></div>` +
+    `<div class="t2">${startLine(f)}</div></div></div>`).join("") + `</div></div>`);
 
   parts.push(`<div class="card"><h3>Line importance <small>${S.source === "heur" ? "heuristics" : S.source === "ai" ? "AI" : S.source === "blend" ? "blend" : HAS_AI ? "AI where scored" : "heuristics"}</small></h3>` +
     histogram(files) + `<div class="hist-note">${plural(focus, "line")} at ${T} or more, in ${plural(focusFiles, "file")}. Click a bar to move the threshold.</div></div>`);
@@ -2694,10 +2881,10 @@ function overviewBody() {
   for (const f of files) for (const h of fileOverview(f).hunks) hunks.push(h);
   hunks.sort((a, b) => b.top.s - a.top.s || b.count - a.count);
   if (hunks.length) {
-    parts.push(`<div class="card"><h3>Hottest changes <small>top line of each hunk</small></h3><ul class="list">` + hunks.slice(0, 8).map(x =>
-      `<li data-line="${x.f.i}:${x.top.hi}:${x.top.li}">${riskPill(x.top.s)}<div class="main-text"><div class="t1">${esc(x.f.name)}:${x.top.t === 2 ? x.top.o : x.top.n}` +
-      ` <span class="muted small">${esc(x.h.sec)}</span></div><code class="t2">${esc(x.top.x.trim().slice(0, 140))}</code>` +
-      (x.top.why ? `<div class="t2">${esc(x.top.why)}</div>` : "") + `</div></li>`).join("") + `</ul></div>`);
+    parts.push(`<div class="card"><h3>Hottest changes <small>top line of each hunk</small></h3><div class="list">` + hunks.slice(0, 8).map(x =>
+      `<div role="button" tabindex="0" data-line="${x.f.i}:${x.top.hi}:${x.top.li}">${riskPill(x.top.s)}<div class="main-text"><div class="t1">${esc(x.f.name)}:${x.top.t === 2 ? x.top.o : x.top.n}` +
+      ` <span class="muted small">${esc(hunkPlace(x.f, x.h))}</span></div><code class="t2">${esc(x.top.x.trim().slice(0, 140))}</code>` +
+      (x.top.why ? `<div class="t2">${esc(x.top.why)}</div>` : "") + `</div></div>`).join("") + `</div></div>`);
   }
 
   const mods = new Map();
@@ -2714,15 +2901,15 @@ function overviewBody() {
   const modRows = [...mods.values()].sort((a, b) => b.max - a.max || b.focus - a.focus);
   if (modRows.length > 1) {
     parts.push(`<div class="card"><h3>Modules <small>click to filter</small></h3><table class="mods"><thead><tr><th>Module</th><th class="num">Files</th><th class="num">Lines</th><th class="num">Focus</th><th class="num">Top</th></tr></thead><tbody>` +
-      modRows.map(m => `<tr data-mod="${esc(m.k)}"><td class="nm">${esc(m.k)}</td><td class="num">${m.files}</td>` +
-        `<td class="num"><span class="plus">+${fmt(m.add)}</span> <span class="minus">−${fmt(m.del)}</span></td><td class="num">${fmt(m.focus)}</td><td class="num">${riskPill(m.max >= 0 ? m.max : null)}</td></tr>`).join("") + `</tbody></table></div>`);
+      modRows.map(m => `<tr data-mod="${esc(m.k)}" tabindex="0"><td class="nm">${esc(m.k)}</td><td class="num">${m.files}</td>` +
+        `<td class="num">${countsHTML(m.add, m.del)}</td><td class="num">${fmt(m.focus)}</td><td class="num">${riskPill(m.max >= 0 ? m.max : null)}</td></tr>`).join("") + `</tbody></table></div>`);
   }
 
   const counts = COMMITS.map((c, k) => files.filter(f => f.commits.includes(k)).length);
   if (COMMITS.length > 1 && counts.some(Boolean)) {  // only the commits the files shown come from
-    parts.push(`<div class="card"><h3>Commits <small>click to review one</small></h3><ul class="list">` + COMMITS.map((c, k) => counts[k] ?
-      `<li data-commit="${k}"><code class="muted">${esc(c.short)}</code><div class="main-text"><div class="t1">${esc(c.subj)}</div>` +
-      `<div class="t2">${plural(counts[k], "file")}${c.author ? " · " + esc(c.author) : ""}</div></div></li>` : "").join("") + `</ul></div>`);
+    parts.push(`<div class="card"><h3>Commits <small>click to review one</small></h3><div class="list">` + COMMITS.map((c, k) => counts[k] ?
+      `<div role="button" tabindex="0" data-commit="${k}"><code class="muted">${esc(c.short)}</code><div class="main-text"><div class="subj">${esc(c.subj)}</div>` +
+      `<div class="t2">${plural(counts[k], "file")}${c.author ? " · " + esc(c.author) : ""}</div></div></div>` : "").join("") + `</div></div>`);
   }
 
   const sig = new Map();
@@ -2730,7 +2917,7 @@ function overviewBody() {
   if (sig.size) {
     parts.push(`<div class="card"><h3>Signals in focus lines <small>click to filter files</small></h3><div class="reasons">` +
       [...sig.entries()].sort((a, b) => b[1] - a[1]).map(([name, n]) =>
-        `<button class="chip${(F.inc.sig || []).includes(name) ? " inc" : ""}" data-facet="sig" data-v="${esc(name)}"><span class="lb">${esc(name)}</span><span class="n">${n}</span></button>`).join("") +
+        `<button class="chip${(F.inc.sig || []).includes(name) ? " inc" : ""}" data-facet="sig" data-v="${esc(name)}"><span class="lb">${esc(cap(name))}</span><span class="n">${n}</span></button>`).join("") +
       `</div><p class="muted small" style="margin-top:8px">From the heuristics: what made a line score high. ${HAS_AI ? "AI scores add a reason on hover." : ""}</p></div>`);
   }
 
@@ -2762,7 +2949,7 @@ function renderHeader() {
   const sub = [];
   if (pr) {
     const state = pr.draft ? "draft" : String(pr.state || "").toLowerCase();
-    sub.push(`<span class="pill ${esc(state)}">${esc(state || "open")}</span>`, esc(META.subtitle));
+    sub.push(`<span class="pill ${esc(state)}">${esc(cap(state || "open"))}</span>`, esc(META.subtitle));
   } else {
     sub.push(esc(META.subtitle || META.label));
   }
@@ -2770,7 +2957,7 @@ function renderHeader() {
   $("#github-link").hidden = !(pr && pr.url);
   if (pr && pr.url) $("#github-link").href = onGitHub(pr.url);
   const adds = FILES.reduce((n, f) => n + f.add, 0), dels = FILES.reduce((n, f) => n + f.del, 0);
-  $("#stats").innerHTML = `${plural(FILES.length, "file")} <span class="plus">+${fmt(adds)}</span> <span class="minus">−${fmt(dels)}</span>`;
+  $("#stats").innerHTML = `${plural(FILES.length, "file")} ${countsHTML(adds, dels)}`;
   const badge = $("#ai-badge");
   badge.hidden = !META.ai;
   if (META.ai) {
@@ -2778,7 +2965,7 @@ function renderHeader() {
     badge.title = `Line scores from ${META.ai.model}` + (META.ai.effort ? ` (effort ${META.ai.effort})` : "") +
       (META.ai.cost != null ? `, $${META.ai.cost.toFixed(META.ai.cost < 0.1 ? 3 : 2)}` : "");
   }
-  $("#foot").innerHTML = `Made by review-lens ${esc(META.version)} on ${esc(META.generated.replace("T", " "))}` +
+  $("#foot").innerHTML = `Made by review-lens ${esc(META.version)}, ${esc(new Date(META.generated).toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"}))}` +
     (META.head ? ` · ${esc(META.base ? META.base.slice(0, 10) + ".." : "")}${esc(META.head.slice(0, 10))}` : "") +
     ` · ${META.ai ? "scores" : `<span title="Run review-lens with --ai or --jev to add AI line scores">heuristic scores</span>`} say how carefully to read a line, not whether it is wrong`;
 }
@@ -2845,13 +3032,19 @@ function renderChecks() {
 
 const THEMES = ["auto", "light", "dark"];
 function applyTheme() {
-  const root = document.documentElement;
+  const root = document.documentElement, was = root.dataset.theme || "auto";
   if (S.theme === "auto") root.removeAttribute("data-theme");
   else root.setAttribute("data-theme", S.theme);
   for (const button of $$("#theme-seg button")) {
     button.classList.toggle("on", button.dataset.v === S.theme);
     button.setAttribute("aria-pressed", button.dataset.v === S.theme);
   }
+  if (!FIRST && was !== S.theme) standStill();
+}
+
+// Another theme shows on the whole page at once: controls that fade from colour to colour would follow it one by one.
+function standStill() {
+  for (const fade of document.getAnimations()) if (fade instanceof CSSTransition) fade.finish();
 }
 
 function setTheme(theme) {
@@ -2863,9 +3056,10 @@ function setTheme(theme) {
 
 function applyViewClasses() {
   const b = document.body.classList;
-  b.toggle("wrap", !!S.wrap);
-  b.toggle("split", S.view === "split");
-  b.toggle("show-scores", !!S.nums);
+  // These change the height of rows, so the line the reader is at is kept in place.
+  const rows = Object.entries({wrap: !!S.wrap, split: S.view === "split", "show-scores": !!S.nums});
+  const show = () => { for (const [name, on] of rows) b.toggle(name, on); };
+  if (FIRST || rows.every(([name, on]) => b.contains(name) === on)) show(); else keepAnchor(show, true);
   b.toggle("heat-full", S.heat === "full");
   b.toggle("heat-off", S.heat === "off");
   $("#wrap-btn").classList.toggle("on", !!S.wrap);
@@ -2874,25 +3068,28 @@ function applyViewClasses() {
   $("#imports-btn").classList.toggle("on", !!S.hideImports);
   $("#whitespace-btn").classList.toggle("on", !!S.hideWhitespace);
   $("#invisibles-btn").classList.toggle("on", !!S.showWhitespace);
-  const heat = $("#heat-btn");
-  heat.classList.toggle("on", S.heat !== "off");
-  setLabel(heat, {strip: "Heat: strip", full: "Heat: lines", off: "Heat: off"}[S.heat]);
   for (const button of $$("#display-menu [data-shortcut]")) {
     button.classList.toggle("on", $("#" + button.dataset.shortcut).classList.contains("on"));
   }
   for (const button of $$("#toolbar .tog")) button.setAttribute("aria-pressed", button.classList.contains("on"));
-  for (const button of $$("#view-seg button, #source-seg button")) {
-    const on = button.dataset.v === (button.parentElement.id === "view-seg" ? S.view : S.source);
-    button.classList.toggle("on", on);
-    button.setAttribute("aria-pressed", on);
+  for (const [id, value] of [["view", S.view], ["source", S.source], ["heat", S.heat]]) for (const button of $$(`#${id}-seg button`)) {
+    button.classList.toggle("on", button.dataset.v === value);
+    button.setAttribute("aria-pressed", button.dataset.v === value);
   }
-  $("#threshold").value = S.threshold;
-  $("#threshold-out").textContent = S.threshold;
+  showThreshold();
   $("#group-by").value = S.group;
   $("#sort-by").value = S.sort;
   $("#only-focus").checked = !!S.onlyFocus;
   $("#hide-reviewed").checked = !!S.hideViewed;
   document.documentElement.style.setProperty("--side-w", clamp(S.sideW, 220, 640) + "px");
+}
+
+// The slider, its number, and its track, which is grey as far as the lines don't count.
+function showThreshold() {
+  const slider = $("#threshold");
+  slider.value = S.threshold;
+  slider.style.setProperty("--at", S.threshold / 100);
+  $("#threshold-out").textContent = S.threshold;
 }
 
 // A menu opens below its button, inside the window. It's placed before it's first painted: its toggle event can come later.
@@ -2913,7 +3110,7 @@ function buildControls() {
     const copy = shortcut.cloneNode(true);
     copy.dataset.shortcut = shortcut.id;
     copy.removeAttribute("id");
-    $("#theme-group").before(copy);
+    $("#heat-group").before(copy);
   }
   dropBelow(menu, $("#display-btn"));
   dropBelow($("#checks-menu"), $("#checks-btn"));
@@ -2930,19 +3127,20 @@ function buildControls() {
   // The keys by what they're for. A key that can't do anything on this page, such as the score source without AI
   // scores, isn't listed.
   const groups = [
-    ["Move", [["j / k", "Next / previous file"], ["n / N", "Next / previous focus change, or marked line"], ["g", "Back to the top"],
-      ["o", "Collapse or expand the file"], ["O", "Collapse or expand all"], ["b", "Show the file list (narrow windows)"]]],
-    ["Filter and search", [["/", "Search the code"], ["Enter / Shift+Enter", "Next / previous search match"], ["p", "Filter files by path"],
+    ["Move", [["j / k", "Next / previous file"], ["n / N", "Next / previous focus line or mark"], ["g", "Back to the top"],
+      ["b", "Show the file list"], ["o", "Collapse or expand the file"], ["O", "Collapse or expand all"]]],
+    ["Filter and search", [["/", "Search the code"], ["Enter / ⇧ Enter", "Next / previous match"], ["p", "Filter files by path"],
       ["F", "Filters"], ["X", "Clear all filters and the search"], ["x", "Hide the marked lines; the chat keeps them"]]],
-    ["View", [["[ / ]", "Focus threshold − / + (also - and +)"], ["f", "Fold quiet lines"], ["i", "Hide imports"],
-      ...(HAS_AI ? [["a", "Score source"]] : []), ["h", "Heat display"], ["s", "Unified / split"], ["w", "Wrap lines"],
+    ["View", [["[ / ]", "Focus threshold down / up"], ["f", "Fold quiet lines"], ["i", "Hide imports"],
+      ...(HAS_AI ? [["a", "Score source"]] : []), ["h", "Heat: strip, lines or off"], ["s", "Unified / split"], ["w", "Wrap lines"],
       ["#", "Show scores"], ["t", "Theme"], ["V", "Visual overviews"], ...(FILES.length > 1 ? [["M", "Change map"]] : [])]],
     ["Review", [["r", "Mark viewed, go to next"], ["l", "Toggle Review later"], ["m", "Note on the selected line"],
-      ...(symbols ? [["F12", "Inspect symbols, or Ctrl/Cmd-click a name"]] : []),
-      ...(META.comparison ? [] : [["c", HOST ? "Chat with the agent and Jev" : "Chat: bring in an agent"]]), ["Esc", "Close, clear the selection"], ["?", "This help"]]],
+      ...(symbols ? [["F12", "Inspect symbols (or ⌘-click a name)"]] : []),
+      ...(META.comparison ? [] : [["c", !HOST ? "Chat: bring in an agent" : HOST.jev ? "Chat with the agent and Jev" : "Chat with the agent"]]), ["Esc", "Close, clear the selection"], ["?", "This help"]]],
   ];
+  // The file list has a key where it isn't there all the time.
   $("#help-grid").innerHTML = groups.map(([title, keys]) => `<section class="help-group"><h3>${title}</h3>` +
-    keys.map(([k, d]) => `<div><span>${esc(d)}</span><span>${k.split(" / ").map(x => `<kbd>${esc(x)}</kbd>`).join(" / ")}</span></div>`).join("") +
+    keys.map(([k, d]) => `<div${k === "b" ? ' class="narrow-row"' : ""}><span>${esc(d)}</span><span class="keys">${k.split(" / ").map(x => `<kbd>${esc(x)}</kbd>`).join("")}</span></div>`).join("") +
     `</section>`).join("");
   if (HOST) $("#help-foot").textContent += " In the chat, Enter sends and Shift+Enter starts a new line.";
   $("#path-filter").value = F.path || "";
@@ -2959,7 +3157,7 @@ function buildControls() {
 let CUR_FILE = null, fileJump = null;
 const changeMap = createChangeMap({$, esc, plural, pathHTML, pathTerms, goFile, currentFile, typeOf, status: STATUS,
   tokens: (text, lang, state) => tokenize(text, LANGDEF[lang], state),
-  visuals: createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, byPath, changeRowsHTML, contentLines,
+  visuals: createVisualOverview({$, esc, fmt, plural, share, uiIcon, pathHTML, countsHTML, byPath, changeRowsHTML, contentLines,
     commits: COMMITS, files: FILES, threshold: () => S.threshold, version: () => scoreVersion, goFile, revealLine})});
 
 function currentFile() {
@@ -2975,7 +3173,9 @@ function updateCurrentFromScroll() {
   if (CURSOR && !cursorOnScreen()) clearCursor();
   const found = Math.max(0, fileAt(y - filesEl.offsetTop - 4));
   const f = CURSOR?.f || fileJump?.f || ORDER[found] || null;
-  readingAnchor = f && y >= filesEl.offsetTop + 4 ? {f, offset: mainEl.scrollTop + toolbarHeight() - fileTop(f)} : null;
+  // Where rows wrap, another width moves the lines in the file too.
+  readingAnchor = f && y >= filesEl.offsetTop + 4 ? {f, offset: mainEl.scrollTop + toolbarHeight() - fileTop(f),
+    at: S.wrap || S.view === "split" ? readingRow(f) : null} : null;
   if (f === CUR_FILE) return;
   if (CUR_FILE) CARDS.get(CUR_FILE.i)?.el.classList.remove("cur");
   CUR_FILE = f;
@@ -3030,12 +3230,20 @@ function scrollToCard(f, smooth) {
   mainEl.scrollTo({top: fileTop(f) - toolbarHeight() - 4, behavior: smooth ? "smooth" : "auto"});
 }
 
+const isHidden = f => f.pos == null || ORDER[f.pos] !== f;
+// A file that the filters or the marks leave out can still be asked for: what hides it goes when the reader says so.
+function offerHidden(f, go) {
+  const marks = !!(LENS && LENS.only && !lensFile(f));
+  toast(`${f.name} is hidden by the ${marks ? "marks" : "filters"}`, "Show it", () => {
+    if (marks) { LENS.only = false; setLens(LENS); }
+    if (isHidden(f)) clearAllFilters();
+    go();
+  });
+}
+
 function goFile(f, opts = {}) {
   if (!f) return;
-  if (f.pos == null || ORDER[f.pos] !== f) {
-    toast("That file is hidden by the filters");
-    return;
-  }
+  if (isHidden(f)) { offerHidden(f, () => goFile(f, opts)); return; }
   const c = getCard(f);
   if (c.collapsed && opts.expand !== false) setCollapsed(f, false);
   scrollToCard(f);
@@ -3050,23 +3258,27 @@ function goFile(f, opts = {}) {
 let CURSOR = null;  // {f, hi, li}
 
 function clearCursor() {
-  if (!CURSOR) return;
+  const had = CURSOR;
   CURSOR = null;
-  markCursor();
-  renderFocusNav();
+  markCursor();  // also a row outside the hunks, which CURSOR has no name for (revealContext)
+  if (had) renderFocusNav();
 }
 
+// The row the reader is at says so to a screen reader too. It isn't marked with .cur, as the current file is: the style
+// for what's in the row would then be worked out for every line of a card whenever another file becomes the current one.
+const markRow = row => row.setAttribute("aria-current", "true");
+
 function markCursor() {
-  for (const el of $$(".r.cur, .r2.cur", filesEl)) el.classList.remove("cur");
+  for (const el of $$(":is(.r, .r2)[aria-current]", filesEl)) el.removeAttribute("aria-current");
   if (!CURSOR) return;
   const c = CARDS.get(CURSOR.f.i);
   if (!c || !c.rendered) return;
   const im = $(`.im[data-k="${CURSOR.hi}:${CURSOR.li}"]`, c.inner);
-  if (im) im.closest(".r, .r2").classList.add("cur");
+  if (im) markRow(im.closest(".r, .r2"));
 }
 
 function revealLine(f, hi, li, smooth) {
-  if (f.pos == null || ORDER[f.pos] !== f) { toast("That file is hidden by the filters"); return false; }
+  if (isHidden(f)) { offerHidden(f, () => revealLine(f, hi, li, smooth)); return false; }
   const c = getCard(f);
   if (c.collapsed) setCollapsed(f, false);
   if (f.big && !c.bigOK) { c.bigOK = true; }
@@ -3076,8 +3288,9 @@ function revealLine(f, hi, li, smooth) {
     FOLDOPEN.get(f.i).add("h" + hi);
     renderCard(f);
   }
-  const fold = (FOLDS.get(f.i) || []).find(x => x.hi === hi && li >= x.from && li <= x.to);
-  if (fold) {
+  // Until the line is there: one fold can hold another, as quiet lines do whitespace, and in split view two can span it.
+  const at = `.im[data-k="${hi}:${li}"]`, over = x => x.hi === hi && li >= x.from && li <= x.to;
+  for (let fold; !$(at, c.inner) && (fold = (FOLDS.get(f.i) || []).find(over));) {
     if (!FOLDOPEN.has(f.i)) FOLDOPEN.set(f.i, new Set());
     FOLDOPEN.get(f.i).add(fold.key);
     renderCard(f);
@@ -3087,15 +3300,52 @@ function revealLine(f, hi, li, smooth) {
   fileJump = null;
   CURSOR = {f, hi, li};
   markCursor();
-  const im = $(`.im[data-k="${hi}:${li}"]`, c.inner);
+  const im = $(at, c.inner);
   if (!im) return false;
-  const row = im.closest(".r, .r2");
+  scrollToRow(im.closest(".r, .r2"), smooth);
+  updateCurrentFromScroll();
+  renderFocusNav();
+  return true;
+}
+
+// A third of the way down the window, so what comes before the row shows too.
+function scrollToRow(row, smooth) {
   const rect = row.getBoundingClientRect(), mr = mainEl.getBoundingClientRect();
   const target = mainEl.scrollTop + rect.top - mr.top - mainEl.clientHeight * 0.35;
   mainEl.scrollTo({top: Math.max(0, target), behavior: smooth ? "smooth" : "auto"});
   renderNear();
+}
+
+// Shows a line of the new file that is in none of the hunks, opening the lines between them as far as it, from the
+// nearer end. Gives its row, or null when the page doesn't have the file's text or the file no such line.
+function openContext(f, n) {
+  if (ORDER[f.pos] !== f || f.content == null || !f.hunks.length) return null;
+  const all = gaps(f), g = all.findIndex(x => n >= x.from && n <= x.to), next = Math.min(g, f.hunks.length - 1);
+  if (g < 0) return null;
+  const c = getCard(f), ex = EXP.get(f.i) || {}, [down, up] = ex[g] || [0, 0];
+  if (c.collapsed) setCollapsed(f, false);
+  c.bigOK = true;
+  if (!hunkShown(f, next)) {  // the lines before a hunk show with it
+    if (!FOLDOPEN.has(f.i)) FOLDOPEN.set(f.i, new Set());
+    FOLDOPEN.get(f.i).add("h" + next);
+  }
+  const below = n - all[g].from + 3, above = all[g].to - n + 3, cut = g > 0 && g === next && !hunkShown(f, g - 1);
+  ex[g] = below < above && !cut ? [Math.max(down, below), up] : [down, Math.max(up, above)];
+  EXP.set(f.i, ex);
+  renderCard(f);
+  measureCards();
+  return $(`.ln[data-nk="n${n}"]`, c.inner)?.closest(".r, .r2") || null;
+}
+
+// Goes to such a line. False when there is none.
+function revealContext(f, n) {
+  const row = openContext(f, n);
+  if (!row) return false;
+  clearCursor();
+  scrollToRow(row);
+  markRow(row);
+  fileJump = {f, y: mainEl.scrollTop};
   updateCurrentFromScroll();
-  renderFocusNav();
   return true;
 }
 
@@ -3142,7 +3392,7 @@ function renderFocusNav() {
   fitToolbar(refit);
   setLabel($("#next-focus"), LENS ? "Next mark" : "Next focus");
   $("#next-focus").title = LENS ? "Next marked line (n)" : "Next focus line (n)";
-  $("#prev-focus").title = LENS ? "Previous marked line (N, Shift+n)" : "Previous focus line (N, Shift+n)";
+  $("#prev-focus").title = LENS ? "Previous marked line (N)" : "Previous focus line (N)";
 }
 
 function cursorOnScreen() {
@@ -3154,27 +3404,45 @@ function cursorOnScreen() {
   return r.bottom > m.top + toolbarHeight() && r.top < m.bottom;
 }
 
-// Where the reader is, as [file position, hunk, line]: the selected line if it is on screen, else the top row.
-function readingKey() {
-  if (cursorOnScreen()) return [CURSOR.f.pos, CURSOR.hi, CURSOR.li];
-  const m = mainEl.getBoundingClientRect();
-  const el = document.elementFromPoint(m.left + m.width / 2, m.top + toolbarHeight() + 52);
-  const row = el && el.closest && el.closest(".r[data-k], .r2[data-k]");
-  const card = el && el.closest && el.closest(".file");
-  if (row && card) {
-    const f = FILES[+card.dataset.i];
-    const [hi, li] = row.dataset.k.split(":").map(Number);
-    if (f.pos != null) return [f.pos, hi, li];
+// Just under the header of the file the reader is in, which stays at the top of the window.
+const readingTop = () => mainEl.getBoundingClientRect().top + toolbarHeight() + 52;
+
+// The first row of file f from there on. Above it there may be a hunk's header, a fold, a note or a preview. A block of
+// rows off the screen isn't laid out until something asks where one of them is, so the block is found first.
+function topRow(f, rows) {
+  const c = CARDS.get(f.i), y = readingTop();
+  const from = all => {
+    let lo = 0, hi = all.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (all[mid].getBoundingClientRect().bottom <= y) lo = mid + 1;
+      else hi = mid;
+    }
+    return all.slice(lo);
+  };
+  if (!c || !c.rendered) return null;
+  for (const part of from([...c.inner.children].filter(el => el.matches(".row-block, .r, .r2")))) {
+    const row = part.matches(rows) ? part : from($$(rows, part))[0];
+    if (row) return row;
   }
-  const f = currentFile();
-  return [f ? f.pos : 0, -1, -1];
+  return null;
+}
+
+// Where the reader is, as [file position, hunk, line]: the selected line if it is on screen, else the top row. A fourth
+// number, above 0, says that they haven't come to that row yet.
+function readingKey() {
+  if (cursorOnScreen()) return [CURSOR.f.pos, CURSOR.hi, CURSOR.li, 0];
+  const f = currentFile(), row = f && topRow(f, ".r[data-k], .r2[data-k]");
+  if (row) return [f.pos, ...row.dataset.k.split(":").map(Number), row.getBoundingClientRect().top > readingTop() ? 0.5 : 0];
+  // They're past its last row, or it isn't drawn.
+  return [f ? f.pos : 0, f && CARDS.get(f.i)?.rendered ? Infinity : -1, -1, 0];
 }
 
 function stepFocus(dir) {
   const stops = focusStops();
   if (!stops.length) { toast(LENS ? "No marked lines in the files shown" : `No lines at ${S.threshold} or more`); return; }
-  const key = readingKey();
-  const cmp = s => (s.f.pos - key[0]) || (s.hi - key[1]) || (s.li - key[2]);
+  const [pos, hi, li, ahead] = readingKey();
+  const cmp = s => (s.f.pos - pos) || (s.hi - hi) || (s.li - li + ahead);
   let k = -1;
   if (dir > 0) {
     k = stops.findIndex(s => cmp(s) > 0);
@@ -3195,7 +3463,7 @@ function stepHit(dir) {
   if (prev && prev !== h.f && getCard(prev).rendered) renderCard(prev);
   if (getCard(h.f).rendered) renderCard(h.f);
   revealLine(h.f, h.hi, h.li, false);
-  $("#search-hits").textContent = `${HCUR + 1}/${HITLIST.length}`;
+  showHits();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -3304,21 +3572,30 @@ rail.addEventListener("mouseleave", hideTip);
 // Tooltips
 
 const tip = $("#tip");
-function showTip(html, x, y) {
+let tipGone = 0;  // when the last one went
+// The first one comes in; one that follows another at once is just there.
+function drawTip(html, isHint = false) {
+  raise(tip);
   tip.innerHTML = html;
-  tip.classList.remove("hint");
+  if (tip.hidden) tip.classList.toggle("warm", Date.now() - tipGone < 600);
+  tip.classList.toggle("hint", isHint);
   tip.hidden = false;
+}
+function showTip(html, x, y) {
+  drawTip(html);
   const w = tip.offsetWidth, h = tip.offsetHeight;
   tip.style.left = clamp(x, 8, window.innerWidth - w - 8) + "px";
   tip.style.top = (y + h > window.innerHeight - 8 ? y - h - 24 : y) + "px";
 }
-function hideTip() { tip.hidden = true; }
+function hideTip() {
+  if (tip.hidden) return;
+  tip.hidden = true;
+  tipGone = Date.now();
+}
 // Beside an element rather than at the pointer, so a card stays put while the pointer moves over its row.
 function showTipBeside(html, el) {
   const r = el.getBoundingClientRect();
-  tip.innerHTML = html;
-  tip.classList.remove("hint");
-  tip.hidden = false;
+  drawTip(html);
   const w = tip.offsetWidth, h = tip.offsetHeight;
   if (r.right + 10 + w <= window.innerWidth - 8) {
     tip.style.left = r.right + 10 + "px";
@@ -3331,7 +3608,7 @@ function showTipBeside(html, el) {
 
 // Titles show as tooltips of our own, under their control: soon after the pointer stops, and at once while it moves on
 // to the next control, where the browser's wait a second or so each time. While one shows, its title is set aside so
-// the browser's doesn't show as well. A shortcut at its end, as in "(f)" or "(N, Shift+n)", shows as keys. Rows in the
+// the browser's doesn't show as well. A shortcut at its end, as in "(f)" or "([ and ])", shows as keys. Rows in the
 // file list and the paths of cards keep the browser's: the pointer passes over them all the time.
 const hint = {el: null, timer: 0, shown: false, warm: 0};
 const HINT_SKIP = ".tr, .fh .path, #rail";
@@ -3340,7 +3617,7 @@ function hintTarget(t) {
   return el && !el.closest(HINT_SKIP) ? el : null;
 }
 function hintHTML(text) {
-  const keys = text.match(/\s*\(((?:[^\s(),]{1,9}(?:, | and )?)+)\)$/);
+  const keys = text.match(/\s*\(([^\s(),]+(?:(?:, | and )[^\s(),]+)*)\)$/);
   const body = keys ? text.slice(0, keys.index) : text;
   return `<span class="hint-text">${esc(body)}</span>` +
     (keys ? `<span class="hint-keys">${keys[1].split(/, | and /).map(k => `<kbd>${esc(k)}</kbd>`).join("")}</span>` : "");
@@ -3348,9 +3625,7 @@ function hintHTML(text) {
 function showHint(el) {
   if (hint.el !== el || !el.isConnected || !el.dataset.title) return;
   const r = el.getBoundingClientRect();
-  tip.innerHTML = hintHTML(el.dataset.title);
-  tip.classList.add("hint");
-  tip.hidden = false;
+  drawTip(hintHTML(el.dataset.title), true);
   const w = tip.offsetWidth, h = tip.offsetHeight;
   tip.style.left = clamp(r.left + r.width / 2 - w / 2, 8, window.innerWidth - w - 8) + "px";
   tip.style.top = (r.bottom + 6 + h <= window.innerHeight - 8 ? r.bottom + 6 : Math.max(8, r.top - h - 6)) + "px";
@@ -3388,6 +3663,7 @@ for (const type of ["pointerdown", "keydown", "wheel"]) {
   document.addEventListener(type, () => { clearTimeout(hint.timer); if (hint.shown) { hideTip(); hint.shown = false; } }, {capture: true, passive: true});
 }
 window.addEventListener("blur", leaveHint);
+document.addEventListener("close", leaveHint, true);  // a dialog's: it takes the tooltip with it
 
 // What each commit did in this change: the files it touched, and the added lines that are still its own.
 let COMMIT_STATS = null;
@@ -3417,7 +3693,7 @@ function commitTip(k, hint) {
   const body = (c.body || "").trim();
   return `<div class="ct"><div class="ct-h"><span class="num">${k + 1}</span><b>${esc(c.subj)}</b></div>` +
     `<div class="ct-m"><code>${esc(c.short)}</code>${c.author ? " · " + esc(c.author) : ""}${date}</div>` +
-    (body ? `<div class="ct-b md">${renderMarkdown(body)}</div>` : "") +
+    (body ? `<div class="ct-b md">${commitWords(body)}</div>` : "") +
     `<div class="ct-s">${plural(st.files, "file")}${st.lines ? ` · +${fmt(st.lines)} ${st.lines === 1 ? "line" : "lines"}` : ""}</div>` +
     (hint ? `<div class="ct-k">${hint}</div>` : "") + `</div>`;
 }
@@ -3425,18 +3701,33 @@ function commitTip(k, hint) {
 function lineTip(f, l) {
   const parts = [];
   const head = l.s == null ? "Not scored" : `<span class="sc-big">${l.s}</span>`;
-  const src = [];
-  if (l.a != null) src.push(`AI ${l.a}`);
-  if (l.h != null) src.push(`heuristics ${l.h}`);
-  parts.push(`<div>${head} ${src.length ? `<span class="rs">· ${src.join(" · ")}</span>` : ""}</div>`);
-  if (inLens(f, l)) parts.push(`<div class="why">◆ ${esc(LENS.name)}${lensNote(f, l) ? ": " + esc(lensNote(f, l)) : ""}</div>`);
+  // The two scores behind it, where there are two.
+  parts.push(`<div>${head}${l.a != null && l.h != null ? ` <span class="says">AI ${l.a} · heuristics ${l.h}</span>` : ""}</div>`);
+  if (inLens(f, l)) parts.push(`<div class="why">${DOT} ${esc(LENS.name)}${lensNote(f, l) ? ": " + esc(lensNote(f, l)) : ""}</div>`);
   if (l.why) parts.push(`<div class="why">${esc(l.why)}</div>`);
-  if (l.rs && l.rs.length) parts.push(`<div class="rs">${l.rs.map(r => esc(REASONS[r])).join(" · ")}</div>`);
-  if (l.c != null && COMMITS[l.c]) parts.push(`<div class="cm">${esc(COMMITS[l.c].short)} ${esc(COMMITS[l.c].subj)}</div>`);
+  if (l.rs && l.rs.length) parts.push(`<div class="says">${esc(cap(l.rs.map(r => REASONS[r]).join(" · ")))}</div>`);
+  if (l.c != null && COMMITS[l.c]) parts.push(`<div class="says"><code>${esc(COMMITS[l.c].short)}</code> ${esc(COMMITS[l.c].subj)}</div>`);
   return parts.join("");
 }
 
+// Scrolling and drawing again put other things under a pointer at rest. That asks for nothing, so it shows no tooltip
+// until the pointer moves.
+let pointerAt = null, slid = false;
+function pointerMoved(e) {
+  const at = `${e.screenX} ${e.screenY}`, moved = at !== pointerAt;
+  pointerAt = at;
+  return moved;
+}
+document.addEventListener("mousemove", e => { if (pointerMoved(e) && slid) { slid = false; tipAt(e); } }, {passive: true});
 document.addEventListener("mouseover", e => {
+  // The very first can be the page opening under the pointer. If a move brought it here, that comes right after.
+  if (pointerAt == null) { slid = true; pointerAt = ""; return; }
+  slid = !pointerMoved(e);
+  if (!slid) { tipAt(e); return; }
+  leaveHint();
+  if (!e.target.closest?.("#rail")) hideTip();
+});
+function tipAt(e) {
   const t = e.target;
   if (!(t instanceof Element)) return;
   const cell = t.closest(".im[data-k], .sc[data-k]");
@@ -3462,7 +3753,7 @@ document.addEventListener("mouseover", e => {
   if (titled) { hoverHint(titled); return; }
   leaveHint();
   if (!t.closest("#rail")) hideTip();
-});
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Notes
@@ -3476,16 +3767,44 @@ function lineForNote(f, nk) {
   return null;
 }
 
+// The text of a line, as a note keeps it. Null when the page doesn't have it.
 function noteText(f, nk) {
-  const l = lineForNote(f, nk);
-  if (l) return l.x;
-  const lines = contentLines(f);
-  return nk[0] === "n" && lines ? (lines[+nk.slice(1) - 1] || "") : "";
+  const l = lineForNote(f, nk), lines = contentLines(f);
+  const text = l ? l.x : nk[0] === "n" && lines ? lines[+nk.slice(1) - 1] || "" : null;
+  return text == null ? null : text.trim().slice(0, 200);
+}
+const lineChanged = (f, nk, note) => { const now = noteText(f, nk); return !!note.line && now != null && now !== note.line; };
+const noteWhere = (nk, note) => (nk[0] === "o" ? "old " : "") + (note.from ? `lines ${note.from}–${note.to}` : `line ${nk.slice(1)}`);
+
+// New commits move lines. A note goes with its line where that's elsewhere in the file now, as a thread does. When it
+// isn't, or there are more like it, the note stays and says that its line changed.
+function followLines() {
+  let moved = false;
+  for (const [path, notes] of Object.entries(NOTES)) {
+    const f = BY_PATH.get(path), kept = {};
+    if (!f || !Object.entries(notes).some(([nk, note]) => lineChanged(f, nk, note))) continue;
+    const put = (nk, note) => { kept[nk] = kept[nk] ? {...kept[nk], text: `${kept[nk].text}\n\n${note.text}`} : note; };
+    for (const [nk, note] of Object.entries(notes)) {
+      const at = lineChanged(f, nk, note) ? linesLike(f, nk[0], note.line) : [], by = at.length === 1 ? at[0] - nk.slice(1) : 0;
+      put(by ? nk[0] + at[0] : nk, by && note.from ? {...note, from: note.from + by, to: note.to + by} : note);
+      moved = moved || !!by;
+    }
+    NOTES[path] = kept;
+  }
+  if (moved) store.set(KEY + ":notes", NOTES);  // not as a change of the reader's: every browser moves them alike
 }
 
-function commitNote(f, nk, text, by) {
+// The numbers of the lines with this text, in the old or the new file as far as the page has it.
+function linesLike(f, side, text) {
+  const at = new Set(), like = x => x.trim().slice(0, 200) === text;
+  if (side === "n") (contentLines(f) || []).forEach((x, i) => { if (like(x)) at.add(i + 1); });
+  for (const h of f.hunks) for (const l of h.lines) if ((l.t === 2) === (side === "o") && like(l.x)) at.add(side === "o" ? l.o : l.n);
+  return [...at];
+}
+
+function commitNote(f, nk, text, by, span) {
   const notes = NOTES[f.path] || (NOTES[f.path] = {});
-  if (text.trim()) notes[nk] = Object.assign({text: text.trim(), line: noteText(f, nk).trim().slice(0, 200), ts: Date.now()}, by ? {by} : {});
+  if (text.trim()) notes[nk] = Object.assign({text: text.trim(), line: noteText(f, nk) || "", ts: Date.now()}, by ? {by} : {}, span);
   else delete notes[nk];
   if (!Object.keys(notes).length) delete NOTES[f.path];
   saveNotes();
@@ -3493,19 +3812,46 @@ function commitNote(f, nk, text, by) {
   if (!$("#notes-drawer").hidden) renderNotes();
 }
 
+// A box about several lines goes under the last of them, so it doesn't part them. It's drawn with the line that keeps it, and
+// stays there where the last one doesn't show.
+function seatBoxes(f, inner) {
+  for (const box of $$(".note[data-nk]", inner)) {
+    const {nk} = box.dataset, to = box.matches(".composer") ? EDITING?.range?.[2] : noteOf(f, nk)?.to;
+    if (!to || to <= +nk.slice(1)) continue;
+    const [l] = rowsAt(f, to, to, nk[0] === "o" ? "old" : "new");
+    let at = $(`.ln[data-nk="${l ? noteKey(l) : nk[0] + to}"]`, inner)?.closest(".r, .r2");
+    if (!at) continue;
+    while (at.nextElementSibling?.matches(".lnote, .fw-inline")) at = at.nextElementSibling;
+    at.after(box);
+  }
+}
+
 function openNote(f, nk) {
+  const top = () => $(`.ln[data-nk="${nk}"]`, getCard(f).inner)?.getBoundingClientRect().top, at = top();
   // Opening another note keeps what was written in the first one.
   const pf = leaveEditing();
   if (pf && pf !== f) renderCard(pf);
-  EDITING = {fi: f.i, nk};
+  const had = noteOf(f, nk);
+  EDITING = {fi: f.i, nk, range: had && had.from ? [nk[0], had.from, had.to] : undefined};
   renderCard(f);
+  // The line stays under the pointer, though a composer above it has gone, and what's written under it is in view.
+  measureCards();
+  if (at != null) mainEl.scrollTop += top() - at;
   focusComposer(f);
+  $(".note.composer", getCard(f).inner)?.scrollIntoView({block: "nearest"});
+}
+
+// Keeps what was written at a line, or at a range of them, as its note. One that's as it was stays as it is, also in
+// who wrote it.
+function keepNote(f, E, text) {
+  const had = noteOf(f, E.nk) || {text: ""}, [, from, to] = E.range || [], span = from < to ? {from, to} : {};
+  if (text.trim() !== had.text || span.from !== had.from || span.to !== had.to) commitNote(f, E.nk, text, null, span);
 }
 
 function closeNote(f, text) {
-  const nk = EDITING && EDITING.nk;
+  const E = EDITING;
   EDITING = null;
-  if (text != null && nk) commitNote(f, nk, text);
+  if (text != null && E && E.nk) keepNote(f, E, text);
   renderCard(f);
 }
 
@@ -3513,7 +3859,7 @@ function deleteNote(f, nk) {
   const notes = NOTES[f.path];
   if (notes) { delete notes[nk]; if (!Object.keys(notes).length) delete NOTES[f.path]; }
   saveNotes();
-  EDITING = null;
+  if (EDITING && EDITING.fi === f.i && EDITING.nk === nk) EDITING = null;
   renderNotesCount();
   if (!$("#notes-drawer").hidden) renderNotes();
   renderCard(f);
@@ -3536,16 +3882,18 @@ function renderNotesCount() {
 
 function renderNotes() {
   const notes = allNotes();
+  for (const id of ["#notes-copy", "#notes-save"]) $(id).hidden = !notes.length;
   if (!notes.length) {
-    $("#notes-list").innerHTML = `<p class="muted">No notes yet. Click a line number in the diff to write one; notes stay in this browser.</p>`;
+    $("#notes-list").innerHTML = `<p class="muted">No notes yet. Click a line number in the diff to write one. Notes are for you: they aren't posted.</p>`;
     return;
   }
   let html = "", last = null;
   for (const n of notes) {
     if (n.path !== last) { html += `<div class="nl-file">${pathHTML(n.path)}${n.f ? "" : ' <span class="muted">(not in this change any more)</span>'}</div>`; last = n.path; }
-    html += `<div class="nl-item" data-path="${esc(n.path)}" data-nk="${n.nk}"><code>${n.nk[0] === "o" ? "−" : ""}L${n.num}  ${esc(n.note.line || "")}</code><div class="tx">${esc(n.note.text)}</div></div>`;
+    html += `<div class="nl-item" role="button" tabindex="0" data-path="${esc(n.path)}" data-nk="${n.nk}"><div class="tl-head"><span class="tl-where">${cap(noteWhere(n.nk, n.note))}</span>` +
+      `${n.note.line ? `<code>${esc(n.note.line)}</code>` : ""}</div><div class="tx">${ticked(n.note.text)}</div></div>`;
   }
-  $("#notes-list").innerHTML = html;
+  redraw($("#notes-list"), html);
 }
 
 function notesMarkdown() {
@@ -3554,8 +3902,7 @@ function notesMarkdown() {
   let last = null;
   for (const n of notes) {
     if (n.path !== last) { lines.push(`## ${n.path}`, ""); last = n.path; }
-    const where = n.nk[0] === "o" ? `old line ${n.num}` : `line ${n.num}`;
-    lines.push(`- **${where}**${n.note.line ? ` \`${n.note.line.replace(/`/g, "'")}\`` : ""}`);
+    lines.push(`- **${noteWhere(n.nk, n.note)}**${n.note.line ? ` \`${n.note.line.replace(/`/g, "'")}\`` : ""}`);
     for (const t of n.note.text.split("\n")) lines.push(`  ${t}`);
   }
   return lines.join("\n") + "\n";
@@ -3570,8 +3917,15 @@ function notesMarkdown() {
 const THREADS = new Map();   // id -> thread, as the server sent it
 let THREAD_AT = null;        // path -> Map(row key -> [threads]), made again after a change
 let DRAWN_THREADS = null;    // while a body is drawn: the threads its rows showed
-const KEEP_OPEN = new Set(); // the details the reader opened in threads, kept open when a thread is drawn again
+const KEEP_OPEN = new Map(); // the details in threads by their key: whether the reader has them open, for when a thread is drawn again
 const FOLDED_THREADS = new Set(store.get(KEY + ":folded-threads", []));
+// What the reader wrote in a thread, in the summary of their review or in the chat, and hasn't sent. It waits there
+// while they are elsewhere, and when the page loads again.
+const PARKED = new Map(store.get(KEY + ":parked", []));
+function park(key, text) {
+  if (text && text.trim()) PARKED.set(key, text); else PARKED.delete(key);
+  store.set(KEY + ":parked", [...PARKED]);
+}
 // Resolved threads start folded, as GitHub shows them; these are the ones the reader opened.
 const OPENED_THREADS = new Set(store.get(KEY + ":opened-threads", []));
 const RUN_STATES = {queued: ["wait", "Queued"], running: ["wait", "Running"], passed: ["ok", "Passed"],
@@ -3691,34 +4045,14 @@ function statusBadges(t) {
 // The conversation on the pull request as a whole, and the entry that opens it: the pull request's description.
 const isConversation = t => !!(t.github && t.github.id === "conversation");
 const describes = e => !!(e.github && e.github.kind === "description");
-// What the reader folded or opened is kept by the thread's id. The conversation's changes with each server, so it goes by name.
-const foldId = t => isConversation(t) ? "conversation" : t.id;
-const isFolded = t => (FOLDED_THREADS.has(foldId(t)) || (t.status && t.status.resolved && !OPENED_THREADS.has(foldId(t)))) &&
+// What the reader folded, opened or wrote in is kept by the thread's id. Each server gives GitHub's threads and
+// comments ids of its own, so those go by the ones they have on GitHub, and the conversation by its name.
+const lastingId = x => x.github ? x.github.id : x.id;
+const isFolded = t => (FOLDED_THREADS.has(lastingId(t)) || (t.status && t.status.resolved && !OPENED_THREADS.has(lastingId(t)))) &&
   !(EDITING && EDITING.thread === t.id);
 function setFolded(t, folded) {
-  (folded ? FOLDED_THREADS : OPENED_THREADS).add(foldId(t));
-  (folded ? OPENED_THREADS : FOLDED_THREADS).delete(foldId(t));
-}
-
-// GitHub's comments carry HTML that GitHub draws, such as a bot's <details> and <picture> icons: keep their words, and
-// the pictures that people attached. Code keeps its tags.
-const ATTACHED = /^https:\/\/(?:github\.com\/(?:user-attachments|[\w.-]+\/[\w.-]+)\/assets\/|(?:private-)?user-images\.githubusercontent\.com\/)/;
-function attachedPicture(tag) {
-  const attr = name => (new RegExp(`\\s${name}="([^"]*)"`, "i").exec(tag) || [])[1] || "";
-  return ATTACHED.test(attr("src")) ? `![${attr("alt").replace(/[[\]]/g, "")}](${attr("src")})` : "";
-}
-function ghText(s) {
-  const words = text => text.replace(/<picture[\s\S]*?<\/picture>/gi, "").replace(/<img[^>]*>/gi, attachedPicture)
-    .replace(/<br\s*\/?>/gi, "\n").replace(/<\/?(?:details|summary|sub|sup|strong|b|em|i|p|div|span|code|kbd|a|ul|ol|li|table|thead|tbody|tr|td|th|h[1-6])\b[^>]*>/gi, "");
-  return String(s || "").replace(/<!--[\s\S]*?-->/g, "").split(/(^ *```[\s\S]*?^ *```|`[^`\n]+`)/m)
-    .map((part, i) => i % 2 ? part : words(part)).join("");
-}
-// On one line of plain text, a link or a picture is its words, a heading ends in a colon, and lists and code go without
-// their marks. What a comment quotes is left out, unless it's all there is.
-function ghLine(s, n) {
-  const text = ghText(s), own = text.replace(/^ *>.*$/gm, "");
-  return clip((own.trim() ? own : text).replace(/^ *#{1,6} +(.*?)[\s:]*$/gm, "$1:").replace(/^\s*[-*+>] /gm, "").replace(/!?\[([^\]]*)\]\([^)\s]*\)/g, (m, words) => words || "Picture")
-    .replace(/\*\*|`/g, ""), n);
+  (folded ? FOLDED_THREADS : OPENED_THREADS).add(lastingId(t));
+  (folded ? OPENED_THREADS : FOLDED_THREADS).delete(lastingId(t));
 }
 
 function threadHTML(f, t, away) {
@@ -3730,18 +4064,27 @@ function threadHTML(f, t, away) {
     (where ? `<span class="th-where">${esc(where)}</span>` : "") + (isConversation(t) ? readFrom(GH) : "") + statusBadges(t) +
     `<span class="th-acts">${isConversation(t) && GH && canTalk() && META.pr ? actBtn("refresh", "Read GitHub again") : ""}` +
     actBtn("fold", folded ? "Show" : "Hide") +
-    (!t.github && canTalk() ? actBtn("delete-thread", "Delete", null, "Delete the thread: its questions, answers, experiments and draft") : "") +
+    // Discarding the draft of a thread that is nothing else does the same.
+    (!t.github && canTalk() && (t.entries.length || !t.draft) ? actBtn("delete-thread", "Delete", null, "Delete the thread: its questions, answers, experiments and draft") : "") +
     `</span></div>`;
   if (folded) {
     const last = [...t.entries].reverse().find(e => e.body || e.experiment);
     if (last) html += `<div class="th-sum">${last.author || last.kind !== "comment" ? `<b>${esc(entryWho(last))}</b> ` : ""}` +
-      `${esc(last.body ? ghLine(last.body, 160) : clip(last.experiment.name || last.experiment.command, 160))}</div>`;
+      `${esc(last.body ? clip(githubLine(last.body), 160) : clip(last.experiment.name || last.experiment.command, 160))}</div>`;
     return html + `</div>`;
   }
   // A thread away from its lines shows the code it was about, as GitHub kept it or as the reader started it.
-  const was = away && t.code && (st.outdated || (t.github && t.github.outdated)) ? `<pre class="th-code">${esc(t.code)}</pre>` : "";
+  const was = away && t.code && (st.outdated || (t.github && t.github.outdated)) ? codeBefore(t) : "";
   html += `<div class="th-body">${was}${t.entries.map(e => entryHTML(f, t, e)).join("")}${draftHTML(f, t)}${threadFoot(f, t)}</div>`;
   return html + `</div>`;
+}
+
+// GitHub keeps the change from the start of its hunk to the lines commented on, so the end of it is what shows.
+function codeBefore(t) {
+  const lines = t.code.split("\n"), about = clamp(t.start ? t.line - t.start + 3 : 4, 4, 20);
+  if (!lines[0].startsWith("@@ ")) return `<pre class="th-code">${esc(t.code)}</pre>`;
+  const from = lines.length - about > 4 ? lines.length - about : 1, rows = (a, b) => `<pre>${colourCode(lines.slice(a, b), "diff")}</pre>`;
+  return `<div class="th-code">${from > 1 ? keepDetails("code:" + t.id, plural(from - 1, "line") + " above", rows(1, from)) : ""}${rows(from)}</div>`;
 }
 
 function entryWho(e) {
@@ -3771,27 +4114,28 @@ function roleTag(login) {
 }
 
 const OUT = uiIcon('<path d="M6 3.5H3.5v9h9V10M9 2.5h4.5V7M13.5 2.5 7 9"/>');  // opens on another site
+const TALK = uiIcon('<path d="M2 2.5h12v8H7L3 14v-3.5H2zM5 5.5h6M5 8h3"/>');
 const entryBox = (cls, id, mark, head, body) =>
   `<div class="en ${cls}" data-entry="${esc(id)}">${mark}<div class="en-main"><div class="en-head">${head}</div>${body}</div></div>`;
 
 function entryHTML(f, t, e) {
   const when = stamp(e.at);
   if (e.kind === "comment") {
-    const opens = describes(e), body = ghText(e.body);
+    const opens = describes(e);
     // A commit's message, for a change that isn't a pull request: the top bar says whose it is.
-    if (opens && !e.author) return `<div class="en opens words"><div class="en-main"><div class="md">${renderMarkdown(e.body)}</div>${actBtn("more", "Show all")}</div></div>`;
+    if (opens && !e.author) return `<div class="en opens words"><div class="en-main"><div class="md">${commitWords(e.body)}</div>${actBtn("more", "Show all")}</div></div>`;
     // An approval without words is a row of its own, with nothing to ask about or to answer.
-    const said = !!body.trim(), filed = opens ? filedUnder() : "", acts = said && canTalk() && THREADS.has(t.id) ?
+    const said = !!githubLine(e.body), filed = opens ? filedUnder() : "", acts = said && canTalk() && THREADS.has(t.id) ?
       [actBtn("ask", "Ask AI", e.id, opens ? "Ask the agent about the description: does the change do what it says?" : "Ask the agent about this comment: is it right?"),
         actBtn("reply", "Reply", e.id)] : [];
     if (e.github && e.github.url) acts.push(`<a class="link out" href="${esc(onGitHub(e.github.url))}" target="_blank" rel="noopener">GitHub${OUT}</a>`);
-    return entryBox("comment" + (opens ? " opens" : "") + (said || filed ? "" : " brief") + (e.github && e.github.outdated ? " outdated" : ""), e.id, avatar(e.author),
+    return entryBox("comment" + (opens ? " opens" : "") + (said || filed || opens ? "" : " brief") + (e.github && e.github.outdated ? " outdated" : ""), e.id, avatar(e.author),
       `<b>${esc("@" + e.author)}</b>${opens ? `<span>opened this pull request</span>` : roleTag(e.author)}${when}${e.github && e.github.outdated ? `<span class="muted">· on an older version</span>` : ""}` +
       (e.github && e.github.review === "APPROVED" ? `<span class="tb ok">Approved</span>` : "") +
       (e.github && e.github.review === "CHANGES_REQUESTED" ? `<span class="tb bad">Requested changes</span>` : "") +
       (e.github && e.github.review === "PENDING" ? `<span class="tb draft" title="Your pending review on GitHub: only you see it until you submit it">Pending on GitHub</span>` : "") +
       `<span class="en-acts">${acts.join("")}</span>`,
-      filed + (!said ? "" : `<div class="md">${suggestedHTML(f, t, body)}</div>` + (opens ? actBtn("more", "Show all") : "")));
+      filed + (said ? `<div class="md">${suggestedHTML(f, t, e.body)}</div>` + (opens ? actBtn("more", "Show all") : "") : opens ? `<div class="muted">No description</div>` : ""));
   }
   if (e.kind === "ask") {
     const about = e.about ? t.entries.find(x => x.id === e.about) : null;
@@ -3815,6 +4159,7 @@ function entryHTML(f, t, e) {
 function waitingText() {
   const status = CHAT.status.agent;
   if (!canTalk()) return "Not sent: the page's server has stopped.";
+  if (status === "joining") return "The agent gets this when it joins the chat.";
   return status === "none" || status === "away" ? "No agent is listening yet. It gets this when one checks the chat; c shows how to bring one in."
     : `<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>The agent has it`;
 }
@@ -3830,7 +4175,7 @@ function evidenceHTML(e) {
   const ev = e.evidence || [];
   if (!ev.length) return "";
   return `<ul class="evidence">${ev.map(x => `<li class="ev ${esc(x.kind)}"><span class="evk">${EVIDENCE[x.kind] || esc(x.kind)}</span><span class="evt">` +
-    esc(x.text) + (x.run ? ` ${actBtn("show-run", esc(x.run), x.run, "Show the run")}` : "") +
+    ticked(x.text) + (x.run ? ` ${actBtn("show-run", esc(x.run), x.run, "Show the run")}` : "") +
     (x.unbacked ? ` <span class="muted" title="The agent said it ran this, but no run of this thread shows it">(said to be run; no recorded run)</span>` : "") +
     `</span></li>`).join("")}</ul>`;
 }
@@ -3845,7 +4190,8 @@ function runLabel(r) {
 }
 
 function secondsText(s) {
-  return s == null ? "" : s < 10 ? `${s.toFixed(1)} s` : s < 120 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+  const whole = Math.round(s);
+  return s == null ? "" : s < 10 ? `${s.toFixed(1)} s` : whole < 120 ? `${whole} s` : `${Math.floor(whole / 60)} min ${whole % 60} s`;
 }
 
 function runOutcome(r, observation = false) {
@@ -3856,8 +4202,8 @@ function runOutcome(r, observation = false) {
   return `<span class="rs ${cls}">${label}</span> <span class="muted">${extra}</span>`;
 }
 
-function keepDetails(key, summary, body, cls = "") {
-  return `<details${cls ? ` class="${cls}"` : ""} data-keep="${esc(key)}"${KEEP_OPEN.has(key) ? " open" : ""}><summary>${summary}</summary>${body}</details>`;
+function keepDetails(key, summary, body, cls = "", open = false) {
+  return `<details${cls ? ` class="${cls}"` : ""} data-keep="${esc(key)}"${KEEP_OPEN.get(key) ?? open ? " open" : ""}><summary>${summary}</summary>${body}</details>`;
 }
 
 function caseValue(value, kind) {
@@ -3867,7 +4213,7 @@ function caseValue(value, kind) {
 function caseHTML(c, key) {
   return (c.output || c.outputType ? `<div><span class="muted">output</span> <code>${caseValue(c.output, c.outputType)}</code></div>` : "") +
     (c.error ? `<div class="err"><span class="muted">error</span> <code>${esc(c.error.split("\n")[0])}</code></div>` : "") +
-    (c.trace ? keepDetails(key, "trace", `<pre>${esc(c.trace)}</pre>`) : "") +
+    (c.trace ? keepDetails(key, "Trace", `<pre>${esc(c.trace)}</pre>`) : "") +
     (!c.output && !c.outputType && !c.error ? `<span class="muted">nothing returned</span>` : "");
 }
 
@@ -3931,7 +4277,7 @@ function experimentHTML(t, e, when) {
   const files = Object.entries(x.files || {}).map(([p, text]) => keepDetails(`${k}:f:${p}`, `<code>${esc(p)}</code>`, `<pre>${esc(text)}</pre>`)).join("");
   const sandbox = (runs.find(r => r.sandbox) || {}).sandbox;
   const how = `<div class="xp-cmd"><code>${esc(x.command)}</code></div>${files}` +
-    `<div class="muted small">${esc(sandbox || "")}${x.network ? " Network was on." : ""}${x.timeout ? ` Up to ${secondsText(x.timeout)} a run.` : ""}</div>`;
+    `<div class="muted small">${sandbox ? esc(sandbox.replace(/\.$/, "")) + "." : ""}${x.network ? " Network was on." : ""}${x.timeout ? ` Up to ${secondsText(x.timeout)} a run.` : ""}</div>`;
   const earlier = older.length ? keepDetails(`${k}:older`, `${plural(new Set(older.map(r => r.attempt)).size, "earlier attempt")}`,
     `<ul class="xp-older">${older.map(r => `<li>Attempt ${r.attempt} · ${runLabel(r)} · ${runOutcome(r)}</li>`).join("")}</ul>`) : "";
   return `<div class="en experiment" data-entry="${esc(e.id)}">${x.probe ? avatar(me()) : avatar(null, true)}<div class="en-main xp-card"><div class="en-head"><b>${x.probe ? "Comparison" : "Experiment"}</b>` +
@@ -3939,24 +4285,24 @@ function experimentHTML(t, e, when) {
     (x.attempt > 1 ? `<span class="muted">attempt ${x.attempt}</span>` : "") + when +
     `<span class="en-acts">${acts.join("")}</span></div>` +
     `<div class="xp-wrap"><table class="xp">${table}</table></div>` +
-    ((x.assumptions || []).length ? `<ul class="evidence">${x.assumptions.map(a => `<li class="ev assumed"><span class="evk">Assumed</span><span class="evt">${esc(a)}</span></li>`).join("")}</ul>` : "") +
+    [...new Set(runs.map(r => r.note).filter(Boolean))].map(n => `<div class="muted small">${ticked(n)}</div>`).join("") +
+    ((x.assumptions || []).length ? `<ul class="evidence">${x.assumptions.map(a => `<li class="ev assumed"><span class="evk">Assumed</span><span class="evt">${ticked(a)}</span></li>`).join("")}</ul>` : "") +
     keepDetails(`${k}:how`, "How it ran", how, "xp-how") + (output ? keepDetails(`${k}:out`, "Output", output, "xp-out") : "") + earlier + `</div></div>`;
 }
 
-// A comment's ```suggestion block shows as GitHub shows it: the lines it replaces, and what it proposes instead.
+// GitHub's text, with a ```suggestion block as GitHub shows it: the lines it replaces, and what it proposes instead.
 function suggestedHTML(f, t, body) {
-  const parts = String(body || "").split(/^```suggestion[^\n]*\n([\s\S]*?)^```[ \t]*$/m);
-  return parts.map((p, i) => {
-    if (i % 2 === 0) return renderMarkdown(p, true);
-    const from = t.start || t.line, to = t.line;
+  return githubWords(body, (kind, added) => {
+    if (kind !== "suggestion") return "";
+    const from = t.start || t.line, to = t.line, past = t.status && t.status.outdated;
     const content = f && t.side !== "old" && t.line ? contentLines(f) : null;
-    const old = !f || !t.line || t.side === "old" ? [] : content ? content.slice(from - 1, to).map(s => s.replace(/\r$/, ""))
-      : rowsAt(f, from, to, "new").map(l => l.x);
-    const added = p.replace(/\n$/, "").split("\n");
+    // An outdated one replaces lines that have changed since: they're the last of the ones GitHub kept with it.
+    const old = !t.line || t.side === "old" ? [] : past ? (t.github && t.code || "").split("\n").filter(l => /^[ +]/.test(l)).slice(from - to - 1).map(l => l.slice(1))
+      : !f ? [] : content ? content.slice(from - 1, to).map(s => s.replace(/\r$/, "")) : rowsAt(f, from, to, "new").map(l => l.x);
     return `<div class="sugg"><div class="sugg-h">Suggested change</div>` +
       old.map(l => `<div class="sg-d"><span>−</span>${esc(l)}</div>`).join("") +
       added.map(l => `<div class="sg-a"><span>+</span>${esc(l)}</div>`).join("") + `</div>`;
-  }).join("");
+  });
 }
 
 function draftHTML(f, t) {
@@ -3966,14 +4312,14 @@ function draftHTML(f, t) {
   return `<div class="en draft">${d.by === "agent" ? avatar(null, true) : avatar(me())}<div class="en-main th-draft">` +
     `<div class="en-head"><b>${what}</b><span class="muted">draft by ${d.by === "agent" ? "the agent" : "you"}` +
     `${d.resolve ? ", resolves the thread" : ""}</span><span class="en-acts">` +
-    (canTalk() ? actBtn("edit-draft", "Edit") : "") + actBtn("copy-draft", "Copy") + (canTalk() ? actBtn("discard", "Discard") : "") +
+    (canTalk() ? actBtn("edit-draft", PARKED.has(lastingId(t) + ":draft") ? "Go on editing…" : "Edit") : "") + actBtn("copy-draft", "Copy") + (canTalk() ? actBtn("discard", "Discard") : "") +
     `</span></div><div class="md">${suggestedHTML(f, t, d.body)}</div></div></div>`;
 }
 
 function threadFoot(f, t) {
   if (EDITING && EDITING.thread === t.id) return composerHTML(f, null, null);
   if (!canTalk() || !THREADS.has(t.id)) return "";
-  return `<div class="th-foot">${actBtn("compose", t.github ? "Reply or ask…" : "Ask or comment…")}</div>`;
+  return `<div class="th-foot">${actBtn("compose", PARKED.has(lastingId(t)) ? "Go on writing…" : t.github ? "Reply or ask…" : "Ask or comment…")}</div>`;
 }
 
 function rangeLabel(E) {
@@ -3993,10 +4339,10 @@ function composerHTML(f, nk, note) {
   const head = about ? `About ${aboutWhat(about)} <button class="icon-btn" data-cmp="unabout" title="Ask about the lines instead" ` +
       `aria-label="Ask about the lines instead">${uiIcon('<path d="m4 4 8 8M12 4l-8 8"/>')}</button>`
     : E.editDraft ? (t && t.github ? "Your reply for GitHub" : "Your comment for GitHub")
-    : t ? (t.github ? "Reply in the thread, or ask the agent" : "Ask the agent, or comment")
-    : esc(rangeLabel(E)) + (talk ? `<span class="muted">· Shift-click another line number for a range</span>` : "");
+    : t ? ""  // the thread above it says where it goes
+    : `<b>${esc(rangeLabel(E))}</b><span class="muted">Shift-click another line number for a range</span>`;
   const placeholder = about ? "Ask about it: is it right? What would break?" : E.editDraft ? "What to post"
-    : t ? "Reply, or ask the agent…" : talk ? "Write a note or a comment, or ask the agent about these lines…" : "What should change, or what to ask?";
+    : t ? (t.github ? "Reply in the thread, or ask the agent…" : "Ask the agent, or comment…") : talk ? "Write a note or a comment, or ask the agent about these lines…" : "What should change, or what to ask?";
   const draftLabel = t && t.github ? "Reply" : "Comment";
   const btn = (cmd, label, primary, title) => `<button class="btn${primary ? " primary" : ""}" data-cmp="${cmd}"` +
     (title ? ` title="${esc(title)}"` : "") + `>${label}</button>`;
@@ -4005,7 +4351,7 @@ function composerHTML(f, nk, note) {
   let keep = "", ask = "";
   if (E.editDraft) keep = talk ? btn("draft", "Save draft", true, "Keep it for your review (⌘Enter)") : "";
   else {
-    keep = (!t ? btn("note", "Note", !talk, "A note for yourself, kept in this browser (⌘Enter)") : "") +
+    keep = (!t ? btn("note", "Note", !talk, "A note for yourself, which isn't posted (⌘Enter)") : "") +
       (talk && posting ? btn("draft", draftLabel, false, `A draft for your GitHub review${t ? " (⌘Enter)" : ""}`) : "");
     ask = talk ? btn("write", "Write it for me", false, "The agent writes the comment from your words, as a draft you edit (⌥⌘Enter)") +
       btn("ask", "Ask AI", true, "The agent answers here, and runs code when that settles it (⌘⇧Enter)") : "";
@@ -4014,7 +4360,7 @@ function composerHTML(f, nk, note) {
   const chips = !talk || E.editDraft ? [] : about ? DOUBTS[describes(about) ? "description" : about.kind] || [] : t && isConversation(t) ? [] : WHAT_IFS;
   const hint = talk ? "" : `<div class="muted small cmp-hint">${HOST ? "The page's server has stopped, so the agent can't be asked."
     : "Asking the agent needs the page served with its chat: c shows how."}</div>`;
-  return `<div class="note composer"${nk ? ` data-nk="${nk}"` : ""}><div class="meta">${head}</div>` +
+  return `<div class="note composer"${nk ? ` data-nk="${nk}"` : ""}>${head && `<div class="meta">${head}</div>`}` +
     `<textarea placeholder="${esc(placeholder)}">${esc(text)}</textarea>` +
     (chips.length ? `<div class="cmp-chips">${chips.map(c => `<button class="chip" data-cmp-chip="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : "") +
     `<div class="cmp-foot">${start}<span class="cmp-acts">${keep ? `<span class="cmp-group">${keep}</span>` : ""}` +
@@ -4034,25 +4380,35 @@ function focusComposer(f, end = true) {
   if (!f) ta.closest(".note").scrollIntoView({block: "nearest"});
 }
 
-// Leaves what's being written: a note on a line keeps its words, as before; a reply in a thread is dropped.
-function leaveEditing() {
-  if (!EDITING) return null;
-  if (EDITING.fi == null) { EDITING = null; renderConversation(); return null; }
-  const pf = FILES[EDITING.fi];
-  if (!EDITING.thread) {
-    const c = getCard(pf);
-    const ta = c.rendered && $(".note.composer textarea", c.inner);
-    const text = ta ? ta.value : EDITING.draft;
-    if (text != null && text.trim()) commitNote(pf, EDITING.nk, text);
-  }
-  EDITING = null;
-  return pf;
+// Keeps the words of what's being written, on a line as a note and in a thread until the reader comes back to it. The
+// thread's draft is edited beside what else they write there.
+const parkedAt = E => E.key + (E.editDraft ? ":draft" : "");
+function keepWriting() {
+  const E = EDITING, f = E.fi == null ? null : FILES[E.fi];
+  const ta = $(".note.composer textarea", threadBox(f)), text = ta ? ta.value : E.draft;
+  if (E.thread) park(parkedAt(E), text === E.was ? "" : text);
+  else if (text != null && text.trim()) keepNote(f, E, text);
+  return f;
 }
 
-function openThreadComposer(f, t, about, editDraft, prefill) {
-  const pf = leaveEditing();
-  EDITING = {fi: f ? f.i : null, nk: null, thread: t.id, about: about || null, editDraft: !!editDraft,
-    draft: prefill ?? (editDraft && t.draft ? t.draft.body : undefined)};
+function leaveEditing() {
+  if (!EDITING) return null;
+  const f = keepWriting();
+  EDITING = null;
+  // The box goes at once: one that opens in the same file next would take over its words as the card is drawn again.
+  $(".note.composer", threadBox(f))?.remove();
+  if (!f) renderConversation();
+  return f;
+}
+
+// The composer in a thread, about an entry of it or nothing. It has what the reader left there, or else the draft they
+// edit, and after it what they add.
+function openThreadComposer(f, t, about, editDraft, add) {
+  const pf = leaveEditing(), was = editDraft && t.draft ? t.draft.body : "";
+  EDITING = {fi: f ? f.i : null, nk: null, thread: t.id, key: lastingId(t), about: about ? about.id : null, aboutKey: about && lastingId(about),
+    editDraft: !!editDraft, was};
+  const left = PARKED.get(parkedAt(EDITING)) ?? was;
+  EDITING.draft = [left, left.endsWith(add) ? "" : add].filter(Boolean).join("\n\n");
   setFolded(t, false);
   if (pf && pf !== f) renderCard(pf);
   redrawAt(f);
@@ -4066,8 +4422,13 @@ function pickRange(f, nk) {
   keepDraft(f, getCard(f));
   const a = +E.nk.slice(1), b = +nk.slice(1);
   E.range = [nk[0], Math.min(a, b), Math.max(a, b)];
+  // The line that was clicked stays under the pointer as the box goes under it.
+  const top = () => $(`.ln[data-nk="${nk}"]`, getCard(f).inner)?.getBoundingClientRect().top, at = top();
   renderCard(f);
+  measureCards();
+  if (at != null) mainEl.scrollTop += top() - at;
   focusComposer(f);
+  $(".note.composer", getCard(f).inner)?.scrollIntoView({block: "nearest"});
 }
 
 function anchorOf(f, E) {
@@ -4075,13 +4436,20 @@ function anchorOf(f, E) {
   return {path: f.path, side: side === "o" ? "old" : "new", line: hi, start: lo && lo !== hi ? lo : 0};
 }
 
-async function threadOp(body) {
-  const r = await fetch("/api/thread", {method: "POST", headers: {"Content-Type": "application/json", "X-Lens-Token": HOST.token},
-    body: JSON.stringify(body)});
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
-  return data;
+// The thread that what's written goes to: its own, or the one the reader started at the lines before.
+function threadFor(E, at) {
+  if (E.thread) return THREADS.get(E.thread);
+  return [...THREADS.values()].find(t => !t.github && t.path === at.path && t.side === at.side && t.line === at.line && (t.start || 0) === at.start);
 }
+
+// Asks the page's server, with a body or without. What goes wrong is said in its words, or that it's gone.
+async function reach(path, body) {
+  const r = await fetch(path, {method: body ? "POST" : "GET", headers: {"Content-Type": "application/json", "X-Lens-Token": HOST.token},
+    body: body && JSON.stringify(body)}).catch(() => { throw new Error("the page's server has stopped"); });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+  return r;
+}
+const threadOp = async body => (await reach("/api/thread", body)).json().catch(() => ({}));
 
 async function composeSend(f, box, cmd) {
   const E = EDITING;
@@ -4091,24 +4459,32 @@ async function composeSend(f, box, cmd) {
   if (cmd === "note") { closeNote(f, text); return; }
   if (cmd === "delete") { deleteNote(f, E.nk); return; }
   if (cmd === "cancel") {
-    if (E.thread) { EDITING = null; redrawAt(f); } else closeNote(f, null);
+    if (E.thread) { park(parkedAt(E), ""); EDITING = null; redrawAt(f); } else closeNote(f, null);
     return;
   }
   if (cmd === "unabout") { E.about = null; E.draft = text; redrawAt(f); focusComposer(f); return; }
   if (!text.trim() && !(cmd === "draft" && E.editDraft)) { toast("Write something first"); if (ta) ta.focus(); return; }
+  if (E.sending) return;  // drawn again while it's on its way, with buttons that work
   const body = {op: cmd, text};
   if (E.thread) {
     body.thread = E.thread;
     if (E.about && cmd !== "draft") body.about = E.about;
   } else body.anchor = anchorOf(f, E);
   if (cmd === "ask" || cmd === "write") body.state = chatState();
+  // A thread has one draft: what isn't an edit of it goes after it. It resolves the thread as before.
+  const {draft} = (cmd === "draft" && threadFor(E, body.anchor)) || {};
+  if (draft) Object.assign(body, {resolve: !!draft.resolve}, E.editDraft ? {} : {text: draft.body + "\n\n" + text});
   const buttons = $$("button", box);
   for (const b of buttons) b.disabled = true;
+  E.sending = true;
   try {
     await threadOp(body);
-    if (EDITING === E) { EDITING = null; redrawAt(f); }
+    if (E.thread) park(parkedAt(E), "");
+    if (EDITING === E) EDITING = null;
+    redrawAt(f);
     if (cmd !== "draft") { CHAT.awaiting = true; renderBusy(); }
   } catch (err) {
+    E.sending = false;
     for (const b of buttons) b.disabled = false;
     toast(`Couldn't send it: ${err.message}`);
   }
@@ -4135,7 +4511,9 @@ async function threadAction(f, id, what, entry, el) {
     return;
   }
   if (what === "fold") {
-    setFolded(t, !isFolded(t));
+    const folded = isFolded(t);
+    if (EDITING && EDITING.thread === id) leaveEditing();  // a thread that's written in stays open
+    setFolded(t, !folded);
     store.set(KEY + ":folded-threads", [...FOLDED_THREADS]);
     store.set(KEY + ":opened-threads", [...OPENED_THREADS]);
     convEl._html = null;
@@ -4143,16 +4521,15 @@ async function threadAction(f, id, what, entry, el) {
     return;
   }
   if (what === "compose") { openThreadComposer(f, t, null, false); return; }
-  if (what === "reply") { openThreadComposer(f, t, null, false, t.draft ? t.draft.body : undefined); return; }
+  if (what === "reply" || what === "edit-draft") { openThreadComposer(f, t, null, !!t.draft); return; }
   if (what === "ask") {
     if (!canTalk()) { toast(HOST ? "The page's server has stopped" : "Asking the agent needs the page served with its chat: c shows how"); return; }
-    openThreadComposer(f, t, entry || null, false);
+    openThreadComposer(f, t, t.entries.find(x => x.id === entry), false);
     return;
   }
-  if (what === "edit-draft") { openThreadComposer(f, t, null, true); return; }
   if (what === "use") {
     const e = t.entries.find(x => x.id === entry);
-    openThreadComposer(f, t, null, true, (t.draft ? t.draft.body + "\n\n" : "") + (e ? e.body : ""));
+    openThreadComposer(f, t, null, true, e && e.body);
     return;
   }
   if (what === "copy-draft") { if (t.draft) { copyText(t.draft.body); toast("Copied the draft"); } return; }
@@ -4160,10 +4537,11 @@ async function threadAction(f, id, what, entry, el) {
   const ops = {discard: {op: "draft", text: ""}, delete: {op: "delete", entry}, "delete-thread": {op: "delete"},
     rerun: {op: "rerun", entry}, stop: {op: "stop"}};
   if (!ops[what]) return;
-  if ((what === "delete-thread" || what === "discard") && el.dataset.sure !== "1") {
+  const sure = {discard: "Discard it?", delete: "Delete it?", "delete-thread": "Delete it all?"}[what];
+  if (sure && el.dataset.sure !== "1") {
     const label = el.textContent;
     el.dataset.sure = "1";
-    el.textContent = what === "discard" ? "Discard it?" : "Delete it all?";
+    el.textContent = sure;
     setTimeout(() => { if (el.isConnected) { el.dataset.sure = ""; el.textContent = label; } }, 3000);
     return;
   }
@@ -4172,7 +4550,7 @@ async function threadAction(f, id, what, entry, el) {
     await threadOp(Object.assign({thread: id}, ops[what]));
   } catch (e) {
     el.disabled = false;
-    toast(e.message);
+    toast(reason(e));
   }
 }
 
@@ -4197,13 +4575,22 @@ function redrawThread(f, id) {
   else renderCard(f);
 }
 
+// The thread that the reader writes in is gone, as when its only draft is discarded: they write on at its lines.
+function writeAtLines(t) {
+  const f = t.path && BY_PATH.get(t.path), side = t.side === "old" ? "o" : "n";
+  const ta = f && $(".note.composer textarea", threadBox(f)), text = ta ? ta.value : EDITING.draft;
+  EDITING = f && t.line && text && text.trim() && rowsAt(f, t.line, t.line, t.side).length
+    ? {fi: f.i, nk: side + t.line, range: t.start ? [side, t.start, t.line] : undefined, draft: text} : null;
+}
+
 function onThreadEvent(ev) {
   const t = ev.thread;
   if (!t || !t.id) return;
   const before = THREADS.get(t.id);
   if (ev.deleted) THREADS.delete(t.id); else THREADS.set(t.id, t);
   THREAD_AT = null;
-  if (ev.deleted && EDITING && EDITING.thread === t.id) EDITING = null;
+  if (!t.draft && PARKED.has(lastingId(t) + ":draft")) park(lastingId(t) + ":draft", "");  // posted or discarded
+  if (ev.deleted && EDITING && EDITING.thread === t.id) writeAtLines(t);
   for (const path of new Set([t.path, before && before.path])) {
     const f = path && BY_PATH.get(path);
     if (f) redrawThread(f, t.id);
@@ -4218,7 +4605,13 @@ function setThreads(list) {
   THREADS.clear();
   for (const t of list || []) { THREADS.set(t.id, t); paths.add(t.path); }
   THREAD_AT = null;
-  if (EDITING && EDITING.thread && !THREADS.has(EDITING.thread)) EDITING = null;
+  const E = EDITING;
+  if (E && E.thread && !THREADS.has(E.thread)) {
+    // The change's next server gives GitHub's threads other ids, once it has read them. The reader writes on in theirs.
+    const same = (list, key) => [...list].find(x => lastingId(x) === key), t = same(THREADS.values(), E.key);
+    if (t) Object.assign(E, {thread: t.id, about: E.about && (same(t.entries, E.aboutKey) || {}).id});
+    else if (GH) leaveEditing();
+  }
   const only = new Set([...paths].map(p => p && BY_PATH.get(p)).filter(Boolean).map(f => f.i));
   if (only.size) rerenderBodies(only);
   for (const i of only) if (CARDS.has(i)) updateCardHead(FILES[i]);
@@ -4237,7 +4630,7 @@ const convEl = $("#conversation");
 // with; a commit or a patch has its message there. A pull request says who opened it, with or without words.
 function conversation() {
   for (const t of THREADS.values()) if (isConversation(t)) return t;
-  const pr = META.pr, body = ghText(META.description).trim() ? META.description : "";
+  const pr = META.pr, body = githubLine(META.description) ? META.description : "";
   return {id: "conversation", github: {id: "conversation"}, created: 0, entries: pr || body ? [{id: "description", kind: "comment",
     author: pr ? pr.author || "ghost" : "", body, github: {kind: "description", url: pr && pr.url}}] : []};
 }
@@ -4274,6 +4667,8 @@ function showDescription(whole) {
 }
 // The keyboard reaches the links in the part that's cut off, so it opens all of it.
 convEl.addEventListener("focusin", e => { if (e.target.matches(".md.cut :focus-visible")) showDescription(true); });
+// What opens there is drawn below the cut, too.
+convEl.addEventListener("click", e => { if (e.target.closest(".md.cut details:not([open]) > summary")) showDescription(true); });
 
 // Who reviews the pull request, above its conversation: a row for each reviewer, then whom it still waits for. A row is
 // the sum of a review; what was written is in the conversation and the threads, a click away.
@@ -4285,7 +4680,7 @@ const threadsBy = login => [...THREADS.values()].filter(t => t.github && t.path 
 
 // What a reviewer said: in the review, or else the newest they wrote on the pull request as a whole.
 function reviewWords(r) {
-  const theirs = conversation().entries.filter(e => e.github && e.author === r.by && ghText(e.body).trim());
+  const theirs = conversation().entries.filter(e => e.github && e.author === r.by && githubLine(e.body));
   return theirs.find(e => e.github.id === r.id) || theirs[theirs.length - 1];
 }
 
@@ -4294,7 +4689,7 @@ function reviewHTML(r) {
   const threads = threadsBy(r.by), open = threads.filter(t => !(t.status && t.status.resolved)).length;
   return `<div class="rv">${avatar(r.by)}<span class="rv-who" title="${esc("@" + r.by)}"><b>${esc("@" + r.by)}</b>${roleTag(r.by)}</span><span class="tb ${tone}">${esc(verdict)}</span>` +
     `<span class="rv-says">${isOlder(r) ? `<span>on an older version</span>` : ""}` +
-    (words ? `<button class="link rv-said" data-said="${esc(words.id)}" title="Show it in the conversation"><span>${esc(ghLine(words.body, 400))}</span></button>` : "") + `</span>` +
+    (words ? `<button class="link rv-said" data-said="${esc(words.id)}" title="Show it in the conversation"><span>${esc(clip(githubLine(words.body), 400))}</span></button>` : "") + `</span>` +
     (threads.length ? `<button class="link rv-threads" data-by="${esc(r.by)}" title="Show the threads they started">${open ? plural(open, "open thread") : plural(threads.length, "resolved thread")}</button>` : "") +
     `<span class="rv-when">${stamp(r.at)}</span></div>`;
 }
@@ -4302,7 +4697,9 @@ function reviewHTML(r) {
 function reviewersHTML() {
   const all = GH && GH.reviewers;
   if (!all) return "";
-  const {reviews, waiting = [], unnamed = 0} = all, asked = waiting.length + unnamed;
+  // Nobody waits for a review of what is merged or closed, though GitHub still lists who was asked.
+  const over = !!META.pr && ["CLOSED", "MERGED"].includes(META.pr.state);
+  const {reviews, waiting = [], unnamed = 0} = all, asked = over ? 0 : waiting.length + unnamed;
   const bare = !reviews.length && !asked, folded = bare || isFolded(REVIEWERS);
   const sum = bare ? [all.error ? "" : META.pr && META.pr.state === "OPEN" ? "No one is asked to review" : "No one reviewed it"] : !folded ? [] :
     [...Object.entries(VERDICTS).map(([state, [word]]) => [reviews.filter(r => r.state === state).length, word.toLowerCase()]).filter(([n]) => n).map(([n, word]) => `${n} ${word}`),
@@ -4317,15 +4714,21 @@ function reviewersHTML() {
       (asked ? `<div class="rv rv-wait">${uiIcon(RING + '<path d="M8 4.75V8l2.25 1.5"/>')}<span>Waiting for ${inWords(names)}</span></div>` : "") + `</div>`) + mergeHTML() + `</div>`;
 }
 
+// redraw gives a box new content, and the keyboard back to the control it was at.
+function redraw(box, html) {
+  const name = el => JSON.stringify(el.dataset), on = box.contains(document.activeElement) && name(document.activeElement);
+  box.innerHTML = html;
+  if (on) $$("a, button, input, [tabindex]", box).find(el => name(el) === on)?.focus({preventScroll: true});
+}
+
 function renderReviewers() {
   const html = reviewersHTML();
   if (html === (reviewersEl._html || "")) return;
   const next = convEl.hidden ? filesEl : convEl, past = mainEl.scrollTop + toolbarHeight() > next.offsetTop;
-  const top = next.getBoundingClientRect().top, name = el => JSON.stringify(el.dataset), on = reviewersEl.contains(document.activeElement) && name(document.activeElement);
+  const top = next.getBoundingClientRect().top;
   reviewersEl._html = html;
   reviewersEl.hidden = !html;
-  reviewersEl.innerHTML = html;
-  if (on) $$("a, button", reviewersEl).find(el => name(el) === on)?.focus({preventScroll: true});
+  redraw(reviewersEl, html);
   // Someone reading further down keeps their place.
   if (past) mainEl.scrollTop += next.getBoundingClientRect().top - top;
   if (FIRST) return;
@@ -4419,8 +4822,9 @@ function mergeStep() {
   if (goesAround(PULL) && !anyway) return status === "BEHIND" ? out("Update on GitHub", "") : "";
   if (queue) return out("Merge on GitHub", "");
   if (!canTalk() || !HOST.local) return "";
-  return moved ? `<button class="btn" data-merge="update" title="The pull request has commits that this page doesn't show: make it again with them">Update the page</button>`
-    : `<button class="btn" data-merge="merge">${goesAround(PULL) ? "Merge anyway" : "Merge"}</button>`;
+  if (moved) return CHAT.updates ? `<button class="btn" data-merge="update" title="The pull request has commits that this page doesn't show: make it again with them">Update the page</button>`
+    : `<span class="muted">There are newer commits</span>`;
+  return `<button class="btn" data-merge="merge">${goesAround(PULL) ? "Merge anyway" : "Merge"}</button>`;
 }
 
 function mergeHTML() {
@@ -4437,10 +4841,13 @@ const WAYS = {MERGE: ["Merge commit", "Merge", base => `Adds its commits to ${ba
   REBASE: ["Rebase", "Rebase and merge", base => `Adds its commits to ${base} one by one, without a merge commit.`]};
 
 function openMerge() {
-  MERGING = {method: PULL.ways[0].method, words: Object.fromEntries(PULL.ways.map(({method, title = "", body = ""}) => [method, {title, body}])), error: ""};
+  if (!MERGING) MERGING = {method: PULL.ways[0].method, words: Object.fromEntries(PULL.ways.map(({method, title = "", body = ""}) => [method, {title, body}])), error: ""};
   renderMerge();
   mergeDialog.showModal();
 }
+
+// While what a dialog says is on its way to GitHub, nothing in it changes. It can be closed.
+const holdStill = (dialog, busy) => { for (const el of $$(".rv-item, .rv-sum, .seg", dialog)) el.inert = !!busy; };
 
 // Keeps what the reader wrote, before the dialog is drawn again or sent.
 function keepMergeWords() {
@@ -4449,7 +4856,7 @@ function keepMergeWords() {
 }
 
 function renderMerge() {
-  const seen = MERGING.seen = PULL, {method, words, error} = MERGING, ways = (seen.ways || []).map(w => w.method), [, act, what] = WAYS[method], base = esc(seen.base);
+  const seen = MERGING.seen = PULL, {method, words, error, busy} = MERGING, ways = (seen.ways || []).map(w => w.method), [, act, what] = WAYS[method], base = esc(seen.base);
   const merge = mergeSays(), can = ways.includes(method) && /data-merge="merge"/.test(mergeStep()), drafts = draftThreads().length;
   const keep = mergeDialog.contains(document.activeElement) && document.activeElement.id;
   mergeDialog.innerHTML = `<div class="drawer-head"><h2 id="merge-title">Merge into ${base}</h2><button class="icon-btn" data-mg="close" title="Close (Esc)" aria-label="Close" autofocus>${uiIcon('<path d="m4 4 8 8M12 4l-8 8"/>')}</button></div>` +
@@ -4460,34 +4867,36 @@ function renderMerge() {
       `<p class="muted">${what(base)}</p>` + (method === "REBASE" ? "" :
         `<label class="rv-sum"><span>Title</span><input id="merge-words" type="text" value="${esc(words[method].title)}" autocomplete="off"></label>` +
         `<label class="rv-sum"><span>Message</span><textarea id="merge-more" rows="6">${esc(words[method].body)}</textarea></label>`)) +
-    (error ? `<p class="err">${esc(error[0].toUpperCase() + error.slice(1))}.</p>` : "") +
-    `<div class="rv-foot"><button class="btn" data-mg="close">Cancel</button>${can ? `<button class="btn primary" data-mg="merge">${act}${goesAround(seen) ? " anyway" : ""}</button>` : ""}</div></div>`;
+    (error ? `<p class="err" role="alert">${esc(sentence(error))}</p>` : "") +
+    `<div class="rv-foot"><button class="btn" data-mg="close">Cancel</button>${can ? `<button class="btn primary" data-mg="merge"${busy ? " disabled>Merging…" : `>${act}${goesAround(seen) ? " anyway" : ""}`}</button>` : ""}</div></div>`;
+  holdStill(mergeDialog, busy);
   if (keep) document.getElementById(keep)?.focus();
 }
 
-async function merge(button) {
+async function merge() {
   keepMergeWords();
   const {seen, method, words} = MERGING;
-  MERGING.busy = true;
-  button.disabled = true;
-  button.textContent = "Merging…";
+  Object.assign(MERGING, {error: "", busy: true});
+  renderMerge();
   try {
     await threadOp({op: "merge", method, ...words[method], seen});
+    MERGING = null;
     mergeDialog.close();
     toast(`Merged into ${seen.base}`);
   } catch (e) {
-    if (!MERGING) { toast(e.message); return; }  // closed meanwhile
     Object.assign(MERGING, {error: e.message, busy: false});
-    renderMerge();
+    // The keyboard goes to the button that closes it, as when it opened: no key merges by accident.
+    if (mergeDialog.open) { renderMerge(); $("[data-mg='close']", mergeDialog).focus(); }
+    else { MERGING = null; toast(reason(e)); }  // closed meanwhile
   }
 }
 
-mergeDialog.addEventListener("close", () => { MERGING = null; });
+mergeDialog.addEventListener("close", () => { if (MERGING && !MERGING.busy) MERGING = null; });
 mergeDialog.addEventListener("click", e => {
   const on = name => e.target.closest(`[data-${name}]`), way = on("way"), act = on("mg");
   if (act && act.dataset.mg === "close") mergeDialog.close();
   else if (way) { keepMergeWords(); MERGING.method = way.dataset.way; renderMerge(); $(`[data-way="${way.dataset.way}"]`, mergeDialog).focus(); }
-  else if (act && e.isTrusted) merge(act);  // the reader's own click: an agent's js command can click too
+  else if (act && e.isTrusted) merge();  // the reader's own click: an agent's js command can click too
 });
 
 function renderConversation() {
@@ -4517,7 +4926,7 @@ function renderConversation() {
 
 async function refreshGitHub(btn) {
   if (btn) btn.disabled = true;
-  try { await threadOp({op: "refresh"}); } catch (e) { toast(e.message); }
+  try { await threadOp({op: "refresh"}); } catch (e) { toast(reason(e)); }
   if (btn && btn.isConnected) btn.disabled = false;
 }
 
@@ -4527,8 +4936,9 @@ function threadClick(f, t) {
   if (cmp) { if (!cmp.disabled) composeSend(f, cmp.closest(".note"), cmp.dataset.cmp); return true; }
   const chip = t.closest("[data-cmp-chip]");
   if (chip) {
-    const ta = $("textarea", chip.closest(".note"));
-    ta.value = chip.dataset.cmpChip;
+    // It goes after the reader's own words, and in place of another chip's.
+    const box = chip.closest(".note"), ta = $("textarea", box), text = chip.dataset.cmpChip, own = ta.value.trim();
+    ta.value = !own || $$("[data-cmp-chip]", box).some(c => c.dataset.cmpChip === own) ? text : `${own} ${text}`;
     ta.focus();
     return true;
   }
@@ -4540,9 +4950,11 @@ function threadClick(f, t) {
 }
 
 // Shows a thread at its lines or in the conversation, and there an entry of it.
+let THREAD_SHOWN = null;
 function goThread(id, entry) {
   const t = THREADS.get(id);
   if (!t) { toast("That thread is gone"); return false; }
+  THREAD_SHOWN = id;
   setFolded(t, false);
   if (!t.path) {
     convEl._html = null;
@@ -4552,8 +4964,13 @@ function goThread(id, entry) {
     return !!el;
   }
   const f = BY_PATH.get(t.path);
-  if (!f) { openThreadsDrawer(); return false; }
-  if (f.pos == null || ORDER[f.pos] !== f) { toast(`${f.path} is hidden by the filters or the marks`); return false; }
+  if (!f) {
+    const url = t.entries.find(e => e.github?.url)?.github.url;
+    openThreadsDrawer();
+    toast(`${t.path} isn't in this change`, "See it on GitHub", url && (() => window.open(onGitHub(url), "_blank", "noopener")));
+    return false;
+  }
+  if (isHidden(f)) { offerHidden(f, () => goThread(id, entry)); return false; }
   if (isCollapsed(f)) setCollapsed(f, false);
   const [l] = t.line ? rowsAt(f, t.line, t.line, t.side) : [];
   if (l) revealLine(f, l.hi, l.li, false); else goFile(f);
@@ -4571,8 +4988,14 @@ function threadPill(f) {
   const list = fileThreads(f);
   if (!list.length) return "";
   const waiting = list.filter(t => t.status && (t.status.asking || t.status.running)).length;
-  return `<span class="th-pill${waiting ? " wait" : ""}" title="${plural(list.length, "thread")} in this file` +
-    `${waiting ? `, ${waiting} waiting for the agent` : ""}">${plural(list.length, "thread")}</span>`;
+  const says = `${plural(list.length, "thread")} in this file` + (waiting ? `, ${waiting} waiting for the agent` : "");
+  return `<button class="btn th-pill${waiting ? " wait" : ""}" data-act="threads" title="${says}" aria-label="${says}">${TALK}${fmt(list.length)}</button>`;
+}
+
+// Goes from one of the file's threads to the next, from its first.
+function stepThread(f) {
+  const list = fileThreads(f).sort((a, b) => (a.line || 0) - (b.line || 0));
+  if (list.length) goThread(list[(list.findIndex(t => t.id === THREAD_SHOWN) + 1) % list.length].id);
 }
 
 // The threads drawer: every thread on the change, and which wait for someone.
@@ -4594,29 +5017,35 @@ function threadsLens(on) {
     if (!t.path || !BY_PATH.has(t.path)) continue;
     const f = BY_PATH.get(t.path);
     // A thread whose lines no row of the diff shows marks its file as a whole.
-    if (!t.line || (t.github && t.github.outdated) || !rowsAt(f, t.line, t.line, t.side).length) files.push(t.path);
+    if (!t.line || (t.status && t.status.outdated) || !rowsAt(f, t.line, t.line, t.side).length) files.push(t.path);
     else lines.push({path: t.path, line: t.start || t.line, to: t.line, side: t.side});
   }
+  // As threads come and go, the reader's choice of whether the rest shows stays.
+  const showing = LENS && LENS.threads;
   let made;
-  try { made = makeLens({name: "Threads", lines, files, only: true}); } catch (e) { toast("No thread is at lines of the diff"); return; }
+  try { made = makeLens({name: "Threads", lines, files, only: showing ? LENS.only : true}); }
+  catch (e) { if (showing) setLens(null); toast("No thread is at lines of the diff"); return; }
   made.lens.threads = true;
   setLens(made.lens);
 }
 
 // The review the reader posts: their drafts, a summary and a verdict, as one review on GitHub. What's posted is what
-// the dialog showed; the server checks that each draft is still that.
-let REVIEW = null;  // {items: Map(thread id -> {body, resolve}), event}
+// the dialog showed; the server checks that each draft is still that. What the reader wrote and chose stays until it is
+// posted, also when they close the dialog.
+const reviewDialog = $("#review-dialog");
+let REVIEW = null;  // {items: Map(thread id -> {body, resolve, off}), event, summary, error, busy}
 
 // The threads to count and list: a description that nobody answered isn't one.
 const spokenThreads = () => [...THREADS.values()].filter(t => t.draft || !t.entries.every(describes));
 const draftThreads = () => [...THREADS.values()].filter(t => t.draft && t.draft.body.trim())
   .sort((a, b) => (a.path || "") < (b.path || "") ? -1 : (a.path || "") > (b.path || "") ? 1 : (a.line || 0) - (b.line || 0));
 
-// GitHub takes a new comment only on lines its diff shows.
+// GitHub takes a new comment only on lines its diff shows. One whose lines a later commit changed has only their old
+// numbers, which other lines have now.
 function outsideDiff(t) {
   if (t.github || !t.path || !t.line) return false;
   const f = BY_PATH.get(t.path);
-  return !f || !rowsAt(f, t.line, t.line, t.side).length;
+  return !f || !!t.moved || !rowsAt(f, t.line, t.line, t.side).length;
 }
 
 // The page requests the immutable review's analysis only after a paint.
@@ -4862,7 +5291,7 @@ function jumpFromAnalysis(path, line, side = "new") {
     if (LENS?.only) setLens(null);
     clearAllFilters();
   }
-  run({do: "goto", path, line, side}).then(r => { if (!r.ok) toast(r.error); });
+  run({do: "goto", path, line, side}).then(r => { if (!r.ok) toast(reason(r.error)); });
 }
 
 function logicHTML({left, right, rows}) {
@@ -5103,7 +5532,7 @@ function protectButtons(output, result, index, query) {
     try {
       await updateProtected({scope: index, query, protect: side});
       status.textContent = "Saved. Expected " + result[side].result + " in future reviews.";
-    } catch (e) { status.textContent = e.message; }
+    } catch (e) { status.textContent = sentence(e); }
   });
 }
 
@@ -5367,6 +5796,7 @@ function permissionIssuesHTML({incompletePermissions = [], skippedPermissions = 
 
 function renderAnalysis() {
   const body = $("#analysis-body"), report = analysisReport;
+  $("#analysis-title").textContent = analysisFilter === "Permissions" ? "Permission changes" : "Static analysis";
   $("#analysis-show").parentElement.hidden = true;
   if (!report || report.error) {
     body.innerHTML = !report ? "<p>Checking behavior and permissions…</p>" :
@@ -5385,7 +5815,7 @@ function renderAnalysis() {
   $("#analysis-show").parentElement.hidden = !total;
   const kinds = counts.size > 2 ? [...counts].map(([key, n]) =>
     `<button class="chip${analysisFilter === key ? " inc" : ""}" data-kind="${esc(key)}" ` +
-    `aria-pressed="${analysisFilter === key}"><span class="lb">${esc(key || "All")}</span><span class="n">${n}</span></button>`).join("") : "";
+    `aria-pressed="${analysisFilter === key}"><span class="lb">${esc(cap(key || "All"))}</span><span class="n">${n}</span></button>`).join("") : "";
   const toggle = speculative ? `<button class="chip${includeSpeculative ? " inc" : ""}" data-speculative aria-pressed="${includeSpeculative}">` +
     `<span class="lb">Include speculative</span><span class="n">${speculative}</span></button>` : "";
   const chips = kinds || toggle ? `<div class="analysis-filters">${kinds}${toggle}</div>` : "";
@@ -5446,7 +5876,7 @@ $("#analysis-body").addEventListener("click", e => {
     analysisDialog.close();
     symbols.choose(f, rowsAt(f, n, n, item.removed ? "old" : "new")[0]);
   } else if (b.hasAttribute("data-forget")) {
-    updateProtected({forget: b.dataset.forget}).catch(e => toast(e.message));
+    updateProtected({forget: b.dataset.forget}).catch(e => toast(reason(e)));
   } else if (b.hasAttribute("data-check-retry")) {
     updateProtected({checks: true});
   } else if (b.hasAttribute("data-trace-paths")) {
@@ -5512,7 +5942,7 @@ function renderSummary() {
   const post = drafts.length && canTalk() && canPost();
   $("#summary-title").textContent = left.length ? "Review summary" : "All files viewed";
   $("#summary-body").innerHTML =
-    `<p><b>${plural(FILES.length - left.length, "file")} viewed</b> · ${fmt(left.length)} remaining</p>` +
+    (left.length ? `<p><b>${plural(FILES.length - left.length, "file")} viewed</b> · ${fmt(left.length)} remaining</p>` : "") +
     (next ? fileRow(next, "Continue review") : "") +
     (later.length ? `<h3>Review later · ${later.length}</h3>` + later.map(f => fileRow(f, "Open")).join("") : "") +
     (waiting.length ? row(plural(waiting.length, "open question"), "waiting", "Show threads") : "") +
@@ -5530,7 +5960,7 @@ let checkpoint = "", checkpointError = "", savingCheckpoint = false;
 
 function checkpointSummary() {
   if (!canCompare) return "";
-  const failure = checkpointError ? `<p class="err" role="alert">${esc(checkpointError)}</p>` : "";
+  const failure = checkpointError ? `<p class="err" role="alert">${esc(sentence(checkpointError))}</p>` : "";
   if (savingCheckpoint) return `<p>Saving review point…</p>`;
   if (checkpoint === META.head) return `<p class="muted">Review point saved at <code>${esc(checkpoint.slice(0, 8))}</code>.</p>`;
   return failure + (checkpoint ? `<div class="summary-row">Reviewed at ${esc(checkpoint.slice(0, 8))}` +
@@ -5544,11 +5974,7 @@ async function syncCheckpoint(save = false) {
   savingCheckpoint = save;
   if (save && summaryDialog.open) renderSummary();
   try {
-    const headers = {"X-Lens-Token": HOST.token, "Content-Type": "application/json"};
-    const r = await fetch("/api/checkpoint", {method: save ? "POST" : "GET", headers,
-      body: save ? JSON.stringify({head: META.head, build: HOST.build}) : undefined});
-    const result = await r.json();
-    if (!r.ok) throw new Error(result.error || "Review point unavailable");
+    const result = await (await reach("/api/checkpoint", save ? {head: META.head, build: HOST.build} : null)).json();
     if (!save && (savingCheckpoint || checkpoint === META.head)) return;
     checkpoint = result.head;
     checkpointError = "";
@@ -5570,15 +5996,14 @@ async function showSinceReview() {
   box.replaceChildren(message);
   sinceDialog.showModal();
   try {
-    const r = await fetch("/api/since-review", {headers: {"X-Lens-Token": HOST.token}});
-    if (!r.ok) throw new Error((await r.json()).error || "Could not load comparison");
+    const r = await reach("/api/since-review");
     if (r.status === 204) { message.textContent = "No changes in this review since the saved revision."; return; }
     // A separate report keeps its line numbers, notes and progress distinct from the full diff.
     const frame = document.createElement("iframe");
-    frame.title = "Changes since last review";
+    frame.ariaLabel = "Changes since last review";  // not a title, which would show as a tooltip
     frame.srcdoc = await r.text();
     if (message.isConnected) box.replaceChildren(frame);
-  } catch (e) { message.textContent = e.message; }
+  } catch (e) { message.textContent = sentence(e); }
 }
 $("#since-review").addEventListener("click", showSinceReview);
 $("#since-close").addEventListener("click", () => sinceDialog.close());
@@ -5621,60 +6046,71 @@ function prTarget() {
 const asViewer = () => GH && GH.viewer ? ` as @${esc(GH.viewer)}` : "";
 
 function openReview() {
-  REVIEW = {items: new Map(draftThreads().map(t => [t.id, {body: t.draft.body, resolve: !!t.draft.resolve, off: outsideDiff(t)}])),
-    event: "COMMENT", error: "", summary: ""};
-  $("#review-modal").hidden = false;
+  REVIEW = REVIEW || {items: new Map(), event: "COMMENT", summary: PARKED.get("review") || "", error: "", busy: false};
   renderReview();
+  reviewDialog.showModal();
 }
 
 function renderReview() {
-  const list = draftThreads().filter(t => REVIEW.items.has(t.id));
+  // The drafts as they are now, each ticked or not as the reader left it.
+  const list = draftThreads(), gone = t => outsideDiff(t) && !!t.moved, off = t => gone(t) || (REVIEW.items.get(t.id) || {off: outsideDiff(t)}).off;
+  REVIEW.items = new Map(list.map(t => [t.id, {body: t.draft.body, resolve: !!t.draft.resolve, off: off(t)}]));
   const own = GH && GH.viewer && GH.viewer === GH.author;
   const what = t => !t.path ? "In the summary" : t.github ? `Reply to ${esc(t.entries.filter(e => e.kind === "comment").map(e => "@" + e.author)[0] || "the thread")}`
     : `New comment`;
-  const items = list.map(t => `<label class="rv-item"><input type="checkbox" data-rv-item="${esc(t.id)}"${REVIEW.items.get(t.id).off ? "" : " checked"}>` +
+  const items = list.map(t => `<label class="rv-item"><input type="checkbox" data-rv-item="${esc(t.id)}"${gone(t) ? " disabled" : REVIEW.items.get(t.id).off ? "" : " checked"}>` +
     `<div><div class="rv-where"><b>${what(t)}</b>${t.path ? ` <code>${esc(t.path)}${t.line ? ":" + (t.start ? t.start + "–" : "") + t.line : ""}</code>` : ""}` +
     (t.draft.resolve ? ` <span class="tb info">resolves it</span>` : "") +
-    (outsideDiff(t) ? ` <span class="tb warn" title="GitHub takes comments only on lines in the diff: move it, or put it in the summary">Not in the diff</span>` : "") +
+    (!outsideDiff(t) ? "" : gone(t) ? ` <span class="tb warn" title="A later commit changed them: write it at the lines as they are now, or put it in the summary">Its lines changed</span>`
+      : ` <span class="tb warn" title="GitHub takes comments only on lines in the diff: move it, or put it in the summary">Not in the diff</span>`) +
     `</div><div class="md">${suggestedHTML(t.path ? BY_PATH.get(t.path) : null, t, t.draft.body)}</div></div></label>`).join("");
-  const ev = (k, label, title) => `<button data-ev="${k}" class="${REVIEW.event === k ? "on" : ""}"${own && k !== "COMMENT" ? ` disabled title="GitHub doesn't let you ${title} your own pull request"` : ""}>${label}</button>`;
-  $("#review-card").innerHTML = `<div class="drawer-head"><h2 id="review-title">Post your review</h2><button class="icon-btn" data-rv="close" aria-label="Close">${uiIcon('<path d="m4 4 8 8M12 4l-8 8"/>')}</button></div>` +
-    `<div class="rv-body"><p class="muted">Posts${asViewer()} on ${prTarget()}, as one review.</p>` +
+  const ev = (k, label, title) => `<button data-ev="${k}" class="${REVIEW.event === k ? "on" : ""}" aria-pressed="${REVIEW.event === k}"${own && k !== "COMMENT" ? ` disabled title="GitHub doesn't let you ${title} your own pull request"` : ""}>${label}</button>`;
+  $("#review-card").innerHTML = `<div class="drawer-head"><h2 id="review-title">Post your review</h2><button class="icon-btn" data-rv="close" title="Close (Esc)" aria-label="Close">${uiIcon('<path d="m4 4 8 8M12 4l-8 8"/>')}</button></div>` +
+    `<div class="rv-body" tabindex="-1" autofocus><p class="muted">Posts${asViewer()} on ${prTarget()}, as one review.</p>` +
     (GH && GH.pending ? `<p class="warn">You have a pending review on GitHub: what's in it is posted with this one.</p>` : "") +
     (items || `<p class="muted">No drafts yet. Write a comment at a line, or have the agent write one, and it waits here.</p>`) +
     `<label class="rv-sum"><span>Summary</span><textarea id="rv-summary" placeholder="What you think of the change as a whole (optional)">${esc(REVIEW.summary)}</textarea></label>` +
-    `<div class="rv-foot"><div class="seg" id="rv-event">${ev("COMMENT", "Comment")}${ev("APPROVE", "Approve", "approve")}${ev("REQUEST_CHANGES", "Request changes", "request changes on")}</div>` +
-    `<button class="btn" data-rv="close">Cancel</button><button class="btn primary" data-rv="post">Post review</button></div>` +
-    (REVIEW.error ? `<p class="err">${esc(REVIEW.error)}</p>` : "") + `</div>`;
+    (REVIEW.error ? `<p class="err" role="alert">${esc(sentence(REVIEW.error))}</p>` : "") +
+    `<div class="rv-foot"><div class="seg" id="rv-event" role="group" aria-label="What the review says">${ev("COMMENT", "Comment")}${ev("APPROVE", "Approve", "approve")}${ev("REQUEST_CHANGES", "Request changes", "request changes on")}</div>` +
+    `<button class="btn" data-rv="close">Cancel</button><button class="btn primary" data-rv="post"${REVIEW.busy ? " disabled>Posting…" : ">Post review"}</button></div></div>`;
+  holdStill(reviewDialog, REVIEW.busy);
 }
 
-async function postReview(btn) {
-  REVIEW.summary = $("#rv-summary").value;
+const keepSummary = () => { park("review", REVIEW.summary = $("#rv-summary").value); };
+
+async function postReview() {
   const items = [...REVIEW.items.entries()].filter(([, v]) => !v.off).map(([thread, v]) => ({thread, body: v.body, resolve: v.resolve}));
-  btn.disabled = true;
-  btn.textContent = "Posting…";
+  Object.assign(REVIEW, {busy: true, error: ""});
+  renderReview();
   try {
     const r = await threadOp({op: "post", event: REVIEW.event, summary: REVIEW.summary, items});
-    $("#review-modal").hidden = true;
     REVIEW = null;
-    toast(r.warning || "Posted to GitHub");
+    park("review", "");
+    reviewDialog.close();
+    toast(reason(r.warning || "Posted to GitHub"));
     syncCheckpoint(true);
   } catch (e) {
-    REVIEW.error = e.message;
+    Object.assign(REVIEW, {busy: false, error: e.message});
     renderReview();
+    // The keyboard goes where it can be put right, and not to the button that posts it again.
+    if (reviewDialog.open) $(items.length || REVIEW.summary.trim() ? ".rv-body" : "#rv-summary", reviewDialog).focus();
+    else toast(reason(e));  // closed meanwhile
   }
 }
 
 $("#review-btn").addEventListener("click", openReview);
-$("#review-modal").addEventListener("click", e => {
-  const t = e.target;
-  if (t === $("#review-modal") || t.closest("[data-rv='close']")) { if (REVIEW) REVIEW.summary = ($("#rv-summary") || {}).value || ""; $("#review-modal").hidden = true; return; }
-  const ev = t.closest("[data-ev]");
-  if (ev && !ev.disabled) { REVIEW.summary = $("#rv-summary").value; REVIEW.event = ev.dataset.ev; renderReview(); return; }
-  const post = t.closest("[data-rv='post']");
-  if (post && !post.disabled) postReview(post);
+reviewDialog.addEventListener("close", () => {
+  if (!REVIEW) return;
+  keepSummary();
+  if (!REVIEW.busy) REVIEW.error = "";  // read, unlike what goes wrong once it's closed
 });
-$("#review-modal").addEventListener("change", e => {
+reviewDialog.addEventListener("click", e => {
+  const t = e.target, ev = t.closest("[data-ev]"), post = t.closest("[data-rv='post']");
+  if (t === reviewDialog || t.closest("[data-rv='close']")) reviewDialog.close();
+  else if (ev) { keepSummary(); Object.assign(REVIEW, {event: ev.dataset.ev, error: ""}); renderReview(); $(`[data-ev="${REVIEW.event}"]`, reviewDialog).focus(); }
+  else if (post && e.isTrusted) { keepSummary(); postReview(); }  // the reader's own click, as for a merge
+});
+reviewDialog.addEventListener("change", e => {
   const box = e.target.closest("[data-rv-item]");
   if (box) REVIEW.items.get(box.dataset.rvItem).off = !box.checked;
 });
@@ -5683,7 +6119,9 @@ function renderThreadsButton() {
   const btn = $("#threads-btn");
   if (!btn) return;
   const drafts = draftThreads().length, count = spokenThreads().length;
-  $("#review-btn").hidden = !(canTalk() && canPost()) || (!drafts && !count);
+  // Somebody else's open pull request can be approved without a word at its lines.
+  const theirs = META.pr && META.pr.state === "OPEN" && GH && GH.viewer && GH.viewer !== GH.author;
+  $("#review-btn").hidden = !(canTalk() && canPost()) || (!drafts && !count && !theirs);
   $("#review-count").textContent = drafts || "";
   btn.hidden = !HOST && !count;
   const waiting = [...THREADS.values()].filter(t => t.status && t.status.asking).length;
@@ -5711,9 +6149,11 @@ function renderThreadsDrawer() {
   const showing = !!(LENS && LENS.threads);
   $("#threads-show").classList.toggle("on", showing);
   $("#threads-show").hidden = !list.some(t => t.path);
-  $("#threads-filter").innerHTML = Object.entries(THREAD_FILTERS).map(([k, [label, fn]]) => [k, label, list.filter(fn).length])
-    .filter(([k, , n]) => n || k === "all" || k === THREAD_FILTER)
-    .map(([k, label, n]) => `<button class="chip${k === THREAD_FILTER ? " inc" : ""}" data-tf="${k}"><span class="lb">${label}</span><span class="n">${n}</span></button>`).join("");
+  const filters = Object.entries(THREAD_FILTERS).map(([k, [label, fn]]) => [k, label, list.filter(fn).length])
+    .filter(([k, , n]) => n || k === "all" || k === THREAD_FILTER);
+  $("#threads-filter").hidden = filters.length < 2;
+  redraw($("#threads-filter"), filters.map(([k, label, n]) => `<button class="chip${k === THREAD_FILTER ? " inc" : ""}" data-tf="${k}" aria-pressed="${k === THREAD_FILTER}">` +
+    `<span class="lb">${label}</span><span class="n">${n}</span></button>`).join(""));
   const shown = list.filter(THREAD_FILTERS[THREAD_FILTER][1]);
   if (!shown.length) {
     $("#threads-list").innerHTML = `<p class="muted">${list.length ? "No threads like that." : HOST
@@ -5725,16 +6165,16 @@ function renderThreadsDrawer() {
   for (const t of shown) {
     if (t.path !== last) { html += `<div class="nl-file">${t.path ? pathHTML(t.path) : "<strong>The change as a whole</strong>"}</div>`; last = t.path; }
     const entries = t.entries.filter(e => !describes(e)), lastEntry = [...entries].reverse().find(e => e.body);
-    const where = !t.path ? (t.github ? "On the pull request" : "Not at lines") : threadWhere(t);
+    const where = !t.path ? (t.github ? "On the pull request" : "Not at lines") : threadWhere(t), st = t.status || {};
     const people = [...new Map(entries.map(e => e.kind === "comment" ? [e.author, avatar(e.author)] : e.kind === "ask" || e.experiment?.probe ? ["", avatar(me())] : ["AI", avatar(null, true)])).values()];
     const said = entries.filter(e => e.kind !== "experiment").length, ran = entries.filter(e => e.experiment).length;
-    html += `<div class="nl-item tl-item" data-thread-go="${esc(t.id)}"><div class="tl-head"><code>${esc(where)}</code>${statusBadges(t)}</div>` +
+    html += `<div class="nl-item tl-item${t.github ? " gh" : ""}${st.resolved ? " resolved" : ""}" role="button" tabindex="0" data-thread-go="${esc(t.id)}"><div class="tl-head"><span class="tl-where">${esc(where)}</span>${statusBadges(t)}</div>` +
       (said || ran ? `<div class="tl-who"><span class="avs">${people.slice(0, 5).join("")}</span><span class="muted">${plural(said, "comment")}` +
         `${ran ? ` · ${plural(ran, "experiment")}` : ""}</span></div>` : "") +
-      (lastEntry ? `<div class="tx"><b>${esc(entryWho(lastEntry))}</b> ${esc(ghLine(lastEntry.body, 180))}</div>` : "") +
-      (t.draft ? `<div class="tx muted">Draft: ${esc(clip(t.draft.body, 120))}</div>` : "") + `</div>`;
+      (lastEntry ? `<div class="tx"><b>${esc(entryWho(lastEntry))}</b> ${esc(clip(githubLine(lastEntry.body), 180))}</div>` : "") +
+      (t.draft ? `<div class="tx">${lastEntry ? '<span class="muted">Draft:</span> ' : ""}${esc(clip(t.draft.body, 120))}</div>` : "") + `</div>`;
   }
-  $("#threads-list").innerHTML = html;
+  redraw($("#threads-list"), html);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -5763,7 +6203,7 @@ function refresh(level, only, facetsChanged = true) {
       if (redraw) invalidateBodies();
       else if (only) invalidateBodies(only);
       renderOverview();
-    });
+    }, redraw || !!only);
     renderTree();
     renderFacets(facetsChanged);
     renderProgress();
@@ -5772,7 +6212,7 @@ function refresh(level, only, facetsChanged = true) {
     drawRailSoon();
     updateCurrentFromScroll();
     renderFocusNav();
-    $("#search-hits").textContent = QUERY ? (HITLIST.length ? `${HITLIST.length} hits` : "no hits") : "";
+    showHits();
   } else if (level === "bodies") {
     rerenderBodies(only);
     railModel();
@@ -5797,12 +6237,12 @@ $("#toolbar").addEventListener("click", e => {
   if (!b) return;
   if (b.dataset.shortcut) { $("#" + b.dataset.shortcut).click(); return; }
   if (b.parentElement.id === "source-seg") { S.source = b.dataset.v; applyViewClasses(); refresh("scores"); }
+  else if (b.parentElement.id === "heat-seg") { S.heat = b.dataset.v; applyViewClasses(); saveSoon(); }
   else if (b.parentElement.id === "view-seg") { S.view = b.dataset.v; applyViewClasses(); refresh("bodies"); }
   else if (b.id === "fold-btn") { S.fold = !S.fold; applyViewClasses(); refresh("bodies"); }
   else if (b.id === "imports-btn") { S.hideImports = !S.hideImports; applyViewClasses(); refresh("bodies"); }
   else if (b.id === "whitespace-btn") { S.hideWhitespace = !S.hideWhitespace; applyViewClasses(); refresh("bodies"); }
   else if (b.id === "invisibles-btn") { S.showWhitespace = !S.showWhitespace; applyViewClasses(); refresh("bodies"); }
-  else if (b.id === "heat-btn") { S.heat = {strip: "full", full: "off", off: "strip"}[S.heat]; applyViewClasses(); saveSoon(); }
   else if (b.id === "wrap-btn") { S.wrap = !S.wrap; applyViewClasses(); saveSoon(); drawRailSoon(); }
   else if (b.id === "nums-btn") { S.nums = !S.nums; applyViewClasses(); saveSoon(); }
   else if (b.id === "next-focus") stepFocus(1);
@@ -5812,7 +6252,7 @@ $("#toolbar").addEventListener("click", e => {
 const onThreshold = debounce(() => refresh("scores"), 120);
 $("#threshold").addEventListener("input", e => {
   S.threshold = +e.target.value;
-  $("#threshold-out").textContent = S.threshold;
+  showThreshold();
   onThreshold();
 });
 
@@ -5822,13 +6262,17 @@ $("#only-focus").addEventListener("change", e => { S.onlyFocus = e.target.checke
 $("#hide-reviewed").addEventListener("change", e => { S.hideViewed = e.target.checked; refresh("filters"); });
 $("#path-filter").addEventListener("input", debounce(e => { F.path = e.target.value; refresh("filters"); }, 140));
 
-const onSearch = debounce(() => {
-  QUERY = $("#code-search").value.trim();
+// Enter doesn't wait for the search that typing starts a moment later, which then has nothing left to do.
+function searchTyped() {
+  const typed = $("#code-search").value.trim();
+  if (typed === QUERY) return;
+  QUERY = typed;
   search();
-}, 200);
+}
+const onSearch = debounce(searchTyped, 200);
 $("#code-search").addEventListener("input", onSearch);
 $("#code-search").addEventListener("keydown", e => {
-  if (e.key === "Enter") { e.preventDefault(); stepHit(e.shiftKey ? -1 : 1); }
+  if (e.key === "Enter") { e.preventDefault(); searchTyped(); stepHit(e.shiftKey ? -1 : 1); }
   else if (e.key === "Escape") { e.target.value = ""; onSearch(); e.target.blur(); }
 });
 
@@ -5948,9 +6392,10 @@ filesEl.addEventListener("click", e => {
   const act = t.closest("[data-act]");
   if (act) {
     const what = act.dataset.act;
-    if (what === "toggle") { setCollapsed(f, !getCard(f).collapsed); renderNear(); }
+    if (what === "toggle") keepAnchor(() => setCollapsed(f, !getCard(f).collapsed), true);
     else if (what === "inspect") symbols.choose(f);
     else if (what === "copy") { copyText(f.path); toast("Copied the path"); }
+    else if (what === "threads") stepThread(f);
     else if (what === "later") toggleLater(f);
     else if (what === "viewed") {
       setViewed(f, act.checked);
@@ -5974,6 +6419,7 @@ filesEl.addEventListener("click", e => {
     const first = sel && $(sel, getCard(f).inner);
     const before = first ? first.getBoundingClientRect().top : null;
     renderCard(f);
+    measureCards(f);  // by its old height, the page would take the file for passed and leave the reader in the next one
     const after = sel && $(sel, getCard(f).inner);
     if (before != null && after && dir !== "down") mainEl.scrollTop += after.getBoundingClientRect().top - before;
     return;
@@ -5997,9 +6443,7 @@ filesEl.addEventListener("click", e => {
     const box = noteBtn.closest(".note");
     const nk = box.dataset.nk;
     const what = noteBtn.dataset.note;
-    if (what === "save") { EDITING = {fi: f.i, nk}; closeNote(f, $("textarea", box).value); }
-    else if (what === "cancel") closeNote(f, null);
-    else if (what === "delete") deleteNote(f, nk);
+    if (what === "delete") deleteNote(f, nk);
     else if (what === "edit") openNote(f, nk);
     return;
   }
@@ -6014,6 +6458,15 @@ filesEl.addEventListener("click", e => {
   }
 });
 
+// A selection side by side stays on the side it starts on, so one version of the code is copied and not both.
+filesEl.addEventListener("pointerdown", e => {
+  const cell = e.target.closest(".r2 > .cd"), side = cell && (cell.nextElementSibling ? "old" : "new");
+  if (!side || side === filesEl.dataset.side) return;
+  // What was selected spans the rows, both sides of them, and a press on a selection drags its text.
+  if (!e.shiftKey) getSelection().removeAllRanges();
+  filesEl.dataset.side = side;
+});
+
 filesEl.addEventListener("keydown", e => {
   if (e.target.tagName !== "TEXTAREA") return;
   const card = e.target.closest(".file");
@@ -6023,10 +6476,19 @@ filesEl.addEventListener("keydown", e => {
   else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); composeSend(f, box, "cancel"); }
 });
 
+// A file of the change that's named in the chat, a thread or the description is a link to it.
+document.addEventListener("click", e => {
+  const link = e.target instanceof Element && e.target.closest("a[data-goto]");
+  if (!link) return;
+  e.preventDefault();
+  const [, path, line] = /^(.*?)(?::(\d+))?$/.exec(link.dataset.goto);
+  run({do: "goto", path, line}).then(r => { if (!r.ok) toast(reason(r.error)); });
+});
+
 // Details the reader opens in a thread stay open when the thread is drawn again, as its runs report.
 const keepToggle = e => {
   const key = e.target.dataset && e.target.dataset.keep;
-  if (key) { if (e.target.open) KEEP_OPEN.add(key); else KEEP_OPEN.delete(key); }
+  if (key) KEEP_OPEN.set(key, e.target.open);
 };
 filesEl.addEventListener("toggle", keepToggle, true);
 convEl.addEventListener("toggle", keepToggle, true);
@@ -6040,9 +6502,9 @@ convEl.addEventListener("keydown", e => {
 
 function updateViewed(f, on) {
   if (on) {
-    VIEWED[f.path] = f.hash;
+    VIEWED[viewedKey(f)] = f.hash;
     LATER.delete(f.path);
-  } else delete VIEWED[f.path];
+  } else delete VIEWED[viewedKey(f)];
   updateCardHead(f);
   setCollapsed(f, on);
 }
@@ -6121,20 +6583,25 @@ $("#notes-save").addEventListener("click", () => {
 $("#notes-list").addEventListener("click", e => {
   const item = e.target.closest(".nl-item");
   if (!item) return;
-  const f = FILES.find(x => x.path === item.dataset.path);
+  const nk = item.dataset.nk, at = FILES.filter(x => x.path === item.dataset.path);
+  const f = at.find(x => lineForNote(x, nk)) || at[0];
   if (!f) return;
-  const l = lineForNote(f, item.dataset.nk);
-  if (l) revealLine(f, l.hi, l.li, false); else goFile(f);
+  const l = lineForNote(f, nk);
+  if (l) revealLine(f, l.hi, l.li, false);
+  else if (nk[0] === "o" || !revealContext(f, +nk.slice(1))) goFile(f);
 });
 
 $("#theme-seg").addEventListener("click", e => {
   const b = e.target.closest("button");
   if (b) setTheme(b.dataset.v);
 });
-$("#help-btn").addEventListener("click", () => { $("#help").hidden = false; });
-$("#help-close").addEventListener("click", () => { $("#help").hidden = true; });
-$("#help").addEventListener("click", e => { if (e.target.id === "help") $("#help").hidden = true; });
+const helpDialog = $("#help");
+$("#help-btn").addEventListener("click", () => helpDialog.showModal());
+$("#help-close").addEventListener("click", () => helpDialog.close());
+helpDialog.addEventListener("click", e => { if (e.target === helpDialog) helpDialog.close(); });
 $("#menu").addEventListener("click", () => document.body.classList.toggle("side-open"));
+// Narrow, the sidebar lies over the page, and what shows of the page beside it closes it.
+$(".shell").addEventListener("click", e => { if (e.target === e.currentTarget) document.body.classList.remove("side-open"); });
 
 // Resizing the sidebar
 (() => {
@@ -6187,7 +6654,8 @@ filesEl.addEventListener("scroll", e => {
 const rememberPlace = debounce(() => {
   const f = currentFile();
   if (!f) return;
-  store.set(KEY + ":place", {path: f.path, off: mainEl.scrollTop - fileTop(f)});
+  const {nk, top} = readingRow() || {};
+  store.set(KEY + ":place", {path: f.path, off: mainEl.scrollTop - fileTop(f), nk, top});
 }, 400);
 
 window.addEventListener("resize", debounce(() => {
@@ -6197,28 +6665,49 @@ window.addEventListener("resize", debounce(() => {
 }, 120));
 new ResizeObserver(() => { fitToolbar(); setToolbarHeight(); }).observe($("#toolbar"));
 
+// While an input method makes a word, Enter and Escape are its own. Safari tells the Enter that ends one by its code
+// alone.
+document.addEventListener("keydown", e => {
+  if ((e.isComposing || e.keyCode === 229) && !e.metaKey && !e.ctrlKey) e.stopPropagation();
+}, true);
+
 document.addEventListener("keydown", e => {
   const tag = e.target.tagName;
+  // A row that goes somewhere is pressed as a button is.
+  if ((e.key === "Enter" || e.key === " ") && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && e.target.matches?.('div[role="button"], tr[tabindex]')) {
+    e.preventDefault();
+    e.target.click();
+    return;
+  }
+  if (e.key === "?" && helpDialog.open) { helpDialog.close(); return; }
   if ($("dialog[open]")) return; // Modal dialogs own their keyboard, including Escape.
   if (symbols?.key(e)) return;
   if (e.key === "Escape") {
     if ($(":popover-open")) return;
-    if (!$("#help").hidden) { $("#help").hidden = true; return; }
-    if (!$("#review-modal").hidden) { $("#review-modal").hidden = true; return; }
     const drawer = ["notes", "threads"].find(drawerOpen);
     if (drawer) { setDrawer(drawer, false); return; }
     if (tag === "INPUT" || tag === "SELECT") { e.target.blur(); return; }
+    if (document.body.classList.contains("side-open") && window.innerWidth <= 900) { document.body.classList.remove("side-open"); return; }
     // The chat covers the diff on narrow windows; on wide ones it sits beside it and stays.
-    if (CHAT.open && window.innerWidth <= 1200) { setChatOpen(false); return; }
+    if (CHAT.open && window.innerWidth <= 1200) { toggleChat(false); return; }
     clearCursor();
     updateCurrentFromScroll();
-    document.body.classList.remove("side-open");
     return;
   }
-  // Alt stays allowed: on Swedish and other layouts [ ] need Option.
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.metaKey || e.ctrlKey) return;
+  // Alt stays allowed: on Swedish and other layouts [ ] need Option. A checkbox and the slider take no text, so the keys
+  // go on working after them.
+  const typing = tag === "TEXTAREA" || tag === "SELECT" || tag === "INPUT" && !["checkbox", "radio", "range"].includes(e.target.type);
+  if (typing || e.metaKey || e.ctrlKey) return;
   const f = currentFile();
   const key = e.key;
+  // The files scroll and the window doesn't, so with nothing focused these keys would do nothing.
+  if (e.target === document.body && !e.altKey && (!e.shiftKey || key === " ")) {
+    const page = mainEl.clientHeight - toolbarHeight() - 84;  // less a file's header and two lines
+    const by = {ArrowDown: 40, ArrowUp: -40, PageDown: page, PageUp: -page, " ": e.shiftKey ? -page : page, Home: -1e9, End: 1e9}[key];
+    if (by) { e.preventDefault(); mainEl.scrollBy({top: by}); return; }
+  }
+  // Held down, a key goes on through files, stops and the threshold, but doesn't mark file after file as viewed.
+  if (e.repeat && !"jknN[]-+=".includes(key)) return;
   if (key === "F12" && symbols?.supports(f)) {
     e.preventDefault();
     symbols.choose(f, CURSOR?.f === f ? f.hunks[CURSOR.hi].lines[CURSOR.li] : null);
@@ -6236,10 +6725,14 @@ document.addEventListener("keydown", e => {
     "N": () => stepFocus(-1),
     "r": () => markAndAdvance(f),
     "l": () => { if (f) toggleLater(f); },
-    "o": () => { if (f) { setCollapsed(f, !getCard(f).collapsed); if (!getCard(f).collapsed) scrollToCard(f); renderNear(); } },
+    "o": () => {
+      if (!f) return;
+      keepAnchor(() => setCollapsed(f, !getCard(f).collapsed), true);
+      if (!getCard(f).collapsed) { scrollToCard(f); renderNear(); }
+    },
     "O": () => {
       const anyOpen = ORDER.some(x => !isCollapsed(x));
-      keepAnchor(() => { for (const x of ORDER) setCollapsed(x, anyOpen); });
+      keepAnchor(() => { for (const x of ORDER) setCollapsed(x, anyOpen); }, true);
     },
     "m": () => { if (CURSOR) { const l = CURSOR.f.hunks[CURSOR.hi].lines[CURSOR.li]; openNote(CURSOR.f, noteKey(l)); } else toast("Select a line first: n, or click its importance strip"); },
     "M": () => changeMap.open(),
@@ -6268,15 +6761,15 @@ document.addEventListener("keydown", e => {
     "i": () => { S.hideImports = !S.hideImports; applyViewClasses(); refresh("bodies"); },
     "h": () => { S.heat = {strip: "full", full: "off", off: "strip"}[S.heat]; applyViewClasses(); saveSoon(); },
     "s": () => { S.view = S.view === "split" ? "unified" : "split"; applyViewClasses(); refresh("bodies"); },
-    "w": () => { S.wrap = !S.wrap; applyViewClasses(); saveSoon(); },
+    "w": () => { S.wrap = !S.wrap; applyViewClasses(); saveSoon(); drawRailSoon(); },
     "#": () => { S.nums = !S.nums; applyViewClasses(); saveSoon(); },
     "t": () => { setTheme(THEMES[(THEMES.indexOf(S.theme) + 1) % 3]); toast(`Theme: ${S.theme}`); },
     "g": () => mainEl.scrollTo({top: 0}),
     "b": () => document.body.classList.toggle("side-open"),
     "x": () => { if (LENS) setLens(null); },
     "X": () => clearAllFilters(),
-    "c": () => { if (META.comparison) return; setChatOpen(true); (HOST ? inputEl : $("#chat-connect-copy")).focus(); },
-    "?": () => { $("#help").hidden = !$("#help").hidden; },
+    "c": () => { if (META.comparison) return; toggleChat(true); (HOST ? inputEl : $("#chat-connect-copy")).focus(); },
+    "?": () => helpDialog.showModal(),
   }[key];
   if (act) { e.preventDefault(); act(); }
 });
@@ -6542,7 +7035,7 @@ const COMMANDS = {
   goto(c) {
     if (c.thread) {
       if (!THREADS.has(String(c.thread))) throw new Error(`no thread ${c.thread}`);
-      goThread(String(c.thread));
+      if (!goThread(String(c.thread))) throw new Error(`thread ${c.thread} can't be shown: its file is hidden or isn't in this change`);
       return {said: `went to thread ${c.thread}`};
     }
     if (c.to) {
@@ -6556,7 +7049,7 @@ const COMMANDS = {
       return {said: `went to the ${c.to.replace("_", " ")}` + (at && c.to !== "top" ? `: ${at.path}${at.line ? ":" + at.line : ""}` : "")};
     }
     const f = needFile(c.path);
-    if (f.pos == null || ORDER[f.pos] !== f) throw new Error(`${f.path} is hidden by the filters or the marks`);
+    if (isHidden(f)) throw new Error(`${f.path} is hidden by the filters or the marks`);
     const n = parseInt(c.line, 10);
     if (n > 0) {
       const [l] = rowsAt(f, n, n, c.side);
@@ -6573,9 +7066,9 @@ const COMMANDS = {
 
   note(c) {
     const f = needFile(c.path);
-    const n = parseInt(c.line, 10);
+    const n = parseInt(c.line, 10), to = parseInt(c.to, 10);
     if (!(n > 0)) throw new Error("a note needs a line");
-    commitNote(f, (c.side === "old" ? "o" : "n") + n, String(c.text ?? ""), c.by || null);
+    commitNote(f, (c.side === "old" ? "o" : "n") + n, String(c.text ?? ""), c.by || null, to > n ? {from: n, to} : {});
     if (getCard(f).rendered) renderCard(f);
     return {said: c.text ? `wrote a note on ${f.name}:${n}` : `removed the note on ${f.name}:${n}`};
   },
@@ -6590,7 +7083,7 @@ const COMMANDS = {
   collapse(c) {
     const files = c.paths == null || c.paths === "all" ? ORDER.slice() : [].concat(c.paths).map(needFile);
     const on = c.on !== false;
-    keepAnchor(() => { for (const f of files) setCollapsed(f, on); });
+    keepAnchor(() => { for (const f of files) setCollapsed(f, on); }, true);
     return {said: `${plural(files.length, "file")} ${on ? "collapsed" : "expanded"}`};
   },
 
@@ -6670,14 +7163,29 @@ async function run(cmd) {
   }
 }
 
-// What the reader can get back with Undo: settings, filters, the search, the marks and added styles.
+// What the reader can get back with Undo, each by a name of its own: settings, filters, the search, the marks and added
+// styles.
 function snapshot() {
-  return {S: Object.assign({}, S), F: JSON.parse(JSON.stringify(F)), QUERY, LENS, css: ($("#agent-css") || {}).textContent || ""};
+  const flat = (name, values) => Object.fromEntries(Object.entries(values).filter(([, v]) => !Array.isArray(v) || v.length).map(([k, v]) => [name + k, JSON.stringify(v)]));
+  return {...flat("S.", S), ...flat("inc.", F.inc), ...flat("exc.", F.exc), path: F.path, QUERY, LENS, css: ($("#agent-css") || {}).textContent || ""};
+}
+
+// Takes back what one action changed, and leaves what the reader or a later action changed since. When a later one
+// changed the same, that one's Undo goes back to before this one.
+function undo(id) {
+  const {before, after, keys} = CHAT.undo.get(id), now = snapshot();
+  CHAT.undo.delete(id);
+  for (const k of keys) {
+    const later = [...CHAT.undo.entries()].find(([n, a]) => n > id && a.keys.includes(k));
+    if (!later) { if (now[k] === after[k]) now[k] = before[k]; } else if (later[1].before[k] === after[k]) later[1].before[k] = before[k];
+  }
+  restore(now);
 }
 
 function restore(snap) {
-  Object.assign(S, snap.S);
-  Object.assign(F, snap.F);
+  const part = name => Object.fromEntries(Object.entries(snap).filter(([k, v]) => k.startsWith(name) && v !== undefined).map(([k, v]) => [k.slice(name.length), JSON.parse(v)]));
+  Object.assign(S, part("S."));
+  Object.assign(F, {path: snap.path, inc: part("inc."), exc: part("exc.")});
   QUERY = snap.QUERY;
   LENS = snap.LENS;
   rememberSet();
@@ -6712,7 +7220,7 @@ const API = {
   get files() { return FILES; }, get shown() { return ORDER; }, get lens() { return LENS; }, get notes() { return NOTES; },
   get threads() { return [...THREADS.values()]; },
   S, F, META, COMMITS, REASONS, findFile, refresh, renderCard, revealLine, goFile, setCollapsed, setViewed,
-  applyViewClasses, applyTheme, renderMarkdown, toast, $, $$, esc,
+  applyViewClasses, applyTheme, renderMarkdown, githubWords, githubLine, Markdown, namedFile, toast, $, $$, esc,
 };
 window.lens = API;
 
@@ -6722,24 +7230,36 @@ window.lens = API;
 
 const chatEl = $("#chat"), logEl = $("#chat-log"), inputEl = $("#chat-input");
 const CHAT = {open: false, to: "auto", status: {agent: "none", jev: false}, offline: false, busy: "",
-  scope: "browser", awaiting: false, msgs: new Map(), undo: new Map(), n: 0, queue: Promise.resolve()};
+  scope: "browser", awaiting: false, msgs: new Map(), heard: [], undo: new Map(), n: 0, queue: Promise.resolve()};
 const WHO = {you: "You", agent: "Agent", jev: "Jev"};
 const AGENT_STATES = {listening: ["ok", "Agent listening"], working: ["busy", "Agent working"],
-  away: ["off", "Agent away"], none: ["off", "No agent yet"]};
+  joining: ["busy", "Agent joining"], away: ["off", "Agent away"], none: ["off", "No agent yet"]};
 
 function startChat() {
   $("#chat-btn").hidden = false;
   CHAT.to = store.get("review-lens:chat-to", "auto");
   // Where chat would cover the diff, wait for the reader to ask for it.
-  setChatOpen(store.get(KEY + ":chat", window.innerWidth > 1200));
+  showChat(store.get(KEY + ":chat", S.chatOpen && window.innerWidth > 1200));
+  inputEl.value = PARKED.get("chat") || "";
+  sizeInput();
   renderChatHead();
+  listen();
+}
+
+// The browser tries again by itself when the server is away, but gives up when another change's server answers at its
+// address, which can be gone again in a moment.
+function listen() {
   const events = new EventSource("/api/events?t=" + encodeURIComponent(HOST.token));
   events.onmessage = e => {
     let ev = null;
     try { ev = JSON.parse(e.data); } catch (x) { return; }
     onChatEvent(ev);
   };
-  events.onerror = () => { CHAT.offline = true; renderChatHead(); };
+  events.onerror = () => {
+    CHAT.offline = true;
+    renderChatHead();
+    if (events.readyState === EventSource.CLOSED) setTimeout(listen, 3000);
+  };
   events.onopen = () => { CHAT.offline = false; renderChatHead(); };
 }
 
@@ -6751,7 +7271,7 @@ function startSavedChat() {
   $("#chat-status").innerHTML = `<span class="dot off"></span><span>Not connected</span>`;
   $("#chat-btn").title = "Chat: bring in an agent (c)";
   renderConnect();
-  setChatOpen(store.get(KEY + ":chat", false));
+  showChat(store.get(KEY + ":chat", false));
 }
 
 // Shown while no agent is in the chat: what to paste to one with a shell on this computer, so it joins the chat
@@ -6823,14 +7343,33 @@ function servePrompt() {
   ].join("\n");
 }
 
-function setChatOpen(open) {
+function showChat(open) {
   CHAT.open = open;
   chatEl.hidden = !open;
   document.body.classList.toggle("chat-open", open);
   $("#chat-btn").classList.toggle("on", open);
   $("#chat-btn").setAttribute("aria-pressed", open);
-  store.set(KEY + ":chat", open);
+  countUnread();
   requestAnimationFrame(() => { drawRail(); renderNear(); });
+}
+
+function setChatOpen(open) {
+  showChat(open);
+  store.set(KEY + ":chat", open);
+}
+
+// The reader's own choice also goes for the changes they open next, except where the chat would cover the diff.
+function toggleChat(open) {
+  setChatOpen(open);
+  if (window.innerWidth > 1200) { S.chatOpen = open; saveSoon(); }
+}
+
+// The chat's button counts what the agent and Jev wrote since the reader last had the chat open.
+function countUnread() {
+  const key = KEY + ":chat-seen", newest = Math.max(0, ...CHAT.heard);
+  if (CHAT.open && newest) store.set(key, newest);
+  const seen = store.get(key, 0);
+  $("#chat-count").textContent = CHAT.heard.filter(at => at > seen).length || "";
 }
 
 function chatTarget() {
@@ -6843,10 +7382,8 @@ function renderChatHead() {
   $("#chat-status").innerHTML = `<span class="dot ${cls}"></span><span>${text}${s.jev && !CHAT.offline ? " · Jev ready" : ""}</span>`;
   $("#chat-btn .dot").className = "dot " + cls;
   const to = chatTarget();
-  for (const b of $$("#chat-to button")) {
-    b.classList.toggle("on", b.dataset.v === to);
-    b.disabled = b.dataset.v === "jev" && !s.jev;
-  }
+  $("#chat-to").hidden = !s.jev;  // without Jev everything goes to the agent
+  for (const b of $$("#chat-to button")) b.classList.toggle("on", b.dataset.v === to);
   inputEl.placeholder = {
     auto: s.jev ? "Ask anything: Jev changes the page, the agent answers the rest" : "Message the agent",
     agent: "Message the agent", jev: "Ask Jev to show, hide, mark or find lines",
@@ -6864,64 +7401,82 @@ function renderBusy() {
 }
 
 // The reader's notes and viewed files are kept with the change on its server as well as in this browser, so the
-// change's page finds them at another address or in another browser. The newer of the two wins.
+// change's page finds them at another address or in another browser. :state-since is the version that both had last,
+// and :state-new when the reader last changed it here since. The server puts that together with what was changed in
+// another browser meanwhile.
 let STATE_PUSH = 0;
 
 function keptLocally() {
-  store.set(KEY + ":state-at", Date.now() / 1000);
+  store.set(KEY + ":state-new", Date.now());
   if (!HOST) return;
   clearTimeout(STATE_PUSH);
-  STATE_PUSH = setTimeout(pushState, 600);
+  STATE_PUSH = setTimeout(() => pushState(), 600);
 }
 
 function savedReviewState() {
-  return JSON.stringify({notes: NOTES, viewed: VIEWED, later: [...LATER]});
+  return JSON.stringify({notes: NOTES, viewed: VIEWED, later: [...LATER], since: store.get(KEY + ":state-since", "")});
 }
 
-async function pushState() {
+// A page that opens takes in what the server has from elsewhere. Later on it stays as the reader sees it.
+async function pushState(opening) {
   STATE_PUSH = 0;
+  const sent = store.get(KEY + ":state-new", 0);
   try {
     const r = await fetch("/api/state", {method: "POST", headers: {"Content-Type": "application/json", "X-Lens-Token": HOST.token},
       body: savedReviewState()});
-    if (r.ok) store.set(KEY + ":state-at", (await r.json()).at);
-  } catch (e) { /* the server has gone: the next one gets them with the next change */ }
+    if (!r.ok) return;
+    const {version, state} = await r.json();
+    store.set(KEY + ":state-since", version);
+    if (store.get(KEY + ":state-new", 0) !== sent) return;  // changed again meanwhile, which goes next
+    store.set(KEY + ":state-new", 0);
+    if (state && opening) takeState(state);
+  } catch (e) { /* the server has gone: the next one gets them */ }
 }
 
-// What wasn't sent yet goes as the tab closes or reloads.
+// What wasn't sent yet goes as the tab closes or reloads, and what the reader was writing waits for them.
 window.addEventListener("pagehide", () => {
+  if (EDITING) keepWriting();
+  if (REVIEW) keepSummary();
+  if (HOST) park("chat", inputEl.value);
   if (!HOST || !STATE_PUSH) return;
   clearTimeout(STATE_PUSH);
   navigator.sendBeacon("/api/state?t=" + encodeURIComponent(HOST.token),
     new Blob([savedReviewState()], {type: "application/json"}));
 });
 
+// adoptState gets what the server keeps, as the page opens or finds its server again.
 function adoptState(state) {
-  const local = store.get(KEY + ":state-at", 0), kept = (state && state.at) || 0;
-  if (kept > local) {
-    NOTES = state.notes || {};
-    VIEWED = state.viewed || {};
-    LATER = new Set(state.later || []);
-    store.set(KEY + ":later-files", [...LATER]);
-    store.set(KEY + ":notes", NOTES);
-    store.set(KEY + ":viewed", VIEWED);
-    store.set(KEY + ":state-at", kept);
-    HEADS++;
-    refresh("filters", true);
-    renderNotesCount();
-    if (!$("#notes-drawer").hidden) renderNotes();
-  } else if (local > kept) {
-    pushState();
-  }
+  const some = Object.keys(NOTES).length + Object.keys(VIEWED).length + LATER.size > 0;
+  if (store.get(KEY + ":state-new", some) || !state && some) pushState(true);
+  else if (state && state.version !== store.get(KEY + ":state-since", "")) takeState(state);
+}
+
+function takeState(state) {
+  NOTES = state.notes || {};
+  followLines();
+  VIEWED = state.viewed || {};
+  LATER = new Set(state.later || []);
+  store.set(KEY + ":later-files", [...LATER]);
+  store.set(KEY + ":notes", NOTES);
+  store.set(KEY + ":viewed", VIEWED);
+  store.set(KEY + ":state-since", state.version);
+  store.set(KEY + ":state-new", 0);
+  HEADS++;
+  refresh("filters", true);
+  renderNotesCount();
+  if (!$("#notes-drawer").hidden) renderNotes();
 }
 
 // The pull request has commits on GitHub that the page lacks: Update makes the page again with them, keeping the
-// notes, viewed files, chat and threads.
+// notes, viewed files, chat and threads. A page that is served in a terminal is started again there.
 function showUpdate(head) {
   const bar = $("#update-bar");
-  if (!head || !META.head || head === META.head || store.get(KEY + ":later", "") === head) { bar.hidden = true; return; }
-  bar.hidden = false;
-  bar.innerHTML = `<span>The pull request has newer commits on GitHub (<code>${esc(head.slice(0, 7))}</code>).</span>` +
-    `<button class="btn primary" data-update="now">Update</button><button class="link" data-update="later">Later</button>`;
+  if (!head || !META.head || head === META.head || store.get(KEY + ":later", "") === head) { showBar(bar, false); return; }
+  showBar(bar, true, () => {
+    bar.innerHTML = `<span>The pull request has newer commits on GitHub (<code>${esc(head.slice(0, 7))}</code>).` +
+      `${CHAT.updates ? "" : " Run <code>review-lens</code> again to see them."}</span><button class="link" data-update="later">Later</button>` +
+      (CHAT.updates ? `<button class="btn primary" data-update="now">Update</button>` : "");
+  });
 }
 
 $("#update-bar").addEventListener("click", e => {
@@ -6930,20 +7485,19 @@ $("#update-bar").addEventListener("click", e => {
   if (b.dataset.update === "now") { updatePage(b); return; }
   const bar = $("#update-bar"), head = (bar.querySelector("code") || {}).textContent;
   store.set(KEY + ":later", GH && GH.head ? GH.head : head);
-  bar.hidden = true;
+  showBar(bar, false);
 });
 
 async function updatePage(button) {
   const bar = $("#update-bar");
   button.disabled = true;
   try {
-    const r = await fetch("/api/update", {method: "POST", headers: {"Content-Type": "application/json", "X-Lens-Token": HOST.token}, body: "{}"});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+    await reach("/api/update", {});
     bar.innerHTML = `<span>Making the page again with the new commits; it reloads by itself.</span>`;
     bar.hidden = false;
   } catch (err) {
     button.disabled = false;
-    toast(err.message);
+    toast(reason(err));
   }
 }
 
@@ -6955,6 +7509,7 @@ function onChatEvent(ev) {
     CHAT.session = ev.session;
     logEl.replaceChildren();
     CHAT.msgs.clear();
+    CHAT.heard = [];
     SETS.clear();
     CHAT.awaiting = false;
     for (const m of ev.history || []) {
@@ -6964,8 +7519,10 @@ function onChatEvent(ev) {
       else if (m.from === "you" && m.routed === "agent") CHAT.awaiting = true;
     }
     if (!(ev.history || []).length) showHints();
+    countUnread();
     CHAT.status = ev.status || CHAT.status;
     renderChatHead();
+    CHAT.updates = !!ev.updates;
     GH = ev.github || null;
     CHECKS = ev.checks || CHECKS;  // the change's next server reads them again in a moment
     setPull(ev.pull);
@@ -6980,6 +7537,7 @@ function onChatEvent(ev) {
   } else if (ev.type === "msg") {
     hideHints();
     addMsg(ev.msg);
+    countUnread();
     if (ev.msg.from === "agent") { CHAT.awaiting = false; renderBusy(); }
   } else if (ev.type === "status") {
     CHAT.status = ev;
@@ -6991,7 +7549,8 @@ function onChatEvent(ev) {
     routeTag(ev);
     if (ev.to === "agent") { CHAT.awaiting = true; renderBusy(); }
   } else if (ev.type === "do") {
-    CHAT.queue = CHAT.queue.then(() => runRemote(ev));
+    // One after the other. A script that never ends holds up the next ones for as long as its sender waits for it.
+    CHAT.queue = CHAT.queue.then(() => Promise.race([runRemote(ev), new Promise(go => setTimeout(go, 30000))]));
   } else if (ev.type === "thread") {
     onThreadEvent(ev);
   } else if (ev.type === "reload") {
@@ -7034,42 +7593,29 @@ function addMsg(m) {
     appendLog(el);
     return;
   }
-  el.className = "msg " + from;
+  // Who speaks is said when it changes.
+  el.className = `msg ${from}${logEl.lastElementChild?.matches(`.msg.${from}`) ? " more" : ""}`;
+  if (from === "agent" || from === "jev") CHAT.heard.push(m.at || 0);
   const at = m.thread ? ` · ${m.mode === "write" ? "write a comment" : "ask"} at <a href="#" data-thread-go="${esc(m.thread)}">${esc(m.where || "a thread")}</a>` : "";
   el.innerHTML = `<div class="who">${esc(WHO[m.from] || "review-lens")}${at}<span class="to"></span></div>` +
     (from === "you" ? `<div class="body">${esc(m.text)}</div>` : `<div class="body md">${renderMarkdown(m.text)}</div>`);
-  if (from !== "you") linkCode(el);
   CHAT.msgs.set(m.id, el);
   appendLog(el);
   if (m.routed) routeTag({id: m.id, to: m.routed, label: m.label});
 }
 
+// Who a message went to, where there are two who could have it.
 function routeTag(ev) {
   const el = CHAT.msgs.get(ev.id);
-  if (el) $(".to", el).textContent = ` → ${ev.to === "agent" ? "the agent" : "Jev"}${ev.label ? " · " + ev.label : ""}`;
-}
-
-// `File.kt:42` in what the agent or Jev writes becomes a link to that line.
-function linkCode(el) {
-  for (const code of $$(".body code", el)) {
-    const m = /^([^\s:`]+\.\w+)(?::(\d+))?(?:[-–]\d+)?$/.exec(code.textContent.trim());
-    let f = null;
-    try { f = m && findFile(m[1]); } catch (e) { f = null; }
-    if (!f) continue;
-    const a = document.createElement("a");
-    a.href = "#";
-    a.dataset.goto = f.path + (m[2] ? ":" + m[2] : "");
-    a.title = `Go to ${f.path}${m[2] ? " line " + m[2] : ""}`;
-    code.replaceWith(a);
-    a.appendChild(code);
-  }
+  if (!el || !HOST?.jev) return;
+  $(".to", el).textContent = ` → ${ev.to === "agent" ? "the agent" : "Jev"}${ev.label ? " · " + ev.label : ""}`;
+  el.classList.remove("more");
 }
 
 function showHints() {
-  const langs = new Map();
-  for (const f of FILES) if (f.lang && f.kind === "source") langs.set(f.lang, (langs.get(f.lang) || 0) + 1);
-  const lang = [...langs.entries()].sort((a, b) => b[1] - a[1]).map(([l]) => l)[0];
-  const name = lang ? lang[0].toUpperCase() + lang.slice(1) : null;
+  const names = new Map();
+  for (const f of FILES) if (f.lang && f.kind === "source") names.set(typeOf(f.ext)[1], (names.get(typeOf(f.ext)[1]) || 0) + 1);
+  const [name] = [...names.entries()].sort((a, b) => b[1] - a[1])[0] || [];
   const hints = ["Show me all hardcoded strings", name ? `Only ${name} files` : "Hide the tests", "Side by side, and fold quiet lines",
     "What does this change do?"];
   const el = document.createElement("div");
@@ -7112,12 +7658,12 @@ function logAction(ev, cmds, results, snap) {
   const scripts = cmds.filter(c => c && (c.do === "js" || c.do === "css")).map(c => c.code ?? c.css);
   if (said.length || scripts.length || !sets.some(Boolean)) {
     const id = ++CHAT.n;
-    const undo = snap && results.some((r, k) => r.ok && !(cmds[k] && QUIET.has(cmds[k].do)));  // only when something changed
-    if (undo) CHAT.undo.set(id, snap);
+    const after = snap && snapshot(), keys = snap ? Object.keys({...snap, ...after}).filter(k => snap[k] !== after[k]) : [];
+    if (keys.length) CHAT.undo.set(id, {before: snap, after, keys});
     const el = document.createElement("div");
     el.className = "act";
     el.innerHTML = `<b>${esc(WHO[ev.from] || "A script")}</b>${ev.label ? ` <span class="muted">(${esc(ev.label)})</span>` : ""}: ${said.join("; ") || "done"}` +
-      (undo ? ` <button class="link" data-undo="${id}" title="Put back the settings, filters, search and marks from before">Undo</button>` : "") +
+      (keys.length ? ` <button class="link" data-undo="${id}" title="Put back the settings, filters, search, marks and styles that this changed">Undo</button>` : "") +
       (scripts.length ? `<details><summary>What it ran</summary><pre>${esc(scripts.join("\n\n"))}</pre></details>` : "");
     appendLog(el);
   }
@@ -7135,7 +7681,7 @@ function setCard(set) {
   const el = document.createElement("div");
   el.className = "set-card";
   el.dataset.set = set.id;
-  el.innerHTML = `<span class="lens-dot" aria-hidden="true">◆</span><div class="set-main"><div class="set-name">${esc(set.name)}</div>` +
+  el.innerHTML = `${DOT}<div class="set-main"><div class="set-name">${esc(set.name)}</div>` +
     `<div class="set-what">${setWhat(set)} · ${esc(WHO[set.from] || set.from || "marked")}</div></div>` +
     `<button class="btn" data-set="${set.id}">Show</button>`;
   return el;
@@ -7147,11 +7693,10 @@ async function sendChat(text) {
   inputEl.value = "";
   sizeInput();
   try {
-    const r = await fetch("/api/chat", {method: "POST", headers: {"Content-Type": "application/json", "X-Lens-Token": HOST.token},
-      body: JSON.stringify({text, to: chatTarget(), state: chatState()})});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+    await reach("/api/chat", {text, to: chatTarget(), state: chatState()});
   } catch (e) {
-    if (!inputEl.value) inputEl.value = text;
+    inputEl.value = [text, inputEl.value].filter(Boolean).join("\n");  // before what was written since
+    sizeInput();
     toast(`Couldn't send it: ${e.message}`);
   }
 }
@@ -7176,14 +7721,14 @@ inputEl.addEventListener("keydown", e => {
 });
 $("#chat-to").addEventListener("click", e => {
   const b = e.target.closest("button");
-  if (!b || b.disabled) return;
+  if (!b) return;
   CHAT.to = b.dataset.v;
   store.set("review-lens:chat-to", CHAT.to);
   renderChatHead();
   inputEl.focus();
 });
-$("#chat-btn").addEventListener("click", () => { setChatOpen(!CHAT.open); if (CHAT.open) inputEl.focus(); });
-$("#chat-close").addEventListener("click", () => setChatOpen(false));
+$("#chat-btn").addEventListener("click", () => { toggleChat(!CHAT.open); if (CHAT.open) inputEl.focus(); });
+$("#chat-close").addEventListener("click", () => toggleChat(false));
 $("#chat-connect-scope").addEventListener("click", e => {
   const selected = e.target.closest("button[data-scope]");
   if (!selected) return;
@@ -7196,12 +7741,10 @@ $("#chat-connect-scope").addEventListener("click", e => {
 });
 $("#chat-disconnect").addEventListener("click", async () => {
   try {
-    const r = await fetch("/api/disconnect", {method: "POST", headers: {"Content-Type": "application/json", "X-Lens-Token": HOST.token},
-      body: JSON.stringify({session: CHAT.status.browserSession})});
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+    await reach("/api/disconnect", {session: CHAT.status.browserSession});
     toast("Agent disconnected from all browser PRs");
   } catch (error) {
-    toast(`Could not disconnect the agent. ${error.message}`);
+    toast(`Couldn't disconnect the agent: ${error.message}`);
   }
 });
 $("#chat-connect-copy").addEventListener("click", e => {
@@ -7218,23 +7761,14 @@ $("#chat-connect-show").addEventListener("click", e => {
   e.currentTarget.setAttribute("aria-expanded", String(show));
 });
 logEl.addEventListener("click", e => {
-  const undo = e.target.closest("[data-undo]");
-  if (undo) {
-    const snap = CHAT.undo.get(+undo.dataset.undo);
-    if (snap) restore(snap);
-    CHAT.undo.delete(+undo.dataset.undo);
-    undo.replaceWith(Object.assign(document.createElement("span"), {className: "muted", textContent: "undone"}));
+  const back = e.target.closest("[data-undo]");
+  if (back) {
+    undo(+back.dataset.undo);
+    back.replaceWith(Object.assign(document.createElement("span"), {className: "muted", textContent: "undone"}));
     return;
   }
   const thread = e.target.closest("[data-thread-go]");
   if (thread) { e.preventDefault(); goThread(thread.dataset.threadGo); return; }
-  const go = e.target.closest("[data-goto]");
-  if (go) {
-    e.preventDefault();
-    const [, path, line] = /^(.*?)(?::(\d+))?$/.exec(go.dataset.goto);
-    run({do: "goto", path, line}).then(r => { if (!r.ok) toast(r.error); });
-    return;
-  }
   const card = e.target.closest("button[data-set]");
   if (card) {
     if (LENS && LENS.card === +card.dataset.set) setLens(null);
@@ -7242,7 +7776,7 @@ logEl.addEventListener("click", e => {
     return;
   }
   const hint = e.target.closest("[data-hint]");
-  if (hint) sendChat(hint.dataset.hint);
+  if (hint) { hideHints(); sendChat(hint.dataset.hint); }  // gone at once, so a second click doesn't send it again
 });
 
 $("#threads-btn").addEventListener("click", () => setDrawer("threads", !drawerOpen("threads")));
@@ -7258,18 +7792,23 @@ $("#threads-list").addEventListener("click", e => {
 });
 
 $("#lens-bar").addEventListener("click", e => {
-  const b = e.target.closest("button[data-lens]");
-  if (!b || !LENS) return;
-  if (b.dataset.lens === "clear") setLens(null);
-  else stepFocus(b.dataset.lens === "next" ? 1 : -1);
+  if (LENS && e.target.closest('[data-lens="clear"]')) setLens(null);
 });
 $("#lens-bar").addEventListener("change", e => {
   if (e.target.dataset.lens === "only" && LENS) { LENS.only = e.target.checked; setLens(LENS); }
-  else if (e.target.dataset.lens === "pick" && e.target.value) showSet(+e.target.value);
+  else if (e.target.id === "lens-pick" && e.target.value) showSet(+e.target.value);
 });
 
 // ---------------------------------------------------------------------------------------------------------------
 // Start
+
+// The file that the address names, as #file=<path>. A % that starts no escape stands for itself.
+function linkedFile() {
+  let hash = location.hash.slice(1);
+  try { hash = decodeURIComponent(hash); } catch (e) { /* as it is */ }
+  return hash.startsWith("file=") ? FILES.find(f => f.path === hash.slice(5)) : null;
+}
+window.addEventListener("hashchange", () => goFile(linkedFile()));
 
 function start() {
   analysisButton.hidden = !analysisHost;
@@ -7280,6 +7819,7 @@ function start() {
   fitToolbar(true);
   setToolbarHeight();  // before the cards and the tree: measured now, it lays out a page of a few elements
   setDim();
+  followLines();
   recomputeScores();
   computeOrder();
   layoutCards();
@@ -7291,9 +7831,8 @@ function start() {
   renderNotesCount();
   railModel();
   if (S.filtersOpen || Object.values(F.inc).some(v => v && v.length) || Object.values(F.exc).some(v => v && v.length)) openFilters();
-  const hash = decodeURIComponent(location.hash.replace(/^#/, ""));
   const place = store.get(KEY + ":place", null);
-  const fromHash = hash.startsWith("file=") ? FILES.find(f => f.path === hash.slice(5)) : null;
+  const fromHash = linkedFile();
   if (fromHash) goFile(fromHash);
   else if (place) {
     // Back where the reader left off; twice, since drawing the cards above changes their heights.
@@ -7303,9 +7842,12 @@ function start() {
         mainEl.scrollTop = fileTop(f) + (place.off || 0);
         renderNear();
       }
+      // The line itself, as what was opened in the file above it is closed again, and new commits move it.
+      const l = place.nk && lineForNote(f, place.nk), n = place.nk && place.nk[0] === "n" ? +place.nk.slice(1) : 0;
+      if (l || openContext(f, n)) keepRow({f, hi: l?.hi, li: l?.li, nk: place.nk, top: place.top});
     }
   }
-  if (window.matchMedia) window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => drawRail());
+  if (window.matchMedia) window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { standStill(); drawRail(); });
   renderNear();
   updateCurrentFromScroll();
   drawRail();
@@ -7323,7 +7865,7 @@ const viewer = HOST && window.parent !== window && location.ancestorOrigins?.[0]
 if (/^(chrome|safari-web)-extension:\/\//.test(viewer)) window.parent.postMessage({type: "review-lens-page", title: document.title}, viewer);
 if (analysisHost) scheduleAnalysis();
 const firmwareHost = META.comparisonFirmware || (HOST?.firmware ? HOST : null);
-const updateFirmware = firmwareHost && firmwarePanel(firmwareHost, { setFirmwareEvidence, functionHit, $, esc, plural, fmt, BY_PATH, BY_OLD_PATH, rowsAt, pathHTML, byPath, changeRowsHTML, goFile, revealLine });
+const updateFirmware = firmwareHost && firmwarePanel(firmwareHost, { setFirmwareEvidence, functionHit, $, esc, plural, fmt, signed, BY_PATH, BY_OLD_PATH, rowsAt, pathHTML, byPath, changeRowsHTML, goFile, revealLine });
 if (META.progressive) loadProgressiveAttribution();
 
 async function loadProgressiveAttribution() {

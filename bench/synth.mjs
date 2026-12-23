@@ -257,7 +257,8 @@ export function git(root, args, date = 0) {
   const env = { ...process.env, GIT_AUTHOR_DATE: `${1760000000 + date} +0000`, GIT_COMMITTER_DATE: `${1760000000 + date} +0000`,
     GIT_AUTHOR_NAME: 'Bench', GIT_AUTHOR_EMAIL: 'bench@example.invalid', GIT_COMMITTER_NAME: 'Bench', GIT_COMMITTER_EMAIL: 'bench@example.invalid',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-  return execFileSync('git', ['-C', root, '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  // The upkeep that a commit starts would still write to the folder when it gets its name, or is removed.
+  return execFileSync('git', ['-C', root, '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 export function makeRepo(size, cache = cacheRoot()) {
   size = size.toUpperCase();

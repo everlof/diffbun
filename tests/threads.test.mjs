@@ -5,8 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { after, before, describe, test } from 'node:test';
-import { chromium } from 'playwright';
-import { newPage, requireBinary, runLens, settled, startServer, waitFor } from './helpers.mjs';
+import { crowded, launchBrowser, newPage, NO_BROWSER, requireBinary, runLens, settled, startServer, waitFor } from './helpers.mjs';
 
 const exec = promisify(execFile);
 
@@ -41,15 +40,8 @@ describe('threads in the served page', { concurrency: false }, () => {
   let browser, unavailable, folder, repo, server;
 
   before(async () => {
-    try {
-      browser = await chromium.launch({ channel: 'chrome', headless: true });
-    } catch (error) {
-      if (/Chromium distribution 'chrome' is not found|Executable doesn't exist/.test(error.message)) {
-        unavailable = 'Browser checks require installed Google Chrome (Playwright channel: chrome).';
-        return;
-      }
-      throw error;
-    }
+    browser = await launchBrowser();
+    if (!browser) { unavailable = NO_BROWSER; return; }
     await requireBinary();
     folder = await mkdtemp(path.join(os.tmpdir(), 'review-lens-threads-'));
     repo = await cartRepo(path.join(folder, 'repo'));
@@ -110,6 +102,7 @@ describe('threads in the served page', { concurrency: false }, () => {
     assert.match(shown, /1 ran[\s\S]*1 reasoned[\s\S]*1 assumed/, 'a claim citing no recorded run counts as reasoned');
     assert.match(shown, /no recorded run/);
     assert.doesNotMatch(await page.locator('.thread .en.experiment').innerText(), /sandboxes/, 'paths are the checkout\'s own');
+    assert.deepEqual(await crowded(page, '.thread'), []);
 
     // Doubt the answer: the ask names it, and the agent hears what it's about.
     await page.locator('.en.answer [data-th="ask"]').click();
@@ -162,8 +155,9 @@ describe('threads in the served page', { concurrency: false }, () => {
     assert.ok(await thread.locator('.en .av').count() >= 2, 'entries have avatars');
     await page.locator('#threads-btn').click();
     assert.match(await page.locator('#threads-filter').innerText(), /All[\s\S]*Drafts/);
-    await page.locator('#threads-filter [data-tf="drafts"]').click();
+    await page.locator('#threads-filter [data-tf="drafts"]').press('Enter');
     assert.equal(await page.locator('#threads-list .tl-item').count(), 1, 'the drafts filter keeps the thread with a draft');
+    assert.deepEqual(await page.evaluate(() => [document.activeElement.dataset.tf, document.activeElement.getAttribute('aria-pressed')]), ['drafts', 'true'], 'the keyboard stays at the filter');
     await page.locator('#threads-show').click();
     assert.equal(await page.evaluate(() => lens.lens && lens.lens.name), 'Threads', 'the threads alone are shown in the diff');
     await page.locator('#threads-show').click();
@@ -229,5 +223,103 @@ describe('threads in the served page', { concurrency: false }, () => {
     assert.deepEqual(result, {
       tables: 1, cells: ['a | b', 'x | y', 'test', '<img src="example">'], code: '| a | b |\n|---|---|', images: 0,
     });
+  });
+
+  test('a suggestion, an input method and a message that fails leave the reader their words', { timeout: 60_000 }, async t => {
+    if (unavailable) return t.skip(unavailable);
+    const page = await newPage(browser, server.url, t);
+    const box = page.locator('.note.composer textarea'), chip = name => page.locator('[data-cmp-chip]', { hasText: name });
+    await page.locator('.r .ln.n[data-nk="n3"]').click();
+    await chip('called twice').click();
+    await chip('list is empty').click();
+    assert.equal(await box.inputValue(), 'What if the list is empty?', 'one suggestion takes the place of another');
+    await box.fill('This adds up strings too. ');
+    await chip('list is empty').click();
+    assert.equal(await box.inputValue(), 'This adds up strings too. What if the list is empty?');
+
+    // While an input method makes a word, Escape is for that word. Then it closes the box again.
+    const keys = await page.context().newCDPSession(page);
+    await keys.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 });
+    await page.keyboard.press('Escape');
+    assert.equal(await box.count(), 1);
+    await keys.send('Input.insertText', { text: 'に' });
+    await page.keyboard.press('Escape');
+    assert.equal(await box.count(), 0);
+
+    // A message that can't be sent comes back before what was written since, and shows whole.
+    let fail;
+    await page.route('**/api/chat', async route => { await new Promise(resolve => { fail = resolve; }); await route.abort(); });
+    const chat = page.locator('#chat-input'), tall = () => chat.evaluate(el => el.offsetHeight);
+    await chat.fill('One\nTwo\nThree\nFour');
+    const before = await tall();
+    await chat.press('Enter');
+    await chat.pressSequentially('Five');
+    await waitFor(() => fail, { message: 'the message was not sent' });
+    fail();
+    await waitFor(async () => await chat.inputValue() === 'One\nTwo\nThree\nFour\nFive', { message: 'the message did not come back' });
+    assert.ok(await tall() > before);
+    assert.equal(await page.locator('#toast').innerText(), "Couldn't send it: the page's server has stopped");
+  });
+
+  test('a draft discarded under the reader leaves them their words, and the marks of the threads follow them', { timeout: 60_000 }, async t => {
+    if (unavailable) return t.skip(unavailable);
+    await agent('draft', '--path', 'src/cart.js', '--line', '5', 'Say why.');
+    const page = await newPage(browser, server.url, t);
+    const box = page.locator('.note.composer textarea'), drafted = page.locator('.thread', { hasText: 'Say why.' });
+    await drafted.locator('[data-th="compose"]').click();
+    await box.fill('My own words.');
+    for (let i = 0; i < 2; i++) await drafted.locator('[data-th="discard"]').click();
+    await waitFor(async () => await drafted.count() === 0, { message: 'the draft was not discarded' });
+    assert.match(await page.locator('.note.composer').innerText(), /^Line 5/, 'its thread is gone, so they go to the line');
+    assert.equal(await box.inputValue(), 'My own words.');
+    await page.keyboard.press('Escape');
+
+    // The reader wants the other rows too, and the marks go with the last thread.
+    await page.locator('#threads-btn').click();
+    await page.locator('#threads-show').click();
+    await page.locator('#threads-close').click();
+    await page.locator('#lens-bar [data-lens="only"]').uncheck();
+    await agent('draft', '--path', 'src/cart.js', '--line', '3', 'One more.');
+    await page.locator('.thread', { hasText: 'One more.' }).waitFor();
+    assert.equal(await page.evaluate(() => lens.lens.only), false);
+    for (const id of await page.evaluate(() => lens.threads.map(t => t.id))) {
+      // One that is only a draft is discarded.
+      const at = page.locator(`.thread[data-thread="${id}"]`), remove = at.locator('[data-th="delete-thread"], [data-th="discard"]').first();
+      await remove.click();
+      await remove.click();
+      await waitFor(async () => await at.count() === 0, { message: 'the thread was not deleted' });
+    }
+    assert.equal(await page.evaluate(() => lens.lens), null);
+  });
+
+  test('a note that is only looked at stays the agent\'s, and a question goes once though its card is drawn again', { timeout: 60_000 }, async t => {
+    if (unavailable) return t.skip(unavailable);
+    const page = await newPage(browser, server.url, t);
+    const line = n => page.locator(`.r .ln.n[data-nk="n${n}"]`), ask = page.locator('[data-cmp="ask"]');
+    await agent('do', '{"do":"note","path":"src/cart.js","line":6,"text":"Look here."}');
+    await line(6).click();
+    await line(3).click();
+    assert.match(await page.locator('.note', { hasText: 'Look here.' }).innerText(), /by the agent/);
+
+    const sent = [];
+    await page.route('**/api/thread', async route => { await new Promise(resolve => { sent.push(resolve); }); await route.continue(); });
+    await page.locator('.note.composer textarea').fill('Is this right?');
+    await ask.click();
+    await agent('draft', '--path', 'src/cart.js', '--line', '5', 'Another one.');
+    await page.locator('.thread', { hasText: 'Another one.' }).waitFor();
+    await ask.click();
+    await waitFor(() => sent.length, { message: 'the question was not sent' });
+    for (const go of sent) go();
+    await waitFor(async () => await ask.count() === 0, { message: 'the box did not close' });
+    assert.equal(sent.length, 1);
+  });
+
+  test('a script that never ends holds the agent up only for a while', { timeout: 60_000 }, async t => {
+    if (unavailable) return t.skip(unavailable);
+    const page = await newPage(browser, server.url, t);
+    await page.clock.install();
+    await assert.rejects(agent('do', '--timeout', '1', '{"do":"js","code":"await new Promise(() => {})"}'), /didn't answer/);
+    await page.clock.fastForward(30_000);
+    assert.equal(JSON.parse(await agent('do', '--timeout', '10', '{"do":"set","wrap":true}')).ok, true);
   });
 });

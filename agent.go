@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,12 +12,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 type AgentExitError struct {
@@ -85,6 +88,18 @@ func FindSession(path string) (map[string]any, error) {
 		}
 		return s, err
 	}
+	pages, err := servedPages()
+	if err != nil {
+		return nil, err
+	}
+	if len(pages) == 0 {
+		return nil, errors.New("no review page is being served; start one with review-lens --serve")
+	}
+	return pages[0], nil
+}
+
+// servedPages are the sessions of the pages that are served now, the one served last first.
+func servedPages() ([]map[string]any, error) {
 	entries, err := os.ReadDir(filepath.Join(CacheDir(), "serve"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -105,13 +120,42 @@ func FindSession(path string) (map[string]any, error) {
 		candidates = append(candidates, candidate{filepath.Join(CacheDir(), "serve", entry.Name()), info.ModTime()})
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].modified.After(candidates[j].modified) })
+	pages := []map[string]any{}
 	for _, candidate := range candidates {
 		s, err := readSession(candidate.path)
 		if err == nil && ProcessAlive(asInt(s["pid"])) {
-			return s, nil
+			pages = append(pages, s)
 		}
 	}
-	return nil, errors.New("no review page is being served; start one with review-lens --serve")
+	return pages, nil
+}
+
+// otherPages are the pages served now besides this session's, by what a person or an agent needs to tell them apart.
+func otherPages(session map[string]any) []any {
+	pages, _ := servedPages()
+	others := []any{}
+	for _, s := range pages {
+		if s["token"] != session["token"] {
+			others = append(others, map[string]any{"title": pageName(s), "url": s["url"]})
+		}
+	}
+	return others
+}
+
+// pageName is what a session's page shows: its title, with the pull request's number where it has one. Somebody else
+// wrote the title, and what a terminal would take for a command isn't part of it.
+func pageName(session map[string]any) string {
+	title := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, asString(session["title"]))
+	label := asString(session["label"])
+	if title == "" || strings.Contains(title, label) {
+		return cmp.Or(title, label, "the review page")
+	}
+	return title + " (" + label + ")"
 }
 
 var agentTransport = &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext, ResponseHeaderTimeout: 0, MaxIdleConnsPerHost: 4}
@@ -143,6 +187,9 @@ func AgentCall(ctx context.Context, session map[string]any, method, path string,
 	request.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Transport: agentTransport, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(request)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, fmt.Errorf("the review page's server at %s didn't answer within %s", base.Host, timeout.Round(time.Second))
+	}
 	if err != nil {
 		return nil, &AgentGone{err}
 	}
@@ -192,6 +239,21 @@ func agentError(err error) error {
 		return fmt.Errorf("the review page's server has stopped (%s)", gone)
 	}
 	return err
+}
+
+// nextServer is the server that took over the change from one that stopped: the change was launched again, or the
+// reader pressed Update in the page. Its agent goes on there, with the messages nobody had taken.
+func nextServer(session map[string]any, wait time.Duration) map[string]any {
+	id := asString(session["review"])
+	for deadline := time.Now().Add(wait); id != ""; time.Sleep(100 * time.Millisecond) {
+		if s := LiveReview(id); s != nil && s["token"] != session["token"] && asString(s["started"]) >= asString(session["started"]) {
+			return s
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+	return nil
 }
 func prettyJSON(v any) string {
 	raw, err := json.MarshalIndent(v, "", " ")
@@ -248,6 +310,10 @@ func describeAgent(got, session map[string]any) string {
 		if len(threads) > 1 {
 			out = append(out, "They asked in threads "+strings.Join(threads, ", ")+": answer each in its own.", "")
 		}
+		chat := slices.ContainsFunc(msgs, func(msg any) bool { return asString(asMap(msg)["thread"]) == "" })
+		if chat {
+			out = append(out, steps[0]) // what they wrote in the chat has its answer there
+		}
 		steps = ThreadSteps(asInt(session["port"]), threads[len(threads)-1])
 	}
 	if browser != "" {
@@ -289,6 +355,9 @@ func AgentSteps(port int, first bool) []string {
 	return steps
 }
 
+// An option's name. A comment or an answer can start with a dash too, as a list does.
+var agentOptionRE = regexp.MustCompile(`^--?[A-Za-z][A-Za-z-]*$`)
+
 type agentArgs struct {
 	command, session string
 	pos              []string
@@ -329,7 +398,7 @@ func parseAgentArgs(argv []string) (*agentArgs, error) {
 			a.flags["help"] = true
 			continue
 		}
-		if strings.HasPrefix(arg, "-") && arg != "-" {
+		if agentOptionRE.MatchString(key) {
 			bools := map[string]bool{"--browser": true, "--json": true, "--context": true, "--marked": true, "--all": true, "--mark": true, "--resolve": true, "--network": true, "--new": true}
 			vals := map[string]bool{"--timeout": true, "--match": true, "--path": true, "--kind": true, "--min": true, "--max": true, "--side": true, "--limit": true, "--name": true, "-n": true, "--state": true, "--wait": true, "--about": true, "--evidence": true, "--line": true, "--start": true, "--at": true, "--method": true, "--file": true, "--assume": true, "--experiment": true}
 			if bools[key] {
@@ -387,6 +456,9 @@ func parseAgentArgs(argv []string) (*agentArgs, error) {
 		if !options[key] {
 			return nil, fmt.Errorf("%s does not accept --%s", a.command, key)
 		}
+	}
+	if a.command == "lines" && len(a.paths) > 1 {
+		return nil, errors.New("lines takes one --path, such as --path '*.kt !test'")
 	}
 	switch a.command {
 	case "do", "find":
@@ -454,18 +526,12 @@ func RunAgent(argv []string) error {
 	}
 	switch args.command {
 	case "wait":
-		var deadline time.Time
-		if _, ok := args.values["timeout"]; ok && timeout > 0 {
-			deadline = time.Now().Add(timeout)
-		}
+		_, limited := args.values["timeout"]
+		deadline := time.Now().Add(timeout)
 		for {
 			left := 50 * time.Second
-			if !deadline.IsZero() {
-				left = min(left, time.Until(deadline))
-				if left <= 0 {
-					fmt.Println("Nobody wrote in the review page before the timeout.")
-					return &AgentExitError{Code: 3}
-				}
+			if limited {
+				left = min(left, max(time.Until(deadline), 0))
 			}
 			next := fmt.Sprintf("/agent/next?timeout=%.3f", left.Seconds())
 			if browser {
@@ -474,7 +540,18 @@ func RunAgent(argv []string) error {
 			got, err := AgentCall(ctx, session, "GET", next, nil, left+30*time.Second)
 			if err != nil {
 				var gone *AgentGone
-				if errors.As(err, &gone) {
+				stopped := errors.As(err, &gone)
+				if !browser {
+					grace := time.Duration(0)
+					if stopped {
+						grace = 5 * time.Second
+					}
+					if next := nextServer(session, grace); next != nil {
+						session = next
+						continue
+					}
+				}
+				if stopped {
 					fmt.Printf("The review page's server at %s has stopped.\n", asString(session["url"]))
 					return &AgentExitError{Code: 2}
 				}
@@ -503,6 +580,10 @@ func RunAgent(argv []string) error {
 					return err
 				}
 				return nil
+			}
+			if limited && time.Until(deadline) <= 0 {
+				fmt.Println("Nobody wrote in the review page before the timeout.")
+				return &AgentExitError{Code: 3}
 			}
 		}
 	case "say":
@@ -693,6 +774,9 @@ func RunAgent(argv []string) error {
 		if err != nil {
 			return agentError(err)
 		}
+		if others := otherPages(session); len(others) > 0 {
+			got["others"] = others
+		}
 		fmt.Println(prettyJSON(got))
 		return nil
 	case "stop":
@@ -701,7 +785,10 @@ func RunAgent(argv []string) error {
 		if err != nil && !errors.As(err, &gone) {
 			return err
 		}
-		fmt.Println("Stopped the review page's server.")
+		fmt.Printf("Stopped serving %s at %s\n", pageName(session), asString(session["url"]))
+		for _, other := range otherPages(session) {
+			fmt.Printf("Still served: %s at %s\n", asString(asMap(other)["title"]), asString(asMap(other)["url"]))
+		}
 		return nil
 	}
 	return fmt.Errorf("unknown agent command %q", args.command)

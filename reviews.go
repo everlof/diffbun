@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/binary"
@@ -10,7 +11,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 )
 
@@ -20,6 +25,8 @@ import (
 
 // ReviewID names a change the same way at every launch: a pull request by its number, a range by its ends.
 func ReviewID(s *Source) string { return shortHash(repoName(s) + "|" + s.Key) }
+
+func isPullRequest(s *Source) bool { return strings.HasPrefix(s.Key, "pr:") }
 
 func reviewHome(id string) string { return filepath.Join(CacheDir(), "reviews", id) }
 
@@ -40,7 +47,11 @@ func saveReviewFile(id, name string, v any) error {
 	if err != nil {
 		return err
 	}
-	folder := reviewHome(id)
+	return writeReviewFile(filepath.Join(reviewHome(id), name), raw)
+}
+
+func writeReviewFile(path string, raw []byte) error {
+	folder := filepath.Dir(path)
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		return err
 	}
@@ -58,7 +69,126 @@ func saveReviewFile(id, name string, v any) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), filepath.Join(folder, name))
+	return os.Rename(tmp.Name(), path)
+}
+
+// saveShared writes a file of the change's home that a second server of the change may write as well, such as one for
+// a trial with --port. was is this server's own version, as it last read or wrote it: what it changed since goes into
+// the file, and what the other one wrote there stays. It gives what the file has now.
+func saveShared(path string, v any, was *[]byte) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(filepath.Join(filepath.Dir(path), ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, err
+	}
+	out := raw
+	if theirs, err := os.ReadFile(path); err == nil && !bytes.Equal(theirs, *was) {
+		var before, here, there any
+		_ = json.Unmarshal(*was, &before)
+		if json.Unmarshal(raw, &here) == nil && json.Unmarshal(theirs, &there) == nil {
+			if out, err = json.Marshal(merged(before, here, there)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := writeReviewFile(path, out); err != nil {
+		return nil, err
+	}
+	*was = raw
+	return out, nil
+}
+
+// merged is a JSON value that two sides changed since base: what either changed, and mine where both changed the same.
+// nil is a value that isn't there.
+func merged(base, mine, theirs any) any {
+	switch {
+	case reflect.DeepEqual(base, theirs), reflect.DeepEqual(mine, theirs):
+		return mine
+	case reflect.DeepEqual(base, mine):
+		return theirs
+	}
+	// A file that one side took the last note from still gets the note that the other put there.
+	if holdsItems(base) && (mine == nil && holdsItems(theirs) || theirs == nil && holdsItems(mine)) {
+		if left := mergedItems(asMap(base), asMap(mine), asMap(theirs)); len(left) > 0 {
+			return left
+		}
+		return nil
+	}
+	switch mine := mine.(type) {
+	case map[string]any:
+		if theirs, ok := theirs.(map[string]any); ok {
+			return mergedItems(asMap(base), mine, theirs)
+		}
+	case []any:
+		if theirs, ok := theirs.([]any); ok {
+			// By what each item is called, whichever place it has: its id, or the item itself.
+			out, done := []any{}, map[string]bool{}
+			before, here, there := itemsByName(asSlice(base)), itemsByName(mine), itemsByName(theirs)
+			for _, item := range slices.Concat(mine, theirs) {
+				name := itemName(item)
+				if v := merged(before[name], here[name], there[name]); v != nil && !done[name] {
+					out = append(out, v)
+				}
+				done[name] = true
+			}
+			return out
+		}
+	case float64:
+		if theirs, ok := theirs.(float64); ok {
+			return max(mine, theirs) // a counter goes on from the higher one, and a time is the later one
+		}
+	}
+	return mine
+}
+
+func mergedItems(base, mine, theirs map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, side := range []map[string]any{mine, theirs} {
+		for key := range side {
+			if v := merged(base[key], mine[key], theirs[key]); v != nil {
+				out[key] = v
+			}
+		}
+	}
+	return out
+}
+
+// holdsItems says that a value is there only for what it holds by name, such as the notes of a file. An item, such as
+// a note, has words and numbers of its own.
+func holdsItems(v any) bool {
+	items := asMap(v)
+	for _, item := range items {
+		if _, ok := item.(map[string]any); !ok {
+			return false
+		}
+	}
+	return len(items) > 0
+}
+
+func itemName(item any) string {
+	if id, ok := asMap(item)["id"]; ok {
+		return fmt.Sprint(id)
+	}
+	raw, _ := json.Marshal(item)
+	return string(raw)
+}
+
+func itemsByName(items []any) map[string]any {
+	out := map[string]any{}
+	for _, item := range items {
+		out[itemName(item)] = item
+	}
+	return out
 }
 
 // reviewPort is where a change is served first: the same port for it every time, spread over the 100 ports from
@@ -123,9 +253,10 @@ func claimAddress(id string, explicit *int, aside bool) (net.Listener, reviewAdd
 	return nil, addr, had, fmt.Errorf("no free port from %d to %d; pass --port", ServePort, ServePort+99)
 }
 
-// keepAddress remembers where the change is served, for its next server and its tabs.
-func keepAddress(id string, h *Hub, aside bool) error {
-	if aside {
+// keepAddress remembers where the change is served, for its next server and its tabs. A second server leaves the first
+// one its address.
+func keepAddress(id string, h *Hub) error {
+	if h.beside {
 		return nil
 	}
 	return saveReviewFile(id, "address.json", reviewAddress{Port: h.Port, Token: h.PageToken})

@@ -6,8 +6,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { after, before, describe, test } from 'node:test';
-import { chromium } from 'playwright';
-import { requireBinary, runLens, testEnvironment, waitFor } from './helpers.mjs';
+import { launchBrowser, NO_BROWSER, requireBinary, runLens, testEnvironment, waitFor } from './helpers.mjs';
 
 const exec = promisify(execFile);
 
@@ -19,15 +18,8 @@ describe('a review launched again', { concurrency: false }, () => {
   let browser, unavailable, folder, repo, env, opened;
 
   before(async () => {
-    try {
-      browser = await chromium.launch({ channel: 'chrome', headless: true });
-    } catch (error) {
-      if (/Chromium distribution 'chrome' is not found|Executable doesn't exist/.test(error.message)) {
-        unavailable = 'Browser checks require installed Google Chrome (Playwright channel: chrome).';
-        return;
-      }
-      throw error;
-    }
+    browser = await launchBrowser();
+    if (!browser) { unavailable = NO_BROWSER; return; }
     await requireBinary();
     folder = await mkdtemp(path.join(os.tmpdir(), 'review-lens-persist-'));
     repo = path.join(folder, 'repo');
@@ -109,6 +101,22 @@ describe('a review launched again', { concurrency: false }, () => {
     await other.goto(url);
     await other.waitForFunction(() => typeof lens !== 'undefined' && lens.notes['src/a.js'], null, { timeout: 15_000 });
     assert.equal(await other.evaluate(() => lens.notes['src/a.js'].n2.text), 'Why b?');
+
+    // Both at once: what is written in either stays, and what one deletes is gone.
+    const write = async (tab, line, text) => {
+      const kept = tab.waitForResponse(r => r.url().endsWith('/api/state') && r.ok());
+      await tab.evaluate(([line, text]) => lens.run({ do: 'note', path: 'src/a.js', line, text }), [line, text]);
+      await kept;
+    };
+    await write(other, 1, 'From the other browser');
+    await write(page, 3, 'From the first');
+    await write(other, 2, '');
+    for (const tab of [page, other]) {
+      await tab.reload();
+      await tab.waitForFunction(() => typeof lens !== 'undefined' && !document.querySelector('#chat-btn').hidden, null, { timeout: 30_000 });
+      await waitFor(async () => await tab.evaluate(() => Object.values(lens.notes['src/a.js']).map(n => n.text).sort().join()) === 'From the first,From the other browser',
+        { message: 'the notes of both browsers', timeout: 10_000 });
+    }
     assert.deepEqual(errors, []);
 
     // A saved address with no open tabs shouldn't pay the 2.5s reconnect timeout.
@@ -157,8 +165,33 @@ describe('a review launched again', { concurrency: false }, () => {
     const chosen = await settings(one);
     assert.deepEqual([chosen.theme, chosen.split, chosen.side > edge.width + 60], ['dark', true, true], JSON.stringify(chosen));
     await waitFor(async () => { const s = await kept(); return s.theme === 'dark' && s.view === 'split' && s.sideW === chosen.side; }, { message: 'the server did not keep the final width' });
+    assert.ok(await one.locator('#chat').isVisible(), 'the chat opens beside the diff');
+    await one.locator('#chat-close').click();
+    await waitFor(async () => (await kept()).chatOpen === false);
     const two = await visit(second);
     assert.deepEqual(await settings(two), chosen, 'the other change opens the same way');
+    assert.ok(await two.locator('#chat').isHidden(), 'closed in one change, the chat waits in the next');
+    // Closed, it says what came.
+    const unread = two.locator('#chat-count');
+    assert.equal(await unread.innerText(), '');
+    await runLens(['--session', new URL(second).port, 'say', 'Start with the parser.'], { env, timeout: 10_000 });
+    await two.waitForFunction(() => document.querySelector('#chat-count').textContent === '1', null, { timeout: 5000 });
+    await two.locator('#chat-btn').click();
+    await two.locator('#chat-log').getByText('Start with the parser.').waitFor();
+    assert.equal(await unread.innerText(), '');
+    await two.locator('#chat-close').click();
+    await two.reload();
+    await shown(two);
+    assert.equal(await unread.innerText(), '', 'what was read stays read');
+
+    // Another change's server had the address for a moment, and refused the tab: it asks again.
+    let asked = 0;
+    await two.route('**/api/events?*', route => asked++ ? route.continue() : route.fulfill({ status: 403, contentType: 'application/json', body: '{"error": "reload the page"}' }));
+    await two.reload();
+    await waitFor(() => asked === 1);
+    await two.locator('#chat-btn').click();
+    await two.locator('#chat-log').getByText('Start with the parser.').waitFor({ timeout: 10_000 });
+    assert.equal(asked, 2);
 
     // The newest choice wins over what the browser stored at an address earlier.
     await two.evaluate(() => lens.run({ do: 'set', view: 'unified' }));

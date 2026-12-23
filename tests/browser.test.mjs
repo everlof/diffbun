@@ -4,10 +4,9 @@ import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chromium } from 'playwright';
 import { makeRepo } from '../bench/synth.mjs';
 import {
-  assertCardGeometry, importsRepo, newPage, requireBinary, runLens, sessionFiles, settled, startServer, testEnvironment, waitFor,
+  assertCardGeometry, importsRepo, launchBrowser, newPage, NO_BROWSER, requireBinary, runLens, sessionFiles, settled, startServer, testEnvironment, waitFor,
 } from './helpers.mjs';
 
 describe('review-lens browser', { concurrency: false }, () => {
@@ -20,15 +19,8 @@ describe('review-lens browser', { concurrency: false }, () => {
   let contents;
 
   before(async () => {
-    try {
-      browser = await chromium.launch({ channel: 'chrome', headless: true });
-    } catch (error) {
-      if (/Chromium distribution 'chrome' is not found|Executable doesn't exist/.test(error.message)) {
-        unavailable = 'Browser checks require installed Google Chrome (Playwright channel: chrome).';
-        return;
-      }
-      throw error;
-    }
+    browser = await launchBrowser();
+    if (!browser) { unavailable = NO_BROWSER; return; }
     await requireBinary();
     folder = await mkdtemp(path.join(os.tmpdir(), 'review-lens-browser-'));
     repo = await makeRepo('M', folder);
@@ -533,6 +525,18 @@ describe('review-lens browser', { concurrency: false }, () => {
     const help = await page.locator('#help-grid').innerText();
     assert.match(help, /Move[\s\S]*Filter and search[\s\S]*Clear all filters and the search[\s\S]*View[\s\S]*Review/);
     assert.doesNotMatch(help, /Score source/, 'without AI scores there is no score source to switch');
+    // While it's open the page behind it hears no keys, and ? closes it as well.
+    const files = await page.evaluate(() => lens.state().files);
+    await page.keyboard.press('r');
+    assert.deepEqual(await page.evaluate(() => lens.state().files), files);
+    await page.keyboard.press('?');
+    assert.equal(await page.locator('#help').isVisible(), false);
+  });
+
+  browserTest('an address with a % that stands for itself opens the page as any other', async page => {
+    await page.goto('about:blank');
+    await page.goto(`${report}#file=100%.kt`);
+    await page.waitForFunction(() => typeof lens !== 'undefined' && lens.shown.length && !document.querySelector('#chat-btn').hidden);
   });
 
   test('the served page and agent commands exchange messages and page changes', { timeout: 40_000 }, async t => {
@@ -565,6 +569,20 @@ describe('review-lens browser', { concurrency: false }, () => {
     assert.equal(result.ok, true);
     assert.equal(await page.evaluate(() => lens.S.view), 'split');
     assert.equal(await page.evaluate(() => lens.S.theme), 'dark');
+
+    // Undo takes back what an action changed, in any order, and leaves what the reader changed since.
+    const act = cmd => runLens([...command, 'do', JSON.stringify(cmd)], { env: server.env, timeout: 10_000 });
+    const undo = page.locator('#chat-log [data-undo]'), now = () => page.evaluate(() => [lens.S.view, lens.S.theme, lens.S.threshold, lens.S.wrap]);
+    const [, , threshold, wrap] = await now();
+    await act({ do: 'set', theme: 'light', threshold: 70 });
+    await act({ do: 'note', path: await page.evaluate(() => lens.files[0].path), line: 1, text: 'By the agent' });
+    await waitFor(async () => /wrote a note/.test(await page.locator('#chat-log').innerText()), { message: 'the note was not said' });
+    assert.equal(await undo.count(), 2, 'a note is not taken back');
+    await page.evaluate(wrap => lens.run({ do: 'set', wrap }), !wrap);
+    await undo.first().click();
+    assert.deepEqual(await now(), ['unified', 'light', 70, !wrap]);
+    await undo.first().click();
+    assert.deepEqual(await now(), ['unified', 'auto', threshold, !wrap]);
 
     await page.locator('#chat-input').fill('Can you see this?');
     const sent = page.waitForResponse(response => response.url().endsWith('/api/chat'));

@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"sync"
-	"time"
 
 	ts "github.com/dcosson/treesitter-go"
 	"github.com/dcosson/treesitter-go/languages/tsx"
@@ -15,6 +14,42 @@ import (
 // immutable grammar and a fresh parser per blob. Incomplete trees must never
 // turn parser recovery into apparent removals.
 var webGrammar = sync.OnceValue(tsx.Language)
+
+// The parser only stops at its deadline while it reads a token. When that
+// passes in the recovery from a syntax error, it goes round without an end.
+// It asks for the deadline there too, so leave it from this call.
+type parseContext struct{ context.Context }
+
+func (c parseContext) Done() <-chan struct{} {
+	if err := c.Err(); err != nil {
+		panic(err)
+	}
+	return c.Context.Done()
+}
+
+// Don't wait for a parser that is late: one step can take minutes in a file
+// with a hundred thousand open brackets.
+func parseSyntax(ctx context.Context, grammar *ts.Language, source []byte) *ts.Tree {
+	done := make(chan *ts.Tree, 1)
+	parsers.Add(1)
+	go func() {
+		var tree *ts.Tree
+		defer func() {
+			_ = recover()
+			parsers.Add(-1)
+			done <- tree
+		}()
+		p := parser.NewParser()
+		p.SetLanguage(grammar)
+		tree = p.ParseString(parseContext{ctx}, source)
+	}()
+	select {
+	case tree := <-done:
+		return tree
+	case <-ctx.Done():
+		return nil
+	}
+}
 
 type webNode struct {
 	kind, text string
@@ -32,11 +67,9 @@ func parseWeb(data []byte) (root webNode, ok bool) {
 			root, ok = webNode{}, false
 		}
 	}()
-	p := parser.NewParser()
-	p.SetLanguage(webGrammar())
-	ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
+	ctx, cancel := parseTime()
 	defer cancel()
-	t := p.ParseString(ctx, data)
+	t := parseSyntax(ctx, webGrammar(), data)
 	if t == nil || ctx.Err() != nil {
 		return webNode{}, false
 	}

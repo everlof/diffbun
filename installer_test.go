@@ -245,6 +245,42 @@ func TestInstallerFailureLeavesInstalledCommand(t *testing.T) {
 	}
 }
 
+// The companion's installer runs here with a home of its own and with a launchctl that only keeps a record, so the
+// server of whoever runs the tests stays as it is.
+func TestCompanionInstallerWaitsForTheOldServer(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launchd is macOS")
+	}
+	root := t.TempDir()
+	src, bin, home := filepath.Join(root, "checkout"), filepath.Join(root, "bin"), filepath.Join(root, "a home & more")
+	installerWrite(t, filepath.Join(src, "install-extension-companion.sh"), string(installerRead(t, "install-extension-companion.sh")), 0755)
+	installerWrite(t, filepath.Join(src, "install.sh"), "#!/bin/sh\n", 0755)
+	// After bootout the old server is there for two more looks, and bootstrap fails while it is, as launchd's does.
+	installerWrite(t, filepath.Join(bin, "launchctl"), `#!/bin/sh
+printf '%s\n' "$1 $2" >> "$HOME/calls"
+left=$(cat "$HOME/left" 2>/dev/null || printf 0)
+case "$1" in
+  bootout) [ -e "$HOME/runs" ] || exit 3; rm "$HOME/runs"; printf 2 > "$HOME/left" ;;
+  print) [ "$left" -gt 0 ] || exit 113; printf '%s' $((left - 1)) > "$HOME/left" ;;
+  bootstrap) [ "$left" -eq 0 ] || { printf 'Bootstrap failed: 5: Input/output error\n' >&2; exit 5; }; touch "$HOME/runs" ;;
+esac
+`, 0755)
+	if err := os.MkdirAll(home, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"first install", "update"} {
+		cmd := exec.Command("/bin/sh", filepath.Join(src, "install-extension-companion.sh"))
+		cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if output, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(output), "Started Review Lens companion") {
+			t.Fatalf("%s: %v\n%s\n%s", name, err, output, installerRead(t, filepath.Join(home, "calls")))
+		}
+	}
+	plist := string(installerRead(t, filepath.Join(home, "Library", "LaunchAgents", "com.review-lens.extension-server.plist")))
+	if !strings.Contains(plist, "a home &amp; more/.local/bin/review-lens</string>") {
+		t.Fatalf("the login item doesn't start the installed command:\n%s", plist)
+	}
+}
+
 func TestCheckoutLauncherResolvesLinksAndArguments(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell launcher")

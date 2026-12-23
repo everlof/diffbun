@@ -85,7 +85,7 @@ func KindOf(path, lang, ext string) string {
 		return "strings"
 	case assetPattern.MatchString(path):
 		return "asset"
-	case buildNames[name] || buildExtensions[ext] || firmwareLanguage(path) != "" || strings.HasPrefix(name, "requirements") || strings.HasPrefix(name, ".eslintrc"):
+	case buildNames[name] || buildExtensions[ext] || firmwareLanguage(path) != "" || strings.HasPrefix(name, "requirements") && lang != "markdown" && !codeLanguages[lang] || strings.HasPrefix(name, ".eslintrc"):
 		return "build"
 	case ext == "md" || ext == "markdown" || ext == "rst" || ext == "adoc" || ext == "txt" || docsPathPattern.MatchString(path) && (lang == "text" || lang == "markdown"):
 		return "docs"
@@ -648,7 +648,7 @@ var iconPaths = []struct {
 	{regexp.MustCompile("(^|/)((Dockerfile|Containerfile)\\.[^/]+|(docker-)?compose(\\.[\\w-]+)?\\.ya?ml)$"), "docker"},
 }
 
-var generatedPattern = regexp.MustCompile("(^|/)(package-lock\\.json|yarn\\.lock|pnpm-lock\\.yaml|Podfile\\.lock|Package\\.resolved|Cargo\\.lock|poetry\\.lock|Gemfile\\.lock|composer\\.lock|gradle\\.lockfile|go\\.sum)$|(^|/)(generated|DerivedData|Pods|node_modules|dist)/|\\.(min\\.js|min\\.css|map|pb\\.go|g\\.dart)$|_pb2\\.py$|\\.generated\\.\\w+$")
+var generatedPattern = regexp.MustCompile("(^|/)(package-lock\\.json|npm-shrinkwrap\\.json|yarn\\.lock|pnpm-lock\\.yaml|bun\\.lockb?|deno\\.lock|Podfile\\.lock|Package\\.resolved|Cartfile\\.resolved|Cargo\\.lock|poetry\\.lock|uv\\.lock|pdm\\.lock|Pipfile\\.lock|Gemfile\\.lock|composer\\.lock|pubspec\\.lock|mix\\.lock|flake\\.lock|packages\\.lock\\.json|\\.terraform\\.lock\\.hcl|gradle\\.lockfile|go\\.sum)$|(^|/)(generated|DerivedData|Pods|node_modules|dist)/|\\.(min\\.js|min\\.css|map|pb\\.go|g\\.dart)$|_pb2\\.py$|\\.generated\\.\\w+$")
 
 var testPattern = regexp.MustCompile("(^|/)(test|tests|__tests__|spec|specs|androidTest|testFixtures|[A-Za-z]*Tests?|[a-z]+Test)/|(Test|Tests|Spec|_test|_spec|\\.test|\\.spec)\\.\\w+$|(^|/)test_[^/]+\\.py$")
 

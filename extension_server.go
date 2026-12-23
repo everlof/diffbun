@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -128,6 +127,9 @@ func (s *ExtensionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *ExtensionServer) open(ctx context.Context, ref string) (string, error) {
+	if url := servedByOthers(ctx, ref); url != "" {
+		return url, nil
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -167,7 +169,7 @@ func (s *ExtensionServer) open(ctx context.Context, ref string) (string, error) 
 			s.mu.Unlock()
 		})
 		page.Hub.mu.Lock()
-		page.Hub.onUpdate = func() error { return s.update(ref) }
+		page.Hub.onUpdate = func() error { return s.update(page.Hub, ref) }
 		page.Hub.mu.Unlock()
 		s.updateBrowserPageLocked(page.Hub)
 		s.pages[page] = time.Now()
@@ -229,10 +231,40 @@ func (s *ExtensionServer) prepare(args []string) (*LensServer, func() error, err
 	return page, func() error { return page.loadStages(source, a, loadPR) }, nil
 }
 
+// servedByOthers is the pull request's page at a server of another program, such as an agent's own. The reader goes on
+// there, with that agent, its marks and the chat, which a page made here would lack. A server left behind, which nobody
+// looks at and no agent listens to, makes way for a page with the newest commits instead.
+func servedByOthers(ctx context.Context, ref string) string {
+	a, err := ParseArgs([]string{ref})
+	if err != nil {
+		return ""
+	}
+	source, _ := stagedPRIdentity(a)
+	if source == nil {
+		return ""
+	}
+	live := LiveReview(ReviewID(source))
+	if live == nil || asInt(live["pid"]) == os.Getpid() || !asBool(live["frame"]) {
+		return ""
+	}
+	if leftBehind(live) {
+		status, err := AgentCall(ctx, live, "GET", "/agent/status", nil, 2*time.Second)
+		if agent := asString(status["agent"]); err != nil || asInt(status["pages"]) == 0 && (agent == "away" || agent == "none") {
+			return ""
+		}
+	}
+	return asString(live["url"])
+}
+
+// leftBehind says whether a server may be nobody's: it has a process of its own, and can show its page here.
+func leftBehind(live map[string]any) bool {
+	return asBool(live["frame"]) && asString(asMap(live["owner"])["kind"]) == "detached"
+}
+
 // replace makes a change's page in the place of the one it has here, at the same address: there the browser has what
 // the reader folded and where they were, other tabs of the change reconnect, and the agent answers. The questions no
-// agent has read go along. A server in another program, such as an agent's, keeps the address, and this page gets
-// another.
+// agent has read go along. A server in another program that is still used, or too old to show its page here, keeps the
+// address, and this page gets another.
 func (s *ExtensionServer) replace(id string, a *Args, build func() (*LensServer, error)) (*LensServer, error) {
 	s.mu.Lock()
 	var before []*LensServer
@@ -247,7 +279,7 @@ func (s *ExtensionServer) replace(id string, a *Args, build func() (*LensServer,
 		page.closeWithin(300 * time.Millisecond)
 	}
 	live := LiveReview(id)
-	a.Aside = live != nil && asInt(live["pid"]) != os.Getpid()
+	a.Aside = live != nil && asInt(live["pid"]) != os.Getpid() && !leftBehind(live)
 	page, err := build()
 	if err != nil {
 		return nil, err
@@ -255,9 +287,9 @@ func (s *ExtensionServer) replace(id string, a *Args, build func() (*LensServer,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, was := range before {
-		was.Hub.mu.Lock()
-		page.Hub.inbox = append(page.Hub.inbox, was.Hub.inbox...)
-		was.Hub.mu.Unlock()
+		if was.Hub.beside && !page.Hub.beside { // they're kept apart from the change's own
+			page.Hub.inbox = append(page.Hub.inbox, was.Hub.Messages()...)
+		}
 		if s.agent.working == was.Hub {
 			s.agent.working = page.Hub
 		}
@@ -267,7 +299,7 @@ func (s *ExtensionServer) replace(id string, a *Args, build func() (*LensServer,
 
 // update opens the pull request again, in the place of the page that asked. It reads the new commits first, so when it
 // can't, that page stays and says why.
-func (s *ExtensionServer) update(ref string) error {
+func (s *ExtensionServer) update(h *Hub, ref string) error {
 	a, err := ParseArgs([]string{ref})
 	if err != nil {
 		return err
@@ -283,6 +315,7 @@ func (s *ExtensionServer) update(ref string) error {
 	go func() {
 		if _, err := s.open(context.Background(), ref); err != nil {
 			fmt.Fprintln(os.Stderr, "review-lens: couldn't make the page again:", err)
+			h.UpdateFailed(err)
 		}
 	}()
 	return nil
@@ -330,15 +363,22 @@ func (s *ExtensionServer) reap(now time.Time) {
 
 func RunExtensionServer(argv []string) error {
 	for i := 0; i < len(argv); i++ {
-		switch argv[i] {
+		name, _, inline := strings.Cut(argv[i], "=")
+		switch name {
 		case "--help", "-h":
 			fmt.Println("usage: review-lens extension-server [--jev|--ai] [--jev-model MODEL] [--ai-model MODEL] [--ai-effort LEVEL]")
 			return nil
 		case "--jev", "--ai":
+			if inline {
+				return fmt.Errorf("%s takes no value", name)
+			}
 		case "--jev-model", "--ai-model", "--ai-effort":
+			if inline {
+				break
+			}
 			i++
 			if i >= len(argv) {
-				return errors.New("missing model or effort value")
+				return fmt.Errorf("%s needs a value", name)
 			}
 		default:
 			return fmt.Errorf("unsupported extension-server option: %s", argv[i])
@@ -365,7 +405,7 @@ func RunExtensionServer(argv []string) error {
 	}()
 	fmt.Fprintf(os.Stderr, "review-lens: extension server listening on 127.0.0.1:%d\n", ExtensionPort)
 	stopped := make(chan os.Signal, 1)
-	signal.Notify(stopped, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(stopped, stopSignals()...)
 	defer signal.Stop(stopped)
 	done := make(chan error, 1)
 	go func() { done <- s.HTTP.Serve(s.Listener) }()

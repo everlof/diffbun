@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -207,5 +208,37 @@ func TestProgressiveBrowserFailureStillSavesReport(t *testing.T) {
 	}
 	if _, err := os.Stat(a.Output); err != nil {
 		t.Fatal("browser failure lost the saved report:", err)
+	}
+}
+
+func TestStagesAnswerAtEveryAddressOfThePage(t *testing.T) {
+	t.Setenv("REVIEW_LENS_CACHE", t.TempDir())
+	a, err := ParseArgs([]string{"--port", "0", "--serve-origin", "https://review.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := newStagedServer(&Source{Label: "PR #7", Key: "pr:7", HeadMode: "patch"}, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.stages.SetMeta(progressiveMeta{Title: "A change"})
+	port := strconv.Itoa(s.Hub.Port)
+	for _, host := range []string{"127.0.0.1:" + port, "localhost:" + port, "review.example.test"} {
+		headers := map[string]string{"Host": host, "X-Lens-Token": s.Hub.PageToken}
+		if w := serverRequest(t, s, "GET", "/", "", headers); w.Code != 200 || !strings.Contains(w.Body.String(), `class="loading"`) {
+			t.Fatalf("%s shows no loading page: %d", host, w.Code)
+		}
+		if w := serverRequest(t, s, "GET", "/api/meta", "", headers); w.Code != 200 || !strings.Contains(w.Body.String(), "A change") {
+			t.Fatalf("%s: %d %s", host, w.Code, w.Body)
+		}
+	}
+	for _, headers := range []map[string]string{{"Host": "elsewhere.example.test"}, {"Origin": "https://elsewhere.example.test"}, {"X-Lens-Token": "wrong"}} {
+		if headers["X-Lens-Token"] == "" {
+			headers["X-Lens-Token"] = s.Hub.PageToken
+		}
+		if w := serverRequest(t, s, "GET", "/api/meta", "", headers); w.Code < 400 {
+			t.Fatalf("%v got %d", headers, w.Code)
+		}
 	}
 }

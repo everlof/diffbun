@@ -5,18 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright';
-import { startServer, testEnvironment } from './helpers.mjs';
+import { crowded, launchBrowser, NO_BROWSER, startServer, testEnvironment } from './helpers.mjs';
 
 const exec = promisify(execFile);
 
 test('C review pins both translation units and follows a firmware regression', {timeout: 90000}, async t => {
-  let browser;
-  try { browser = await chromium.launch({channel: 'chrome', headless: true}); }
-  catch (e) {
-    if (!/Chromium distribution 'chrome' is not found|Executable doesn't exist/.test(e.message)) throw e;
-    browser = await chromium.launch({headless:true});
-  }
+  const browser = await launchBrowser();
+  if (!browser) return t.skip(NO_BROWSER);
   const folder = await mkdtemp(path.join(os.tmpdir(), 'lens-firmware-'));
   const repo = path.join(folder, 'device');
   let server;
@@ -56,7 +51,8 @@ test('C review pins both translation units and follows a firmware regression', {
       Coverage:['symbols','issues','ubsan','registry','instruction'],
       Entries:[{Kind:'instruction',Group:'delay',Name:'scale',Value:i===1?'shift 4':'shift 5'},
         ...(i===1?[{Kind:'registry',Group:'inputs',Name:'pin',Handler:'sample'}]:[])],
-      Stacks:[{Context:'task',Name:'worker',Depth:32,Complete:true,Frames:[{Name:'delay',Bytes:32,Origin:i===1?'compiler':''}]}],
+      Stacks:[{Context:'task',Name:'worker',Depth:32,Complete:true,Frames:[{Name:'delay',Bytes:32,Origin:i===1?'compiler':''}]},
+        {Context:'task',Name:'idle',Depth:16,Complete:true,Frames:[{Name:'sleep',Bytes:16,Origin:'compiler'}]}],
       Issues:i===2?[{ID:'stack',Tool:'UBSan',Text:'<b>Inspect stack</b>',Path:'clock.h',Line:1,Severity:2}]:[]};
     if (i===2) latest={...summary,Build:{...build,Run:3,Commit:'a'.repeat(40),Kind:'commit',Branch:'main',
       Time:'2026-01-03T00:00:00Z'},Regions:[{Name:'rom',Space:'flash',Used:512,Capacity:2048}]};
@@ -107,6 +103,7 @@ test('C review pins both translation units and follows a firmware regression', {
   await panel.getByText(/16 \(0x10\)/).waitFor();
   await panel.getByText('Builds',{exact:true}).click();
   await panel.getByText('Exact base',{exact:true}).waitFor();
+  assert.match(await panel.innerText(),/flash · 1,024 B \(\+512 B\)/);
   await panel.locator('#fw-build button').click();
   await panel.locator('#fw-build [role=option]').filter({hasText:/^main ·/}).click();
   await page.locator('.ln[data-lcov]').first().waitFor({state:'detached'});
@@ -122,6 +119,14 @@ test('C review pins both translation units and follows a firmware regression', {
   assert.match(await panel.innerText(),/inputs \/ pin/);
   assert.equal(await panel.locator('b').count(),0);
   assert.match(await panel.locator('.fw-contribution').innerText(),/delay[\s\S]*\+40 B/);
+  // Drawn again, the view keeps which of its disclosures are open, and the keyboard its place.
+  const evidence=panel.locator('details').filter({has:page.getByText('Frame evidence',{exact:true})});
+  await evidence.first().locator('summary').click();
+  await panel.getByText('Changes',{exact:true}).focus();
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await evidence.evaluateAll(all=>all.map(el=>el.open)),[true,false]);
+  assert.equal(await page.evaluate(()=>document.activeElement.textContent),'Changes');
+  await evidence.first().locator('summary').click();
   const hashes=panel.locator('details').filter({has:page.getByText('Same-size symbols with changed bytes · 51',{exact:true})});
   assert.equal(await hashes.evaluate(el=>el.open),false);
   assert.doesNotMatch(await panel.innerText(),/Symbol · entry_/);
@@ -213,7 +218,11 @@ test('C review pins both translation units and follows a firmware regression', {
   await panel.getByText('No matching functions',{exact:true}).waitFor();
   await panel.locator('#fw-function').fill('main');
   assert.match(await panel.locator('#fw-nodes').innerText(),/main · 8 B · 1 indirect/);
+  await panel.getByText('Changes',{exact:true}).click();
+  await panel.locator('#fw-nodes').getByText(/main/).waitFor();
+  assert.equal(await panel.locator('#fw-function').inputValue(),'main','a view drawn again keeps what was typed');
   await page.setViewportSize({width:390,height:844});
   assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.deepEqual(await crowded(page, '#firmware-dialog'), []);
   assert.deepEqual(errors,[]);
 });

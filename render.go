@@ -23,8 +23,8 @@ func runRender(argv []string) error {
 				return errors.New(usage)
 			}
 			output = argv[i]
-		case strings.HasPrefix(arg, "--output="):
-			output = strings.TrimPrefix(arg, "--output=")
+		case strings.HasPrefix(arg, "--output="), strings.HasPrefix(arg, "-o="):
+			_, output, _ = strings.Cut(arg, "=")
 		case strings.HasPrefix(arg, "-") || input != "":
 			return errors.New(usage)
 		default:

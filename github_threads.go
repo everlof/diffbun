@@ -19,7 +19,7 @@ import (
 // resolved or outdated, and its description with the comments and reviews on the pull request as a whole. They become
 // threads beside the ones the reader starts, so every comment can be asked about, answered and tested in the same place.
 
-const ghThreadFields = `id isResolved isOutdated path line startLine originalLine originalStartLine diffSide subjectType
+const ghThreadFields = `id isResolved isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide subjectType
   viewerCanReply viewerCanResolve resolvedBy { login }
   comments(first: 100) { nodes { id databaseId author { login } body createdAt url outdated diffHunk originalCommit { oid } pullRequestReview { id state } } }`
 
@@ -62,6 +62,7 @@ var GitHubGraphQL = func(cwd, query string, vars map[string]any) (map[string]any
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "gh", "api", "graphql", "--input", "-")
 	cmd.Dir = cwd
+	cmd.Env = ghEnv()
 	cmd.Stdin = bytes.NewReader(body)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -198,7 +199,9 @@ func ghThread(n map[string]any) *Thread {
 	if asString(n["subjectType"]) == "FILE" {
 		t.Line, t.Start = 0, 0
 	}
-	if t.Start == t.Line {
+	if start := asString(n["startDiffSide"]); t.Start == t.Line || start != "" && start != asString(n["diffSide"]) {
+		// A comment that starts at a removed line and ends at an added one has its lines in two versions, so it's shown
+		// at the last.
 		t.Start = 0
 	}
 	for i, node := range asSlice(asMap(n["comments"])["nodes"]) {
@@ -397,8 +400,12 @@ func (ts *ThreadStore) PostReview(event, summary string, items []PostItem) (stri
 		thread, body string
 		resolve      bool
 	}
+	type opening struct {
+		thread string
+		input  map[string]any
+	}
 	var replies []reply
-	var threads []map[string]any
+	var threads []opening
 	bodies := []string{}
 	posted := []string{}
 	ts.mu.Lock()
@@ -415,7 +422,11 @@ func (ts *ThreadStore) PostReview(event, summary string, items []PostItem) (stri
 		case t.Path == "":
 			bodies = append(bodies, t.Draft.Body)
 		default:
-			if t.Line > 0 && !ts.inDiffLocked(t.Path, t.Side, t.Line) {
+			if t.Moved {
+				ts.mu.Unlock()
+				return "", fmt.Errorf("the code that the draft at %s is about has changed since it was written", t.Where())
+			}
+			if t.Line > 0 && !ts.inDiffLocked(t.Path, t.Side, t.Line) || t.Start > 0 && !ts.inDiffLocked(t.Path, t.Side, t.Start) {
 				ts.mu.Unlock()
 				return "", fmt.Errorf("%s isn't part of the diff, and GitHub takes comments only on lines it shows", t.Where())
 			}
@@ -432,7 +443,7 @@ func (ts *ThreadStore) PostReview(event, summary string, items []PostItem) (stri
 			} else {
 				input["subjectType"] = "FILE"
 			}
-			threads = append(threads, input)
+			threads = append(threads, opening{t.ID, input})
 		}
 	}
 	s := ts.source
@@ -472,23 +483,45 @@ func (ts *ThreadStore) PostReview(event, summary string, items []PostItem) (stri
 		}
 		review, started = asString(asMap(asMap(got["addPullRequestReview"])["pullRequestReview"])["id"]), true
 	}
+	added, onGitHub := []string{}, map[string]string{}
 	takeBack := func(err error) (string, error) {
 		if started {
 			_, _ = GitHubGraphQL(cwd, `mutation($input: DeletePullRequestReviewInput!) { deletePullRequestReview(input: $input) { clientMutationId } }`, map[string]any{"input": map[string]any{"pullRequestReviewId": review}})
+			return "", err
+		}
+		// Their own pending review stays, without what this added to it.
+		for _, id := range added {
+			_, _ = GitHubGraphQL(cwd, `mutation($input: DeletePullRequestReviewCommentInput!) { deletePullRequestReviewComment(input: $input) { clientMutationId } }`, map[string]any{"input": map[string]any{"id": id}})
 		}
 		return "", err
 	}
-	for _, input := range threads {
-		input["pullRequestReviewId"] = review
-		if _, err := GitHubGraphQL(cwd, `mutation($input: AddPullRequestReviewThreadInput!) { addPullRequestReviewThread(input: $input) { thread { id } } }`, map[string]any{"input": input}); err != nil {
-			return takeBack(fmt.Errorf("the comment on %s couldn't be added: %w", asString(input["path"]), err))
+	for _, o := range threads {
+		o.input["pullRequestReviewId"] = review
+		got, err := GitHubGraphQL(cwd, `mutation($input: AddPullRequestReviewThreadInput!) { addPullRequestReviewThread(input: $input) { thread { id comments(first: 1) { nodes { id } } } } }`, map[string]any{"input": o.input})
+		thread := asMap(asMap(got["addPullRequestReviewThread"])["thread"])
+		if err == nil && thread == nil {
+			// GitHub gives no error for a comment it leaves out, such as one at a line its own diff doesn't show.
+			err = errors.New("GitHub didn't take it; its own diff may not show that line")
+		}
+		if err != nil {
+			return takeBack(fmt.Errorf("the comment on %s couldn't be added: %w", asString(o.input["path"]), err))
+		}
+		onGitHub[o.thread] = asString(thread["id"])
+		if first := asSlice(asMap(thread["comments"])["nodes"]); len(first) > 0 {
+			added = append(added, asString(asMap(first[0])["id"]))
 		}
 	}
 	for _, r := range replies {
 		input := map[string]any{"pullRequestReviewId": review, "pullRequestReviewThreadId": r.thread, "body": r.body}
-		if _, err := GitHubGraphQL(cwd, `mutation($input: AddPullRequestReviewThreadReplyInput!) { addPullRequestReviewThreadReply(input: $input) { comment { id } } }`, map[string]any{"input": input}); err != nil {
+		got, err := GitHubGraphQL(cwd, `mutation($input: AddPullRequestReviewThreadReplyInput!) { addPullRequestReviewThreadReply(input: $input) { comment { id } } }`, map[string]any{"input": input})
+		comment := asMap(asMap(got["addPullRequestReviewThreadReply"])["comment"])
+		if err == nil && comment == nil {
+			err = errors.New("GitHub didn't take it")
+		}
+		if err != nil {
 			return takeBack(fmt.Errorf("a reply couldn't be added: %w", err))
 		}
+		added = append(added, asString(comment["id"]))
 	}
 	submit := map[string]any{"pullRequestReviewId": review, "event": event}
 	if body != "" {
@@ -520,21 +553,17 @@ func (ts *ThreadStore) PostReview(event, summary string, items []PostItem) (stri
 	ts.mu.Lock()
 	// A thread the reader started, now posted, lives on as GitHub's: what review-lens held of it moves there.
 	for _, id := range posted {
-		if t := ts.findLocked(id); t != nil && t.GitHub == nil && t.Path != "" {
-			for _, g := range ts.threads {
-				if g != t && g.GitHub != nil && g.Path == t.Path && g.Side == t.Side && g.Line == t.Line && g.Start == t.Start {
-					local := []*Entry{}
-					for _, e := range t.Entries {
-						if e.Kind != "comment" {
-							local = append(local, e)
-						}
-					}
-					g.Entries = append(g.Entries, local...)
-					sort.SliceStable(g.Entries, func(i, j int) bool { return g.Entries[i].At < g.Entries[j].At })
-					t.Entries = nil
-					break
+		t, g := ts.findLocked(id), ts.findGitHubLocked(onGitHub[id])
+		if t != nil && t.GitHub == nil && g != nil {
+			local := []*Entry{}
+			for _, e := range t.Entries {
+				if e.Kind != "comment" {
+					local = append(local, e)
 				}
 			}
+			g.Entries = append(g.Entries, local...)
+			sort.SliceStable(g.Entries, func(i, j int) bool { return g.Entries[i].At < g.Entries[j].At })
+			t.Entries = nil
 		}
 	}
 	kept := ts.threads[:0]

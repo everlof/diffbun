@@ -84,7 +84,7 @@ func combinedContexts(rules []accessRule) []map[string]string {
 					add(k.key, "true")
 					add(k.key, "false")
 				case strings.Contains(op, "IpAddress"):
-					p, err := netip.ParsePrefix(v)
+					p, err := network(v)
 					if err != nil {
 						continue
 					}

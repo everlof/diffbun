@@ -3,6 +3,7 @@ package permissions
 import (
 	"cmp"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,6 +88,53 @@ func glob(pattern, value string, budget *int) truth {
 	return known(i == len(p))
 }
 
+var reference = regexp.MustCompile(`\$\{[^{}]*\}`)
+
+// A policy variable or a template's reference stands for text that isn't known
+// here. The request may still name the reference itself.
+func resourceMatch(patterns []string, value string, budget *int) truth {
+	result := no
+	for _, p := range patterns {
+		m := glob(p, value, budget)
+		if m == no && strings.Contains(p, "${") && glob(reference.ReplaceAllString(p, "*"), value, budget) != no {
+			m = unknown
+		}
+		if m == yes {
+			return yes
+		}
+		if m == unknown {
+			result = unknown
+		}
+	}
+	return result
+}
+
+// The ID of an account and the ARN of its root both stand for the whole
+// account. It passes the grant on to its users and roles by its own policies.
+func wholeAccount(principal string) (string, bool) {
+	if _, id, ok := strings.Cut(principal, ":iam::"); ok {
+		return strings.CutSuffix(id, ":root")
+	}
+	return principal, principal == "${AWS::AccountId}" || len(principal) == 12 && strings.Trim(principal, "0123456789") == ""
+}
+
+func principalMatch(principals []string, who string) truth {
+	if slices.Contains(principals, who) || slices.Contains(principals, "*") {
+		return yes
+	}
+	result := no
+	asked, all := wholeAccount(who)
+	_, member, _ := strings.Cut(strings.Replace(who, ":sts::", ":iam::", 1), ":iam::")
+	for _, p := range principals {
+		if id, ok := wholeAccount(p); ok && all && id == asked {
+			return yes
+		} else if ok && strings.HasPrefix(member, id+":") {
+			result = unknown
+		}
+	}
+	return result
+}
+
 func matches(patterns []string, value string, except bool, budget *int) truth {
 	for _, p := range patterns {
 		switch glob(p, value, budget) {
@@ -131,7 +179,7 @@ func filterMatch(op, value string, tests []string, budget *int) truth {
 			}
 			hit = m == yes
 		case "IpAddress":
-			prefix, err := netip.ParsePrefix(test)
+			prefix, err := network(test)
 			ip, ipErr := netip.ParseAddr(value)
 			if err != nil || ipErr != nil {
 				return unknown
@@ -196,27 +244,38 @@ func (m *model) add(rule accessRule) {
 }
 
 func (m model) decide(q Request, platform string, budget *int) Decision {
+	if parts := operationParts[q.Action]; parts != nil && (platform == firestore || platform == storage) {
+		return m.decideParts(q, parts, platform, budget)
+	}
 	outcome := Decision{Result: "No grant", Reason: "No matching grant in this scope."}
 	var allow, missing []Evidence
-	uncertain := m.partial
+	// What may deny always matters. What may allow matters while nothing else does.
+	uncertain, possible := m.partial, false
 	for _, r := range m.rules {
 		*budget--
 		if *budget < 0 {
 			return Decision{Result: "Unknown", Reason: "Comparison limit reached."}
 		}
-		if !slices.Contains(r.identities, q.Identity) && !slices.Contains(r.identities, "*") {
+		who := known(slices.Contains(r.identities, q.Identity) || slices.Contains(r.identities, "*"))
+		if platform == iam {
+			who = principalMatch(r.identities, q.Identity)
+		}
+		if who == no {
 			continue
 		}
-		if r.unresolved {
-			uncertain = true
+		if r.unresolved && len(r.actions) == 0 {
+			possible = true
 			if missing == nil {
 				missing = r.evidence
 			}
 			continue
 		}
 		am := known(slices.Contains(r.actions, q.Action) || slices.Contains(r.actions, "*"))
-		if platform == iam {
+		switch platform {
+		case iam:
 			am = matches(r.actions, q.Action, r.except, budget)
+		case firestore, storage:
+			am = known(slices.ContainsFunc(r.actions, func(op string) bool { return op == q.Action || slices.Contains(operationParts[op], q.Action) }))
 		}
 		if am == no {
 			continue
@@ -224,22 +283,27 @@ func (m model) decide(q Request, platform string, budget *int) Decision {
 		rm := known(slices.Contains(r.resources, q.Resource) || slices.Contains(r.resources, "*"))
 		switch platform {
 		case iam:
-			rm = matches(r.resources, q.Resource, false, budget)
+			rm = resourceMatch(r.resources, q.Resource, budget)
 		case kubernetes:
 			rm = kubeResource(r.resources, q.Resource)
+		case firestore, storage, realtime:
+			rm = known(slices.ContainsFunc(r.resources, func(rule string) bool { return rulePath(rule, q.Resource, platform == realtime) }))
 		}
 		if rm == no {
 			continue
 		}
 		condition := guardMatch(r.guard, q.Context, budget)
+		if r.unresolved {
+			condition = unknown
+		}
 		if condition == no {
 			continue
 		}
-		if condition == unknown || am == unknown || rm == unknown {
-			uncertain = true
-			if missing == nil {
+		if condition == unknown || who == unknown || am == unknown || rm == unknown {
+			if missing == nil || r.deny && !uncertain {
 				missing = r.evidence
 			}
+			uncertain, possible = uncertain || r.deny, true
 			continue
 		}
 		if r.deny {
@@ -249,7 +313,8 @@ func (m model) decide(q Request, platform string, budget *int) Decision {
 			allow = r.evidence
 		}
 	}
-	if uncertain {
+	// Firebase rules only add access, so one that allows settles the request.
+	if allow == nil && (possible || uncertain) || uncertain && platform != firestore && platform != storage && platform != realtime {
 		return Decision{Result: "Unknown", Reason: "A policy, binding or required context value could not be resolved.", Evidence: missing}
 	}
 	if allow != nil {
@@ -260,6 +325,24 @@ func (m model) decide(q Request, platform string, budget *int) Decision {
 		}
 	}
 	return outcome
+}
+
+// A request for read or write asks for every operation that it stands for.
+func (m model) decideParts(q Request, parts []string, platform string, budget *int) Decision {
+	whole := q.Action
+	var weakest Decision
+	for _, part := range parts {
+		q.Action = part
+		d := m.decide(q, platform, budget)
+		if d.Result == "No grant" {
+			d.Reason = "No matching grant for " + part + ", which is part of " + whole + "."
+			return d
+		}
+		if weakest.Result == "" || d.Result == "Unknown" {
+			weakest = d
+		}
+	}
+	return weakest
 }
 
 func (s *Scope) Evaluate(q Request) Answer {

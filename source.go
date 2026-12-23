@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,7 +16,7 @@ import (
 func sourceInputs(a *Args) (patches, revisions, target []string) {
 	for _, s := range a.Sources {
 		info, err := os.Stat(s)
-		if s == "-" || (err == nil && !info.IsDir()) {
+		if s == "-" || (err == nil && !info.IsDir() && !namesBranch(a.Repo, s)) {
 			patches = append(patches, s)
 		} else {
 			revisions = append(revisions, s)
@@ -32,6 +33,13 @@ func sourceInputs(a *Args) (patches, revisions, target []string) {
 	return patches, revisions, target
 }
 
+// A branch can have the name of a file in the folder. It's what is meant, since a patch is seldom named like one, and
+// ./name still is the file.
+func namesBranch(where, name string) bool {
+	repo, err := NewRepo(where)
+	return err == nil && repo.IsBranch(name)
+}
+
 func ResolveSource(a *Args) (*Source, error) {
 	patches, revisions, target := sourceInputs(a)
 	if len(patches) > 0 && (len(revisions) > 0 || target != nil || a.Staged || a.Worktree) {
@@ -39,6 +47,9 @@ func ResolveSource(a *Args) (*Source, error) {
 	}
 	if len(patches) > 0 {
 		return PatchSource(patches, a)
+	}
+	if (a.Staged || a.Worktree) && (len(revisions) > 0 || target != nil || a.Base != "") {
+		return nil, fmt.Errorf("--staged and --worktree compare with HEAD: leave out the revision, pull request or --base")
 	}
 	if target != nil {
 		return PullRequest(target[0], target[1], target[2], a)
@@ -69,6 +80,7 @@ func ResolveSource(a *Args) (*Source, error) {
 func RangeSource(repo *Repo, spec string, a *Args) (*Source, error) {
 	var base, head, baseLabel, headLabel string
 	var err error
+	single := false
 	if strings.Contains(spec, "...") {
 		p := strings.SplitN(spec, "...", 2)
 		baseLabel, headLabel = orHEAD(p[0]), orHEAD(p[1])
@@ -94,6 +106,7 @@ func RangeSource(repo *Repo, spec string, a *Args) (*Source, error) {
 				return nil, e
 			}
 			parents := strings.Fields(raw)
+			single = true
 			base = EmptyTree
 			baseLabel = "(empty)"
 			if len(parents) > 1 {
@@ -134,12 +147,15 @@ func RangeSource(repo *Repo, spec string, a *Args) (*Source, error) {
 		sep = ".."
 	}
 	label := baseLabel + sep + headLabel
-	if len(commits) == 1 && !repo.IsBranch(headLabel) {
+	single = single || len(commits) == 1
+	if single && !repo.IsBranch(headLabel) {
 		label = shortSHA(head)
 	}
 	title, description := headLabel, ""
-	if len(commits) == 1 {
-		title, description = commits[0].Subject, commits[0].Body
+	if single {
+		// A merge commit comes with those of the branch it merged, and after them.
+		commit := commits[len(commits)-1]
+		title, description = commit.Subject, commit.Body
 	}
 	s := &Source{Label: label, Key: "range:" + label, Title: title, Description: description, Repo: repo, Base: base, Head: head, HeadMode: "commit", DiffArgs: []string{base, head}, Commits: commits, Github: repo.Github(), BaseLabel: baseLabel, HeadLabel: headLabel}
 	if !a.NoGH && len(s.Github) > 0 && repo.IsBranch(headLabel) {
@@ -173,16 +189,31 @@ func LocalSource(repo *Repo, a *Args) (*Source, error) {
 		s.HeadMode = "index"
 		s.DiffArgs = []string{"--cached", base}
 		s.HeadLabel = "index"
+		if raw, err := repo.Git("diff", "--cached", "--name-only", "--diff-filter=U", "-z"); err == nil && len(raw) > 0 {
+			paths := strings.Split(strings.TrimRight(decodeBytes(raw), "\x00"), "\x00")
+			more := ""
+			if len(paths) > 10 {
+				more = fmt.Sprintf(" and %d more", len(paths)-10)
+			}
+			s.Description = "Files with conflicts have nothing staged yet, so this leaves them out: `" + strings.Join(paths[:min(10, len(paths))], "`, `") + "`" + more + "."
+		}
 		return s, nil
 	}
 	raw, err := repo.Git("ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return nil, err
 	}
+	untracked := 0
 	for _, p := range strings.Split(decodeBytes(raw), "\x00") {
-		if p != "" && len(s.Untracked) < 300 {
+		if p == "" {
+			continue
+		}
+		if untracked++; untracked <= 300 {
 			s.Untracked = append(s.Untracked, p)
 		}
+	}
+	if untracked > 300 {
+		s.Description = fmt.Sprintf("This shows the first 300 of %d untracked files.", untracked)
 	}
 	s.Label = "uncommitted"
 	s.Key = "worktree"
@@ -222,7 +253,12 @@ func PatchSource(paths []string, a *Args) (*Source, error) {
 		if err != nil {
 			return nil, err
 		}
-		AddSeries(s, decodeBytes(raw))
+		text := decodeBytes(raw)
+		if first, _, _ := strings.Cut(text, "\n"); strings.HasSuffix(first, "\r") {
+			// Saved with Windows line ends, which are then in the names and headers too.
+			text = strings.ReplaceAll(text, "\r\n", "\n")
+		}
+		AddSeries(s, text)
 	}
 	if len(s.Commits) == 1 {
 		s.Title, s.Description = s.Commits[0].Subject, s.Commits[0].Body
@@ -252,13 +288,24 @@ func AddSeries(s *Source, text string) {
 				fields[key] = strings.TrimSpace(value)
 			}
 		}
-		body := ""
-		if b, _, ok := strings.Cut(rest, "\n---\n"); ok {
-			body = strings.TrimSpace(b)
+		// The message ends at the first "---", which is where the rest starts when there's no body. The diff can hold
+		// such a line too, where "--" was removed.
+		message, _, _ := strings.Cut("\n"+rest, "\ndiff --git ")
+		body, _, ok := strings.Cut(message, "\n---\n")
+		if !ok {
+			body = ""
 		}
-		s.Commits = append(s.Commits, Commit{SHA: text[m[2]:m[3]], Subject: patchSubjectRE.ReplaceAllString(fields["Subject"], ""), Body: body, Author: fields["From"], Date: fields["Date"]})
+		s.Commits = append(s.Commits, Commit{SHA: text[m[2]:m[3]], Subject: patchSubjectRE.ReplaceAllString(mailText(fields["Subject"]), ""), Body: strings.TrimSpace(body), Author: mailText(fields["From"]), Date: fields["Date"]})
 		s.Patches = append(s.Patches, Patch{Text: rest, Commit: intPtr(len(s.Commits) - 1)})
 	}
+}
+
+// mailText reads a header that git wrote for mail, where words with other than ASCII letters are encoded.
+func mailText(header string) string {
+	if text, err := new(mime.WordDecoder).DecodeHeader(header); err == nil {
+		return text
+	}
+	return header
 }
 
 func sourceExpandHome(path string) string {
@@ -475,7 +522,7 @@ func Remember(repo *Repo) {
 	_ = os.Remove(tmp)
 }
 
-const PRFields = "number,title,body,url,author,state,isDraft,baseRefName,headRefName,baseRefOid,headRefOid"
+const PRFields = "number,title,body,url,author,state,isDraft,baseRefName,headRefName,baseRefOid,headRefOid,changedFiles"
 
 func AttachPR(s *Source, branch string) {
 	raw, err := RunProcess([]string{"gh", "pr", "view", branch, "--json", PRFields}, s.Repo.Root, false, 12*time.Second)

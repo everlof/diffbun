@@ -236,9 +236,9 @@ func thumbWide(a, b uint16) instruction {
 		if b&0x8000 != 0 {
 			d.op = returnToCaller
 		}
-	case a == 0xed2d && b&0xe00 == 0xa00:
+	case a&0xffbf == 0xed2d && b&0xe00 == 0xa00: // the masked bit is part of the first register
 		d.stack = 4 * int(b&255) // VPUSH
-	case a == 0xecbd && b&0xe00 == 0xa00:
+	case a&0xffbf == 0xecbd && b&0xe00 == 0xa00:
 		d.stack = -4 * int(b&255)
 	case a == 0xf84d && b&0xf00 == 0xd00:
 		d.stack = int(b & 255) // STR pre-index
@@ -263,7 +263,7 @@ func thumbWide(a, b uint16) instruction {
 	case a&0xfff0 == 0xe8d0 && b&0xffe0 == 0xf000:
 		d.op = indirectJump // TBB/TBH
 	case a&0xfe00 == 0xf800:
-		if a&16 != 0 && b>>12 == 15 {
+		if a&0x70 == 0x50 && b>>12 == 15 { // a byte or a halfword is a prefetch hint
 			d.op = indirectJump
 		}
 		if a&16 != 0 && b>>12 == 13 || a&15 == 13 && a&128 == 0 && b&0x900 == 0x900 {

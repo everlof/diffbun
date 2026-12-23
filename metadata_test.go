@@ -43,6 +43,14 @@ func TestFileClassification(t *testing.T) {
 		{"app/Makefile.debug", "make", "build", "make"},
 		{"GNUmakefile", "make", "build", "make"},
 		{"docs/build.txt", "text", "docs", "text"},
+		{"uv.lock", "text", "gen", "python"},
+		{"bun.lock", "text", "gen", "lock"},
+		{"web/npm-shrinkwrap.json", "json", "gen", "json"},
+		{"infra/.terraform.lock.hcl", "text", "gen", "terraform"},
+		{"src/flock.py", "python", "source", "python"},
+		{"requirements-dev.txt", "text", "build", "text"},
+		{"requirements.md", "markdown", "docs", "markdown"},
+		{"src/requirements_engine.py", "python", "source", "python"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			lang, ext := LangOf(tc.path)

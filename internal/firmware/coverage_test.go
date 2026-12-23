@@ -38,6 +38,19 @@ func TestLCOVRecords(t *testing.T) {
 	}
 }
 
+func TestLCOVDemangledNames(t *testing.T) {
+	long := strings.Repeat("Box<", 200)
+	report, err := ReadLCOV([]byte("SF:a.cc\nFN:3,geo::area(int, int)\nFN:9,12,geo::scale(Shape&, 2)\nFN:20,"+long+"\n"+
+		"FNDA:1,geo::area(int, int)\nFNDA:0,geo::scale(Shape&, 2)\nFNDA:4,"+long+"\nDA:3,1\nend_of_record\n"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := report.Files["a.cc"].Functions
+	if len(f) != 2 || f["geo::area(int, int)"] != (FunctionHit{3, true}) || f["geo::scale(Shape&, 2)"] != (FunctionHit{9, false}) || report.Skipped != 1 {
+		t.Fatal(f, report.Skipped)
+	}
+}
+
 func TestLCOVPortableEvidence(t *testing.T) {
 	s := fixture()
 	read := func(coverage string) Record {

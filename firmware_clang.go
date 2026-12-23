@@ -50,7 +50,7 @@ func checkUnit(ctx context.Context, in cInput) cCheck {
 		return result
 	}
 	result.Compiler, _, _ = strings.Cut(string(version), "\n")
-	result.Key = fw.Identity([]any{"clang-v4", version, in.Key})
+	result.Key = fw.Identity([]any{"clang-v5", version, in.Key})
 	cache := filepath.Join(CacheDir(), "analysis", "clang", result.Key+".json")
 	var hit cCheck
 	if readAnalysisJSON(cache, 2<<20, &hit) && hit.Key == result.Key {
@@ -123,7 +123,7 @@ func checkUnit(ctx context.Context, in cInput) cCheck {
 		}
 	}
 	data, ok := run(append(args, "/snapshot/"+in.File)...)
-	if !ok || !readClang(data, in.sources, model, &result) {
+	if !ok || !readClang(data, in.File, in.sources, model, &result) {
 		result.Status = "Clang could not check this snapshot within the limits. Check target flags and missing headers."
 		return result
 	}
@@ -131,14 +131,17 @@ func checkUnit(ctx context.Context, in cInput) cCheck {
 	if in.Target == "" {
 		result.Status += " Using the local Clang target. No board ABI was specified."
 	}
+	if len(result.Notes) == 1000 || len(result.Layouts) == 100 {
+		result.Status += " Lists end after 1000 notes and 100 record layouts."
+	}
 	writeAnalysisJSON(cache, 2<<20, result)
 	return result
 }
 
 type clangPoint struct {
-	File         string
-	Offset       *int
-	ExpansionLoc *clangPoint
+	File                      string
+	Offset                    *int
+	SpellingLoc, ExpansionLoc *clangPoint
 }
 type clangType struct{ QualType, DesugaredQualType string }
 
@@ -221,7 +224,7 @@ type clangNode struct {
 	Inner                            []clangNode
 }
 
-func readClang(data []byte, sources map[string]string, model cIntegerModel, r *cCheck) bool {
+func readClang(data []byte, file string, sources map[string]string, model cIntegerModel, r *cCheck) bool {
 	start := bytes.Index(data, []byte("{\n  \"id\":"))
 	if start < 0 {
 		return false
@@ -239,13 +242,21 @@ func readClang(data []byte, sources map[string]string, model cIntegerModel, r *c
 		}
 	}
 	var current string
-	point := func(p clangPoint) cLocation {
-		if p.ExpansionLoc != nil {
-			p = *p.ExpansionLoc
-		}
+	// Clang names a file only when it isn't the one of the location before.
+	// In a macro the spelling is written first, and counts as one.
+	enter := func(p clangPoint) {
 		if p.File != "" {
 			current = strings.TrimPrefix(p.File, "/snapshot/")
 		}
+	}
+	point := func(p clangPoint) cLocation {
+		if p.SpellingLoc != nil {
+			enter(*p.SpellingLoc)
+		}
+		if p.ExpansionLoc != nil {
+			p = *p.ExpansionLoc
+		}
+		enter(p)
 		text, ok := sources[current]
 		if !ok || p.Offset == nil || *p.Offset < 0 || *p.Offset >= len(text) {
 			return cLocation{}
@@ -263,6 +274,9 @@ func readClang(data []byte, sources map[string]string, model cIntegerModel, r *c
 	}
 	decl := map[string]cLocation{}
 	records := map[string]bool{}
+	// One device header can fill the list. The notes on the unit's own file
+	// come first, and those on its headers get the room that is left.
+	var headers []cNote
 	var walk func(*clangNode, int, bool)
 	walk = func(n *clangNode, depth int, arithmetic bool) {
 		if len(r.Notes) >= 1000 || depth > 128 {
@@ -316,7 +330,11 @@ func readClang(data []byte, sources map[string]string, model cIntegerModel, r *c
 				}
 			}
 			if note.Kind != "" && len(note.Explanation) <= 500 {
-				r.Notes = append(r.Notes, note)
+				if here.Path == file {
+					r.Notes = append(r.Notes, note)
+				} else if len(headers) < 1000 {
+					headers = append(headers, note)
+				}
 			}
 		}
 		for i := range n.Inner {
@@ -324,6 +342,7 @@ func readClang(data []byte, sources map[string]string, model cIntegerModel, r *c
 		}
 	}
 	walk(&root, 0, false)
+	r.Notes = append(r.Notes, headers[:min(len(headers), 1000-len(r.Notes))]...)
 	for _, layout := range strings.Split(string(data[:start]), "*** Dumping AST Record Layout") {
 		layout = strings.TrimSpace(layout)
 		head, _, _ := strings.Cut(layout, "\n")

@@ -157,7 +157,7 @@ func TestThreadsPersistWithTheChange(t *testing.T) {
 	th, _, _ := ts.Ask("", Anchor{Path: "app/Repo.kt", Line: 2}, "", "Why null?", "ask")
 	ts.mu.Lock()
 	live := ts.findLocked(th.ID)
-	live.Entries = append(live.Entries, &Entry{ID: ts.nextIDLocked("e"), Kind: "experiment", Author: "agent", At: now(), Experiment: &Experiment{Command: "true", Attempt: 1, Runs: []*Run{{ID: "r1", At: "head", Attempt: 1, State: "running"}}}})
+	live.Entries = append(live.Entries, &Entry{ID: ts.nextIDLocked("e"), Kind: "experiment", Author: "agent", At: now(), Experiment: &Experiment{Command: "true", Attempt: 1, Runs: []*Run{{ID: "r1", At: "base", Attempt: 1, State: "running"}, {ID: "r2", At: "head", Attempt: 1, State: "queued"}}}})
 	ts.mu.Unlock()
 	ts.changed(live, false)
 	info, err := os.Stat(ts.file)
@@ -169,8 +169,13 @@ func TestThreadsPersistWithTheChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := got.Entries[1].Experiment.Runs[0]; r.State != "error" || r.Error == "" {
-		t.Fatalf("a run the server didn't finish can't stay running: %+v", r)
+	for _, r := range got.Entries[1].Experiment.Runs {
+		if r.State != "error" || r.Error == "" {
+			t.Fatalf("a run the server didn't finish can't stay running: %+v", r)
+		}
+	}
+	if got.Status.Running {
+		t.Fatal("nothing runs in a store that was just read")
 	}
 	next, _, _ := again.Ask("", Anchor{Path: "app/Repo.kt", Line: 3}, "", "?", "ask")
 	if next.ID == th.ID {
@@ -575,8 +580,10 @@ func TestPostReviewToGitHub(t *testing.T) {
 				return nil, errors.New("GitHub: line must be part of the diff")
 			}
 			return map[string]any{
-				"addPullRequestReview":    map[string]any{"pullRequestReview": map[string]any{"id": "PRR_1"}},
-				"submitPullRequestReview": map[string]any{"pullRequestReview": map[string]any{"id": "PRR_1", "url": "https://github.com/acme/app/pull/7#pullrequestreview-1"}},
+				"addPullRequestReview":            map[string]any{"pullRequestReview": map[string]any{"id": "PRR_1"}},
+				"submitPullRequestReview":         map[string]any{"pullRequestReview": map[string]any{"id": "PRR_1", "url": "https://github.com/acme/app/pull/7#pullrequestreview-1"}},
+				"addPullRequestReviewThread":      map[string]any{"thread": map[string]any{"id": "PRRT_9"}},
+				"addPullRequestReviewThreadReply": map[string]any{"comment": map[string]any{"id": "C9"}},
 			}, nil
 		}
 		return conversation(cwd, query, vars)
@@ -608,6 +615,12 @@ func TestPostReviewToGitHub(t *testing.T) {
 		t.Fatalf("a line outside the diff is refused before anything is sent: %v %v", err, mutations)
 	}
 	ts.SetDraft(outside.ID, Anchor{}, "", "you", false)
+	gone, _, _, _ := ts.SetDraft("", Anchor{Path: "app/Repo.kt", Line: 1}, "About code that has gone", "you", false)
+	ts.findLocked(gone.ID).Moved = true
+	if _, err := ts.PostReview("COMMENT", "", []PostItem{{gone.ID, "About code that has gone", false}}); err == nil || !strings.Contains(err.Error(), "has changed since it was written") || len(mutations) != 0 {
+		t.Fatalf("a draft whose code has changed would land at other lines: %v %v", err, mutations)
+	}
+	ts.SetDraft(gone.ID, Anchor{}, "", "you", false)
 	fail = "addPullRequestReviewThread"
 	if _, err := ts.PostReview("COMMENT", "", items); err == nil || !strings.Contains(err.Error(), "app/Repo.kt couldn't be added") {
 		t.Fatal(err)
@@ -647,5 +660,109 @@ func TestPostReviewToGitHub(t *testing.T) {
 	}
 	if _, err := ts.PostReview("COMMENT", "", nil); err == nil || !strings.Contains(err.Error(), "nothing to post") {
 		t.Fatal(err)
+	}
+}
+
+func TestGitHubThreadAcrossVersions(t *testing.T) {
+	node := map[string]any{"id": "PRRT_1", "path": "app/Repo.kt", "line": 40.0, "startLine": 45.0, "diffSide": "RIGHT", "startDiffSide": "LEFT", "subjectType": "LINE"}
+	if th := ghThread(node); th.Where() != "app/Repo.kt:40" {
+		t.Fatalf("from a removed line to an added one: %s", th.Where())
+	}
+	node["startLine"], node["startDiffSide"] = 38.0, "RIGHT"
+	if th := ghThread(node); th.Where() != "app/Repo.kt:38-40" {
+		t.Fatalf("within one version: %s", th.Where())
+	}
+}
+
+func TestPostReviewKeepsWhatGitHubDidNotTake(t *testing.T) {
+	calls := 0
+	fakeGitHub(t, &calls, "")
+	conversation := GitHubGraphQL
+	pending, answers, submitted := []any{}, map[string]any{}, false
+	var mutations, deleted []string
+	GitHubGraphQL = func(cwd, query string, vars map[string]any) (map[string]any, error) {
+		if strings.Contains(query, "comments { totalCount }") {
+			return map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"id": "PR_7", "pending": map[string]any{"nodes": pending}}}}, nil
+		}
+		if strings.HasPrefix(query, "mutation") {
+			name := strings.TrimSpace(query[strings.Index(query, "{")+1 : strings.Index(query, "(input")])
+			mutations = append(mutations, name)
+			if name == "deletePullRequestReviewComment" {
+				deleted = append(deleted, asString(asMap(vars["input"])["id"]))
+			}
+			submitted = submitted || name == "submitPullRequestReview"
+			return map[string]any{name: answers[name]}, nil
+		}
+		data, err := conversation(cwd, query, vars)
+		if threads := asMap(asMap(asMap(data["repository"])["pullRequest"])["reviewThreads"]); submitted && threads != nil {
+			threads["nodes"] = append(asSlice(threads["nodes"]), map[string]any{"id": "PRRT_9", "path": "app/Repo.kt", "line": 3.0, "startLine": 2.0, "diffSide": "RIGHT", "startDiffSide": "RIGHT", "subjectType": "LINE",
+				"comments": map[string]any{"nodes": []any{map[string]any{"id": "C9", "author": map[string]any{"login": "carol"}, "body": "Say why.", "createdAt": "2026-12-04T10:00:00Z"}}}})
+		}
+		return data, err
+	}
+	t.Setenv("REVIEW_LENS_CACHE", t.TempDir())
+	files := append(threadFiles(), &FileDiff{Path: "app/Late.kt", Status: "M", Hunks: []*Hunk{{OS: 10, NS: 10, NL: 1, Lines: []*Line{{T: 1, N: 10, Text: "val late = true"}}}}})
+	ts := NewThreadStore(&Source{Label: "PR #7", Key: "pr:7", HeadMode: "patch", PR: map[string]any{"number": 7.0, "author": map[string]any{"login": "bob"}}, Github: []string{"acme", "app"}}, files)
+	if err := ts.FetchGitHub(); err != nil {
+		t.Fatal(err)
+	}
+	onGitHub := func(id string) *Thread {
+		for _, th := range ts.All() {
+			if th.GitHub != nil && th.GitHub.ID == id {
+				return th
+			}
+		}
+		return nil
+	}
+	early, _, _, _ := ts.SetDraft("", Anchor{Path: "app/Late.kt", Line: 10, Start: 5}, "All of this", "you", false)
+	if _, err := ts.PostReview("COMMENT", "", []PostItem{{early.ID, "All of this", false}}); err == nil || !strings.Contains(err.Error(), "isn't part of the diff") || len(mutations) != 0 {
+		t.Fatalf("a first line outside the diff is refused before anything is sent: %v %v", err, mutations)
+	}
+	ts.SetDraft(early.ID, Anchor{}, "", "you", false)
+
+	// The reader's own thread, at the lines Alice's is at.
+	own, ask, err := ts.Ask("", Anchor{Path: "app/Repo.kt", Side: "new", Line: 3, Start: 2}, "", "Why this?", "ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.SetDraft(own.ID, Anchor{}, "Say why.", "you", false)
+	reply, _, _, _ := ts.SetDraft(onGitHub("PRRT_1").ID, Anchor{}, "Yes.", "you", false)
+	items := []PostItem{{own.ID, "Say why.", false}, {reply.ID, "Yes.", false}}
+	drafts := func(step string) {
+		t.Helper()
+		for _, item := range items {
+			if th, err := ts.Get(item.Thread); err != nil || th.Draft == nil {
+				t.Fatalf("%s: the draft in %s is gone", step, item.Thread)
+			}
+		}
+	}
+	answers["addPullRequestReview"] = map[string]any{"pullRequestReview": map[string]any{"id": "PRR_1"}}
+	answers["addPullRequestReviewThread"] = map[string]any{"thread": nil}
+	if _, err := ts.PostReview("COMMENT", "", items); err == nil || !strings.Contains(err.Error(), "app/Repo.kt couldn't be added") || mutations[len(mutations)-1] != "deletePullRequestReview" {
+		t.Fatalf("a comment GitHub leaves out: %v %v", err, mutations)
+	}
+	drafts("a comment left out")
+
+	// With a review of their own pending there, only what was added is taken back.
+	pending, mutations = []any{map[string]any{"id": "PRR_0", "comments": map[string]any{"totalCount": 1.0}}}, nil
+	answers["addPullRequestReviewThread"] = map[string]any{"thread": map[string]any{"id": "PRRT_9", "comments": map[string]any{"nodes": []any{map[string]any{"id": "C9"}}}}}
+	if _, err := ts.PostReview("COMMENT", "", items); err == nil || !strings.Contains(err.Error(), "a reply couldn't be added") {
+		t.Fatalf("a reply GitHub leaves out: %v", err)
+	}
+	if strings.Join(mutations, ",") != "addPullRequestReviewThread,addPullRequestReviewThreadReply,deletePullRequestReviewComment" || strings.Join(deleted, ",") != "C9" {
+		t.Fatalf("their pending review stays as it was: %v %v", mutations, deleted)
+	}
+	drafts("a reply left out")
+
+	answers["addPullRequestReviewThreadReply"] = map[string]any{"comment": map[string]any{"id": "C10"}}
+	answers["submitPullRequestReview"] = map[string]any{"pullRequestReview": map[string]any{"id": "PRR_0", "url": "u"}}
+	if _, err := ts.PostReview("COMMENT", "", items); err != nil {
+		t.Fatal(err)
+	}
+	if th := onGitHub("PRRT_1"); th.entry(ask.ID) != nil {
+		t.Fatalf("the reader's question went to Alice's thread: %+v", th.Entries)
+	}
+	if th := onGitHub("PRRT_9"); th == nil || th.entry(ask.ID) == nil {
+		t.Fatalf("the reader's question should be in the thread it became: %+v", th)
 	}
 }

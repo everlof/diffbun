@@ -1,20 +1,22 @@
 # diffbun public demo landing
 
-The landing **is the real review page**. A dismissible welcome panel introduces it and explains that local reviews do not upload code to diffbun. Optional AI uses the reader's chosen agent or provider. The diffbun button reopens the panel and switches between nine pinned public GitHub PRs.
+The landing **is the real review page**, with a welcome panel over it.
 
-The chips above the list filter by the primary language or format being demonstrated. For example, `ch32fun.html?lang=C` shows four C examples. Opening a PR keeps the filter. All restores the full list. Hover over a row or focus its link to preview the review question, line counts and location on desktop. A filter with one result shows a short extract from the pinned diff.
+**The panel is for getting started, and there is one way in: a prompt that the reader hands to their agent.** The prompt points the agent to `AGENTS.md`, and the agent takes them from there: what is missing on their Mac, installing, picking a pull request, how the page works, and later the browser extension. So a new way in goes in `AGENTS.md`, not in the panel. The panel has no choices to make and no field to fill in. The prompt is its one coloured box and Copy its one filled button, in the first screen at every size. Those without an agent have a link to the README's commands. The prompt is in `welcome.html`, and the README has the same one; `check.mjs` compares them.
+
+Whoever would rather see it first has two buttons under that. **Show me around** starts the tour of the page behind the panel, and **Examples** lists nine pinned public GitHub PRs in the panel. Every way through the demo ends at the prompt again: the Get started button in the top bar and the one under the chat's requests both open it. Nothing starts by itself: closing the panel shows the page, and an example opens without the panel for the rest of the browser session.
+
+The chips above the list of examples filter by the primary language or format being demonstrated. Opening a PR keeps the filter. All restores the full list. An address with a language opens the list: `ch32fun.html?lang=C` shows the four C examples. A filter with one result shows a short extract from the pinned diff. The list keeps its top edge while it gets shorter, so the chips stay under the pointer.
 
 Each C row has two destinations. The row opens the review. The shortcut opens a specific view in one click. Use `ch32fun.html?lang=C&demo=firmware` for the build comparison, `redis.html?lang=C&demo=api` for prototypes and definitions, `littlefs.html?lang=C&demo=api` for version macros and `lvgl.html?lang=C&demo=graph` for the change map.
 
 Write the brand as **diffbun**, always lowercase. The slogan is “For the times you actually need to look at the code.”
 
-The welcome panel uses two columns on desktop and a single column on mobile, with a sticky mobile header for dismissal. PR rows extend their native links over the full row. Hover feedback changes color and borders without shifting the layout; transitions respect reduced motion.
+The panel is one column, with a sticky header on mobile for closing it. PR rows extend their native links over the full row. Hover feedback changes color and borders without shifting the layout; transitions respect reduced motion.
 
-The panel has no palette of its own. Type, controls and colors are the report's tokens, and what is particular to diffbun takes the diff's red and green: the bunny's ears are a removed and an added line, and the slogan's second line is marked as added. The bunny is drawn in `welcome.html` (the tab's icon is made from it), `demo.js`, `og.html` and `docs/img/diffbun.svg` (the icons beside a shared link are made from it); change them together.
+The panel has no palette of its own. Type, controls and colors are the report's tokens, and what is particular to diffbun takes the diff's red and green: the bunny's ears are a removed and an added line, and the slogan's second line is marked as added. The bunny is drawn in `welcome.html`, `demo.js`, `og.html`, `assets/report.html` (the tab's icon) and `docs/img/diffbun.svg` (the icons beside a shared link and the extension's are made from it); change them together.
 
-“Use on your PR” has three ways in: a prompt for an agent, commands for a terminal, and the Chrome extension with its commands and the steps in `chrome://extensions`. “Set it up” on the welcome leads straight to the extension.
-
-Closing the introduction starts a short spotlight tour once per browser session. Next and Back navigate between the files, expanded Filters section, diff, review tools, Visuals / Change map buttons and chat; the permission example adds an Analysis step. Filters opens with its real chips visible and explains including, excluding and clearing filters. Leaving that step or stopping restores the prior expansion and sidebar scroll position without changing any filters. Stop or Escape dismisses the tour immediately. “Show me around” replays it. The direct demo-chat button opens chat without the tour.
+The tour is a short one with a spotlight. Next and Back navigate between the files, expanded Filters section, diff, review tools, Visuals / Change map buttons and chat; the permission example adds an Analysis step. Filters opens with its real chips visible and explains including, excluding and clearing filters. Leaving that step or stopping restores the prior expansion and sidebar scroll position without changing any filters. Stop or Escape dismisses the tour immediately.
 
 Build and preview:
 
@@ -23,14 +25,13 @@ python3 landing/build.py
 python3 -m http.server 64305 --bind 127.0.0.1 --directory .build/landing-site
 ```
 
-With that server running, `node landing/check.mjs` checks the language filters, previews, switching PRs, real reports, tour navigation and dismissal, scripted actions, native Undo, visual views and source navigation, complete commit timeline, image comparison modes, permission findings, prompt and responsive layout in installed Chrome. `npm test` checks the product's existing UI contract.
+With that server running, `node landing/check.mjs` checks the prompt and copying it, the language filters, switching PRs, real reports, tour navigation and dismissal, scripted actions, native Undo, visual views and source navigation, complete commit timeline, image comparison modes, permission findings and responsive layout, in installed Chrome or else in Playwright's Chromium. `npm test` checks the product's existing UI contract.
 
 The builder fetches the exact public base/head revisions in `examples.json` into `.build/landing-sources`, generates full reports with the current renderer, and adds the welcome panel and prepared chat examples. It does not check out or execute code from the example projects. Generated output stays in `.build/landing-site`. After changing only the panel or chat scripts, use `python3 landing/build.py --reuse-reports`. Changes to the product renderer require a full rebuild; cached reports missing the visualization modules are rejected.
 
 The example conversations use the renderer's real message rendering, line links, saved lens cards, command execution and Undo. Suggested requests highlight actual diff lines, filter actual tests, compare Lucide's actual SVG versions, open Vite's permission analysis, or change the view. Vite also opens the actual folder treemap, moves, file strips, API surface and reference map; Lucide opens its real two-commit timeline. Visualizations use the renderer's native dialog, local path filter and links back to the diff. The requests are one box of rows under “Try asking”; each row's title is the question it sends, and a request already asked trades its arrow for a check without moving. They are labeled scripted and do not accept free text or call an AI service. The ordinary review controls, notes, search, preview and navigation remain usable.
 
-The site is static and needs no server tokens or AI credentials. For the permission example, the builder briefly starts a local review server, captures its actual analysis, and removes the private session files. Only the public-source findings are embedded. The native analysis dialog, source jumps and highlighting work offline; live context/access queries are omitted. Findings are labeled as saved local checks of declared permissions, not proof of live access or a comprehensive security audit. Live AI conversations require an agent, while fresh local analysis needs the local review server, with no AI provider required. The get-started prompt and commands install diffbun from its public repository, and open the example's own pull request until the reader pastes theirs.
-
+The site is static and needs no server tokens or AI credentials. For the permission example, the builder briefly starts a local review server, captures its actual analysis, and removes the private session files. Only the public-source findings are embedded. The native analysis dialog, source jumps and highlighting work offline; live context/access queries are omitted. Findings are labeled as saved local checks of declared permissions, not proof of live access or a comprehensive security audit. Live AI conversations require an agent, while fresh local analysis needs the local review server, with no AI provider required.
 Each example shows who opened it and their own description, read from GitHub's public API once and kept in `.build/landing-sources`. `licenses.txt` holds the licenses of the example projects and of the libraries in the page.
 
 ## Reproducing the firmware comparison
@@ -50,7 +51,7 @@ The linker measures flash and static RAM. GCC's `-fstack-usage` measures only th
 
 ## Link previews
 
-`node landing/pictures.mjs` draws the picture a shared link shows (`landing/og.png`), the icons beside it and the README's two pictures (`docs/img`) from the served page. It needs Inter and JetBrains Mono, and `cwebp`. Look at each picture before committing it, and put back a README picture that only changed in its bytes.
+`node landing/pictures.mjs` draws the picture a shared link shows (`landing/og.png`), the icons beside it, the extension's icons and the README's two pictures (`docs/img`) from the served page. It needs Inter and JetBrains Mono, and `cwebp`. Look at each picture before committing it, and put back a README picture that only changed in its bytes.
 
 What a shared link shows comes first in each page's head, before the report's style, since Slack reads only the first 32 KB of a page. Apple's previews (Messages, Mail, Notes) show nothing for a page over 1 MB, so the review's data and the files' contents go to `<example>.data.js`, which puts them back before the report's script reads them. The picture's address changes with the picture (`og.png?v=…`), so an app that kept the old one fetches the new one. `check.mjs` reads every page the way Slack does and checks all of this.
 

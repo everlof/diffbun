@@ -16,7 +16,7 @@ const FormattedDiff = (() => {
   // embedded resources, styles, IDs, handlers or executable HTML survive.
   function safeMarkdown(html) {
     const template = document.createElement('template'); template.innerHTML = html;
-    const allowed = new Set('P BR HR H1 H2 H3 H4 H5 H6 BLOCKQUOTE PRE CODE EM STRONG DEL UL OL LI TABLE THEAD TBODY TR TH TD A INPUT'.split(' '));
+    const allowed = new Set('P BR HR H1 H2 H3 H4 H5 H6 BLOCKQUOTE PRE CODE EM STRONG DEL SUB SUP UL OL LI TABLE THEAD TBODY TR TH TD A INPUT'.split(' '));
     const drop = new Set('SCRIPT STYLE IFRAME OBJECT EMBED SVG MATH FORM TEMPLATE'.split(' '));
     let nodes = 0;
     function copy(node, depth) {
@@ -29,6 +29,7 @@ const FormattedDiff = (() => {
         const href = node.getAttribute('href') || '';
         try { const url = new URL(href); if (['https:', 'http:', 'mailto:'].includes(url.protocol)) { el.href=url.href; el.target='_blank'; el.rel='noopener noreferrer'; } } catch {}
       }
+      if (node.tagName === 'OL' && node.start !== 1) el.start = node.start;
       if (node.tagName === 'INPUT') { el.type='checkbox';el.disabled=true;el.checked=node.hasAttribute('checked'); }
       for (const child of node.childNodes) el.append(copy(child, depth + 1));
       return el;
@@ -36,6 +37,17 @@ const FormattedDiff = (() => {
     const result = document.createDocumentFragment();
     for (const node of template.content.childNodes) result.append(copy(node, 0));
     if (nodes > 30000) { const note=document.createElement('p');note.textContent='Rendered preview truncated; the complete source diff is below.';result.append(note); }
+    return result;
+  }
+
+  // Markdown as it reads. Front matter is not Markdown, which takes it for a rule and a heading: it shows as written.
+  function markdown(text) {
+    const source = text.replace(/^\uFEFF/, ''), front = /^---[ \t]*\r?\n(?=[\p{L}\d_"'][^\n]*:\s)([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u.exec(source);
+    const result = safeMarkdown(window.marked.parse(front ? source.slice(front[0].length) : source, {gfm:true, async:false}));
+    if (front) {
+      const code = document.createElement('code'), pre = document.createElement('pre');
+      code.textContent = front[1]; pre.append(code); result.prepend(pre);
+    }
     return result;
   }
 
@@ -95,7 +107,7 @@ const FormattedDiff = (() => {
     if (!rows.length) return content + `<p>No ${lock ? 'package version' : p.kind === 'msgpack' ? 'MessagePack value' : 'JSON value'} changes.</p>`;
     // A side that no row has, as in an added or a deleted file, would say Absent in every row: its column goes.
     const before = rows.some(row => row.before != null), after = rows.some(row => row.after != null);
-    const cell = (value, cls) => `<td class="${cls}">${value == null ? '<em>Absent</em>' : `<code>${esc(value)}</code>`}</td>`;
+    const cell = (value, cls) => value == null ? '<td><em>Absent</em></td>' : `<td class="${cls}"><code>${esc(value)}</code></td>`;
     content += `<div class="format-scroll"><table class="format-table"><thead><tr><th>${lock ? 'Package' : 'Path'}</th>${before ? '<th>Before</th>' : ''}${after ? '<th>After</th>' : ''}</tr></thead><tbody>` +
       rows.map(row => `<tr><th scope="row">${esc(row.path)}</th>${before ? cell(row.before, 'format-old') : ''}${after ? cell(row.after, 'format-new') : ''}</tr>`).join('') + '</tbody></table></div>';
     if (p.truncated) content += `<p class="format-note">Showing the first 1,000 changes. ${p.kind === 'msgpack' ? 'Hex shows every byte.' : 'The complete source diff is below.'}</p>`;
@@ -394,6 +406,18 @@ const FormattedDiff = (() => {
         else gone.push(s + i++);
       }
       pairs(gone, come);
+    } else if (m && n) {
+      // Too many to compare each with each. The shortest list of changes, as for a binary file's bytes, is quick to
+      // find when few items changed.
+      const ids = new Map(), id = item => { if (!ids.has(item)) ids.set(item, ids.size); return ids.get(item); };
+      let i = 0, j = 0;
+      const same = to => { while (i < to) out.push([s + i++, s + j++]); };
+      for (const c of HexDiff.align(x.slice(s, ex).map(id), y.slice(s, ey).map(id)).changes) {
+        same(c.a);
+        pairs(range(s + c.a, c.da), range(s + c.b, c.db));
+        i = c.a + c.da; j = c.b + c.db;
+      }
+      same(m);
     } else pairs(range(s, m), range(s, n));
     for (let k = 0; k < x.length - ex; k++) out.push([ex + k, ey + k]);
     return out;
@@ -480,14 +504,35 @@ const FormattedDiff = (() => {
   const size = v => v.t === 'o' ? `${v.keys.length} ${v.keys.length === 1 ? 'key' : 'keys'}` : `${v.vals.length} ${v.vals.length === 1 ? 'item' : 'items'}`;
   const SIGNS = {add: '+', del: '−', mod: '~'};
 
-  // The rows on show, and whether any object or array among them is open, or folded. An object or array shows its
-  // first 500 values; the source diff has the rest.
-  const SHOWN = 500;
+  // An object or array shows 500 of its values at most: those that changed, then those beside them, then the first
+  // ones. The source diff has the rest.
+  const SHOWN = 500, BESIDE = 3;
+  function picked(nodes) {
+    const keep = new Set(), add = i => { if (i >= 0 && i < nodes.length && keep.size < SHOWN) keep.add(i); };
+    const changed = [...nodes.keys()].filter(i => nodes[i].state !== 'same');
+    changed.forEach(add);
+    for (const i of changed) for (let k = i - BESIDE; k <= i + BESIDE; k++) add(k);
+    for (let i = 0; i < nodes.length && keep.size < SHOWN; i++) add(i);
+    return keep;
+  }
+  // The rows on show, and whether any object or array among them is open, or folded.
   function rowsHTML(t) {
     const open = t.state.open ??= firstOpen(t.top), out = [];
     let anyOpen = false, anyShut = false;
     const walk = (nodes, depth, parent) => {
-      for (const n of nodes.length > SHOWN ? nodes.slice(0, SHOWN) : nodes) {
+      const keep = nodes.length > SHOWN ? picked(nodes) : null;
+      // The values left out, counted in a row where they are.
+      let left = [];
+      const more = () => {
+        if (!left.length) return;
+        const changes = t.plain ? 0 : left.reduce((sum, n) => sum + n.changes, 0);
+        out.push(`<div class="jt-r jt-more" role="treeitem" aria-level="${depth + 1}" tabindex="-1" data-id="${esc(parent)}/…${esc(left[0].id)}" style="--d:${depth}">` +
+          `<span class="jt-sg"></span><span class="chev"></span><span class="jt-v">${left.length.toLocaleString('en')} more${changes ? `, with ${changes.toLocaleString('en')} ${changes === 1 ? 'change' : 'changes'}` : ''}</span></div>`);
+        left = [];
+      };
+      for (const [i, n] of nodes.entries()) {
+        if (keep && !keep.has(i)) { left.push(n); continue; }
+        more();
         const v = valueOf(n), folds = box(v) && (v.t === 'o' ? v.keys.length : v.vals.length) > 0, isOpen = folds && open.has(n.id);
         if (folds) { if (isOpen) anyOpen = true; else anyShut = true; }
         const mark = t.plain || n.state === 'same' || n.state === 'in' ? '' : n.state;
@@ -500,8 +545,7 @@ const FormattedDiff = (() => {
           `${key}<span class="jt-v">${what}</span></div>`);
         if (isOpen) walk(kidsOf(n), depth + 1, n.id);
       }
-      if (nodes.length > SHOWN) out.push(`<div class="jt-r jt-more" role="treeitem" aria-level="${depth + 1}" tabindex="-1" data-id="${esc(parent)}/…" style="--d:${depth}">` +
-        `<span class="jt-sg"></span><span class="chev"></span><span class="jt-v">${(nodes.length - SHOWN).toLocaleString('en')} more</span></div>`);
+      more();
     };
     walk(t.top, 0, '');
     return {html: out.join(''), anyOpen, anyShut};
@@ -534,8 +578,11 @@ const FormattedDiff = (() => {
     section.addEventListener('click', e => {
       const all = e.target.closest('[data-jt-all]');
       if (all) {
+        const focused = document.activeElement === all;
         t.state.open = all.dataset.jtAll === 'open' ? allOpen(t.top) : new Set();
         draw(false);
+        // The button is a new one, or its opposite when there is nothing left for it to do.
+        if (focused) (tools.querySelector(`[data-jt-all="${all.dataset.jtAll}"]`) || tools.firstElementChild)?.focus({preventScroll: true});
         return;
       }
       const row = e.target.closest('.jt-r[aria-expanded]');
@@ -576,10 +623,12 @@ const FormattedDiff = (() => {
   function redraw(container, file, chosen) {
     const section = container.querySelector('.formatted-diff');
     if (!section) return;
-    const template = document.createElement('template');
+    const template = document.createElement('template'), pressed = section.contains(document.activeElement) && document.activeElement.dataset.fview;
     template.innerHTML = html(file, chosen);
     section.replaceWith(template.content);
     mount(container, file, chosen);
+    // The button that chose the view keeps the keyboard's place.
+    if (pressed) container.querySelector(`[data-fview="${pressed}"]`)?.focus({preventScroll: true});
   }
 
   function mount(container, file, chosen) {
@@ -597,13 +646,12 @@ const FormattedDiff = (() => {
     if (current !== 'rendered') return;
     const roots = [...section.querySelectorAll('[data-markdown]')];
     try {
-      const {marked} = window;
-      if (!marked) throw new Error('Markdown renderer is unavailable. Regenerate this report.');
+      if (!window.marked) throw new Error('Markdown renderer is unavailable. Regenerate this report.');
       for (const root of roots) {
         if (!root.isConnected) continue;
         const source = p[root.dataset.markdown];
         if (source == null) { root.textContent = 'No file'; continue; }
-        root.replaceChildren(safeMarkdown(marked.parse(source, {gfm:true, async:false})));
+        root.replaceChildren(markdown(source));
       }
     } catch (error) { for (const root of roots) if (root.isConnected) root.textContent = `Preview unavailable: ${error.message}`; }
   }

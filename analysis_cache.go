@@ -69,7 +69,7 @@ func newFactStore(src *Source) factStore {
 	if src.Repo == nil || src.Repo.Home == "" {
 		return ""
 	}
-	return factStore(filepath.Join(CacheDir(), "analysis", "v13", shortHash(src.Repo.Home)))
+	return factStore(filepath.Join(CacheDir(), "analysis", "v14", shortHash(src.Repo.Home)))
 }
 
 type blobFacts struct {

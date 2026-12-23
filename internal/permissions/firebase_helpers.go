@@ -1,6 +1,9 @@
 package permissions
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // Helpers are visible in their declaring match block and its descendants.
 // Collect definitions before resolving calls, including forward references.
@@ -94,18 +97,26 @@ func (s *ruleScope) define(tokens []token, start int) (int, bool) {
 
 func expressionText(tokens []token) string {
 	var text strings.Builder
+	last := "."
 	for _, word := range tokens {
 		if text.Len()+len(word.text) > 4096 {
 			return ""
 		}
-		switch word.text {
-		case "&&", "==", "!=":
-			text.WriteString(" " + word.text + " ")
-		default:
-			text.WriteString(word.text)
+		if spaced(last, word.text) {
+			text.WriteByte(' ')
 		}
+		text.WriteString(word.text)
+		last = word.text
 	}
 	return text.String()
+}
+
+var ruleOperator = regexp.MustCompile(`^(&&|==|!=|in|is)$`)
+var ruleWord = regexp.MustCompile(`^\w`)
+
+// Some operators are words. Without a space "uid in members" reads as one name.
+func spaced(a, b string) bool {
+	return a != "." && b != "." && (ruleOperator.MatchString(a) || ruleOperator.MatchString(b) || ruleWord.MatchString(a) && ruleWord.MatchString(b))
 }
 
 // Inline only calls with simple identifier arguments. A compound body is
@@ -197,16 +208,31 @@ func (s Snapshot) resolveUses(uses []ruleUse) bool {
 				s.Unknown[key] = true
 				continue
 			}
+			earlier, repeated := s.Rules[key]
+			delete(s.Rules, key)
 			if !addFirebase(s, use.scope.path, op, expr, use.line) {
 				return false
 			}
+			r := s.Rules[key]
 			if helper != 0 {
-				r := s.Rules[key]
 				r.Definition = original
 				r.HelperLine = helper
 				r.Value = original + " → " + strings.TrimPrefix(r.Value, "if ")
-				s.Rules[key] = r
 			}
+			if repeated {
+				r = either(earlier, r)
+			}
+			if len(r.Label)+len(r.Value) > 4096 {
+				s.Unknown[key] = true
+			}
+			s.Rules[key] = r
+		}
+	}
+	// What an unreadable rule adds to one for the same operation can't be told,
+	// unless that already allows everybody.
+	for key := range s.Unknown {
+		if s.Rules[key].Level != "public" {
+			delete(s.Rules, key)
 		}
 	}
 	return len(s.Rules) > 0 || len(s.Unknown) == 0

@@ -1,8 +1,14 @@
 body.loading .shell, body.loading .top-actions { pointer-events: none; }
 body.loading .main { overflow: hidden; }
-body.loading #view-seg { width: calc(5 * var(--ctl)); }
-body.loading .tight #view-seg { width: calc(2 * var(--ctl)); }
-body.loading lens-select { width: 7em; height: var(--ctl); border-radius: 5px; background: var(--bg3); }
+/* These move once the page knows what stands beside them, so they come with it. The help keeps its corner. */
+body.loading .top-actions > :not(#help-btn) { visibility: hidden; }
+body.loading #chat-to { display: none; }
+/* Controls the page fills in are there as what they will be: a box of their size. */
+body.loading lens-select, body.loading #view-seg { height: var(--ctl); border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+body.loading lens-select { width: 6em; }
+body.loading #sort-by { width: calc(6em + 12px); }
+body.loading #view-seg { width: calc(5.225 * var(--ctl)); }
+body.loading .tight #view-seg { width: calc(2 * var(--ctl) - 1px); }
 .load-bar {
   display: block;
   width: 100%;
@@ -16,6 +22,10 @@ body.loading lens-select { width: 7em; height: var(--ctl); border-radius: 5px; b
 .load-bar.tall { height: 18px; }
 .load-bar + .load-bar { margin-top: 12px; }
 .ov-head .load-bar { margin: 0; }
+#focus-pos { min-width: 9.5ch; }
+#focus-pos .load-bar { display: inline-block; vertical-align: -1px; }
+/* The bar takes the height of the line of text that comes there. */
+#progress .totals .load-bar { margin: 3px 0 3.4px; }
 .load-facet { margin: 10px 0 15px; }
 .load-facet .load-bar { margin: 0 0 9px; }
 .load-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -24,6 +34,12 @@ body.loading lens-select { width: 7em; height: var(--ctl); border-radius: 5px; b
 .load-tree-row .load-bar { margin: 0; }
 .load-file-card { margin-bottom: 14px; border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
 .load-file-card .load-bar { margin-bottom: 13px; }
-.load-progress { height: 6px; margin: 6px 0; }
+body.failed :is(.side, .toolbar, .rail, .chat, .top-actions) { display: none; }
+body.failed .shell { display: block; }
+.load-failed { max-width: 640px; margin: 12vh auto 0; padding: 0 8px; }
+.load-failed h2 { margin: 0 0 8px; font-size: var(--fs-lg); }
+.load-failed p { margin: 0; color: var(--fg2); }
+.load-failed .why { margin-bottom: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg2); color: var(--fg); overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+@media (max-width: 600px) { body.loading:not(.failed) #overview { min-height: 71.7px; } }
 @keyframes load-shimmer { to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .load-bar { animation: none; } }

@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"cmp"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -90,6 +91,10 @@ func goIndex(source []byte) (Snapshot, bool) {
 				if id, ok := x.Results[0].(*ast.Ident); ok {
 					recordBool(facts, line(x.Pos()), id.Name)
 				}
+				if call, ok := x.Results[0].(*ast.CallExpr); ok {
+					n := line(x.Pos())
+					facts[n] = append(facts[n], Fact{"returned", goName(call.Fun, 4), "", ""})
+				}
 			}
 		case *ast.IndexExpr:
 			if src := goInput(x); src != "" {
@@ -124,6 +129,56 @@ func goIndex(source []byte) (Snapshot, bool) {
 		return true
 	})
 	return Snapshot{facts, out}, true
+}
+
+// The name before a parameter list, and the type that a Kotlin function
+// extends. Swift writes type parameters after the name, Kotlin before it.
+func declaredName(ts []string, keyword string) (id, receiver string, declares bool) {
+	i := len(ts) - 1
+	if keyword == "func" {
+		i = beforeTypes(ts, i)
+	}
+	if i < 1 || !name(ts[i]) {
+		return "", "", false
+	}
+	id = ts[i]
+	i--
+	if keyword == "fun" {
+		if ts[i] == "." || ts[i] == "?." {
+			i = beforeTypes(ts, i-1)
+			if i < 1 || !name(ts[i]) {
+				return "", "", false
+			}
+			receiver = ts[i]
+			for i--; i > 1 && ts[i] == "." && name(ts[i-1]); {
+				i -= 2
+			}
+		}
+		i = beforeTypes(ts, i)
+	}
+	return id, receiver, i >= 0 && ts[i] == keyword
+}
+
+// Step back over a list such as <Key, List<Value>> that ends at i.
+func beforeTypes(ts []string, i int) int {
+	depth := 0
+	for j := i; j >= 0 && j > i-48; j-- {
+		switch ts[j] {
+		case ">":
+			depth++
+		case ">>":
+			depth += 2
+		case "<":
+			depth--
+		}
+		if depth <= 0 {
+			if j < i {
+				return j - 1
+			}
+			break
+		}
+	}
+	return i
 }
 
 // Reuse the comment and literal scanner. Recognize plain named declarations,
@@ -185,17 +240,18 @@ func mobileIndex(keyword, force string) func([]byte) (Snapshot, bool) {
 					if pending.Name != "" {
 						parens++
 					}
-					if i == 0 || !name(tokens[i-1]) {
+					id, receiver, declares := declaredName(tokens[:i], keyword)
+					if !declares && (i == 0 || !name(tokens[i-1])) {
 						continue
 					}
-					id := tokens[i-1]
-					if i >= 2 && tokens[i-2] == keyword {
-						pending, parens = Symbol{Name: id, Line: line, Scope: scope}, 1
+					if declares {
+						pending, parens = Symbol{Name: id, Line: line, Scope: cmp.Or(receiver, scope)}, 1
 						mobileContract(facts, &pending, tokens[i:], keyword, line)
 						if (id == "readLine" || id == "readln") && i+1 < len(tokens) && tokens[i+1] == ")" {
 							facts[line] = append(facts[line], Fact{"localRead", id, "", ""})
 						}
 					} else {
+						id = tokens[i-1]
 						c := Symbol{Name: id, Line: line, End: line, Scope: scope}
 						c.Labels = callLabels(tokens[i+1:], keyword)
 						c.Arguments = mobileArguments(tokens[i:])

@@ -190,7 +190,7 @@ func parseJSON(data []byte) (any, error) {
 	if data == nil {
 		return nil, nil
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))) // a byte order mark isn't JSON
 	decoder.UseNumber()
 	var value any
 	if err := decoder.Decode(&value); err != nil {
@@ -217,7 +217,7 @@ func unionKeys[A, B any](a map[string]A, b map[string]B) []string {
 	sort.Strings(result)
 	return result
 }
-func jsonValue(value any) string { data, _ := json.Marshal(value); return string(data) }
+func jsonValue(value any) string { data, _ := compactJSON(value); return string(data) }
 
 // The rows for what changed between two values, by the path to each: text says whether two values are the same, and
 // show what a row says of one, beside the other version's.

@@ -26,6 +26,14 @@ func TestMissingSizesAreNotZero(t *testing.T) {
 	}
 }
 
+func TestNumbersReadAsOnThePage(t *testing.T) {
+	for n, want := range map[int64]string{0: "0", 999: "999", 1024: "1,024", 1234567: "1,234,567", -512: "−512", -2048: "−2,048"} {
+		if got := Digits(n); got != want {
+			t.Errorf("%d reads %q, not %q", n, got, want)
+		}
+	}
+}
+
 func TestStackAndPackageEvidenceChanges(t *testing.T) {
 	frame, depth, limit := int64(16), int64(24), int64(12)
 	record := func(fn string) Record {

@@ -14,7 +14,7 @@ func webIndex(source []byte) (Snapshot, bool) {
 	if !ok {
 		return Snapshot{}, false
 	}
-	w := webFile{Snapshot: Snapshot{Facts: Facts{}}, imports: map[string]string{}, modules: map[string]string{}, hooks: map[string]string{}}
+	w := webFile{Snapshot: Snapshot{Facts: Facts{}}, imports: map[string]string{}, modules: map[string]string{}, hooks: map[string]string{}, outer: map[string]bool{}}
 	w.readImports(root)
 	w.visit(root, webNode{}, webScope{})
 	return w.Snapshot, true
@@ -25,16 +25,31 @@ type webFile struct {
 	imports map[string]string
 	modules map[string]string
 	hooks   map[string]string
+	outer   map[string]bool // imports and declarations outside every function
 }
 type webScope struct {
-	owner, class      string
-	anonymous, caught bool
+	owner, class string
+	anonymous    bool
+	wait         string    // what waits for a promise in this place
+	handler      string    // what receives its rejection
+	bound        *webBound // the names of the enclosing component
 }
 
 func (w *webFile) emit(line int, f Fact) { w.Facts[line] = append(w.Facts[line], f) }
 
 func (w *webFile) readImports(root webNode) {
 	for _, stmt := range root.kids {
+		if stmt.kind == "export_statement" {
+			stmt = stmt.last()
+		}
+		switch stmt.kind {
+		case "lexical_declaration", "variable_declaration":
+			for _, d := range stmt.kids {
+				webNames(d.at(0), w.outer)
+			}
+		case "function_declaration", "class_declaration", "enum_declaration":
+			webNames(stmt.at(0), w.outer)
+		}
 		if stmt.kind != "import_statement" {
 			continue
 		}
@@ -49,6 +64,7 @@ func (w *webFile) readImports(root webNode) {
 			if name == "" || local == "" {
 				continue
 			}
+			w.outer[local] = true
 			w.imports[local] = name
 			w.modules[local] = module
 			w.hooks[local] = ""
@@ -62,6 +78,7 @@ func (w *webFile) readImports(root webNode) {
 				id = item.last().path()
 			}
 			if id != "" {
+				w.outer[id] = true
 				w.modules[id] = module
 				w.hooks[id] = ""
 				if react {
@@ -119,7 +136,8 @@ func (w *webFile) visit(n, parent webNode, scope webScope) {
 			w.parameters(n, &fn)
 			w.Symbols.Functions = append(w.Symbols.Functions, fn)
 			scope.owner = id
-			scope.caught = false
+			scope.handler = ""
+			scope.bound = &webBound{function: n}
 		}
 	}
 	if !scope.anonymous {
@@ -136,7 +154,7 @@ func (w *webFile) visit(n, parent webNode, scope webScope) {
 			}
 		case "call_expression":
 			w.hook(n, parent, scope)
-			w.promise(n, parent, scope.caught)
+			w.promise(n, scope)
 		case "jsx_element", "jsx_self_closing_element":
 			w.renderCondition(n, parent)
 		}
@@ -149,8 +167,11 @@ func (w *webFile) visit(n, parent webNode, scope webScope) {
 	}
 	for i, c := range n.kids {
 		child := scope
+		child.wait = webWait(n, parent, i, scope.wait)
 		if n.kind == "try_statement" && i == 0 && n.child("catch_clause").kind != "" {
-			child.caught = true
+			child.handler = "catch"
+		} else if n.kind == "member_expression" && parent.kind == "call_expression" && n.last().text == "catch" {
+			child.handler = ".catch"
 		}
 		w.visit(c, n, child)
 	}

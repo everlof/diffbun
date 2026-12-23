@@ -16,11 +16,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -28,7 +28,8 @@ type LensServer struct {
 	HTTP           *http.Server
 	Listener       net.Listener
 	Hub            *Hub
-	ExtensionFrame bool
+	ExtensionFrame bool // the browser extension's own page
+	pullRequest    bool
 	browser        *ExtensionServer
 	Seen           bool // the change was served before, so a tab of it may be open and reconnect
 	sessionMu      sync.Mutex
@@ -66,13 +67,15 @@ func MakeServer(b *Built) (*LensServer, error) {
 	if addr.Token != "" {
 		hub.PageToken = addr.Token
 	}
-	if err := keepAddress(id, hub, b.Args.Aside); err != nil {
+	hub.beside = LiveReview(id) != nil
+	if err := keepAddress(id, hub); err != nil {
 		listener.Close()
 		return nil, err
 	}
 	hub.Restore(id)
 	hub.Build = buildID(b.Data)
 	hub.Threads = NewThreadStore(b.Source, b.Files)
+	hub.Threads.mark = hub.mark()
 	hub.Threads.publish = func(t *Thread, deleted bool) {
 		hub.Publish(map[string]any{"type": "thread", "thread": t, "deleted": deleted})
 	}
@@ -93,7 +96,7 @@ func MakeServer(b *Built) (*LensServer, error) {
 		return nil, err
 	}
 	hub.Page = string(page)
-	server := &LensServer{Listener: listener, Hub: hub, Seen: seen}
+	server := &LensServer{Listener: listener, Hub: hub, Seen: seen, pullRequest: isPullRequest(b.Source)}
 	server.HTTP = &http.Server{Handler: server, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	return server, nil
 }
@@ -123,6 +126,12 @@ func (s *LensServer) closeWithin(grace time.Duration) {
 	s.closeOnce.Do(func() {
 		s.Hub.Close()
 		s.Hub.Flush()
+		// While it still has the port: once that is free, the change's next server writes its session to the same file.
+		s.sessionMu.Lock()
+		if s.session != "" {
+			_ = os.Remove(s.session)
+		}
+		s.sessionMu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), grace)
 		defer cancel()
 		_ = s.HTTP.Shutdown(ctx)
@@ -133,11 +142,6 @@ func (s *LensServer) closeWithin(grace time.Duration) {
 		s.Hub.mu.Unlock()
 		if threads != nil {
 			threads.Close()
-		}
-		s.sessionMu.Lock()
-		defer s.sessionMu.Unlock()
-		if s.session != "" {
-			_ = os.Remove(s.session)
 		}
 	})
 }
@@ -158,7 +162,7 @@ func (s *LensServer) saveSession(source *Source) error {
 }
 
 func WriteSession(h *Hub, source *Source) (string, error) {
-	info := map[string]any{"url": h.URL, "port": h.Port, "pid": os.Getpid(), "token": h.AgentToken, "title": h.TitleText(), "label": source.Label, "started": time.Now().Format(time.RFC3339), "review": h.Review, "owner": h.Owner}
+	info := map[string]any{"url": h.URL, "port": h.Port, "pid": os.Getpid(), "token": h.AgentToken, "title": h.TitleText(), "label": source.Label, "started": time.Now().Format(time.RFC3339), "review": h.Review, "owner": h.Owner, "frame": isPullRequest(source)}
 	return writePrivateJSON(filepath.Join(CacheDir(), "serve"), strconv.Itoa(h.Port)+".json", info)
 }
 
@@ -200,8 +204,14 @@ func Serve(b *Built) error {
 	s.Hub.Owner = map[string]any{"kind": "serve", "pid": os.Getpid()}
 	if os.Getenv("REVIEW_LENS_DETACHED") != "" {
 		s.Hub.Owner["kind"] = "detached"
-		s.Hub.onUpdate = relaunch(b.Argv, b.Args)
+		s.Hub.onUpdate = relaunch(s.Hub, b.Argv, b.Args)
 	}
+	if os.Getenv(joinsEnv) == "1" {
+		s.Hub.AgentJoins()
+	}
+	stopped := make(chan os.Signal, 1) // from before there is a session to take away again
+	signal.Notify(stopped, stopSignals()...)
+	defer signal.Stop(stopped)
 	s.session, err = WriteSession(s.Hub, b.Source)
 	if err != nil {
 		return err
@@ -231,9 +241,6 @@ func Serve(b *Built) error {
 	if (b.Args.Open != nil && *b.Args.Open) || (b.Args.Open == nil && isTerminal()) {
 		go s.OpenWhenAlone()
 	}
-	stopped := make(chan os.Signal, 1)
-	signal.Notify(stopped, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(stopped)
 	done := make(chan error, 1)
 	go func() { done <- s.Run() }()
 	select {
@@ -351,6 +358,18 @@ func boundedSeconds(v any, def, low, high float64) (time.Duration, error) {
 // extensionAncestors lets the browser extension's page show the report in a frame, in Chrome and in Safari.
 const extensionAncestors = "frame-ancestors chrome-extension: safari-web-extension:"
 
+// framed says whether the extension's page may show this one: a page its own server made, or a pull request that
+// another program serves while that server runs, since it sends the reader there.
+func (s *LensServer) framed() bool { return s.ExtensionFrame || s.pullRequest && companionRuns() }
+
+func companionRuns() bool {
+	sessions, _ := filepath.Glob(filepath.Join(CacheDir(), "browser", "*.json"))
+	return slices.ContainsFunc(sessions, func(path string) bool {
+		s, err := readSession(path)
+		return err == nil && ProcessAlive(asInt(s["pid"]))
+	})
+}
+
 func reportHeaders(w http.ResponseWriter, extensionFrame bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -375,8 +394,8 @@ func (s *LensServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" && reader {
 		settings = settingsAttribute()
 	}
-	if s.stages != nil && r.Method == http.MethodGet && (isStagePath(r.URL.Path) || r.URL.Path == "/" && building) {
-		s.stages.serve(w, r, s.ExtensionFrame, settings)
+	if s.stages != nil && r.Method == http.MethodGet && (origin == "" || h.Origins[origin]) && (isStagePath(r.URL.Path) || r.URL.Path == "/" && building) {
+		s.stages.serve(w, r, reader && s.framed(), settings)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/agent/") {
@@ -397,7 +416,7 @@ func (s *LensServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/" && r.Method == http.MethodGet {
-		reportHeaders(w, s.ExtensionFrame)
+		reportHeaders(w, reader && s.framed())
 		servePage(w, h.PageHTML(), settings)
 		return
 	}
@@ -511,14 +530,16 @@ func (s *LensServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			serverError(w, 400, err)
 			return
 		}
-		at, err := h.SetPageState(map[string]any{
-			"notes": asMap(body["notes"]), "viewed": asMap(body["viewed"]), "later": stringList(body["later"]),
-		})
+		version, kept, err := h.SetPageState(body, asString(body["since"]))
 		if err != nil {
 			serverError(w, 500, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"at": at})
+		reply := map[string]any{"version": version}
+		if kept != nil {
+			reply["state"] = kept
+		}
+		writeJSON(w, 200, reply)
 		return
 	}
 	if r.Method == http.MethodPost && r.URL.Path == "/api/thread" {
@@ -565,9 +586,19 @@ func (s *LensServer) threadOp(body map[string]any, local bool) (map[string]any, 
 		}
 		return map[string]any{"thread": t.ID, "deleted": gone}, 0, nil
 	case "delete":
+		before, err := ts.Get(id)
+		if err != nil {
+			return nil, 409, err
+		}
 		t, gone, err := ts.Delete(id, entry)
 		if err != nil {
 			return nil, 409, err
+		}
+		// A question the reader took back isn't one for the agent any more.
+		for _, e := range before.Entries {
+			if e.Kind == "ask" && e.Waiting && t.entry(e.ID) == nil {
+				s.Hub.Settle(e.Msg)
+			}
 		}
 		return map[string]any{"thread": t.ID, "deleted": gone}, 0, nil
 	case "rerun":
@@ -688,9 +719,7 @@ func (s *LensServer) agent(w http.ResponseWriter, r *http.Request, action string
 			serverError(w, 409, err)
 			return
 		}
-		for _, id := range msgs {
-			h.Ack(id)
-		}
+		h.Settle(msgs...)
 		writeJSON(w, 200, map[string]any{"text": text})
 		return
 	}

@@ -6,18 +6,13 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright';
-import { newPage, runLens, settled, startServer, testEnvironment } from './helpers.mjs';
+import { launchBrowser, newPage, NO_BROWSER, runLens, settled, startServer, testEnvironment } from './helpers.mjs';
 
 const exec = promisify(execFile);
 let browser, folder, repo, report, patchReport;
 before(async () => {
-  try {
-    browser = await chromium.launch({ channel: 'chrome' });
-  } catch (e) {
-    if (!/Chromium distribution 'chrome' is not found|Executable doesn't exist/.test(e.message)) throw e;
-    return;
-  }
+  browser = await launchBrowser();
+  if (!browser) return;
   folder = await mkdtemp(path.join(os.tmpdir(), 'lens-map-'));
   repo = path.join(folder, 'repo');
   const git = (...args) => exec('git', ['-C', repo, '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args]);
@@ -65,7 +60,7 @@ after(async () => {
 const card = (page, name) => page.locator('.map-node').filter({ has: page.getByText(name, { exact: true }) });
 for (const mode of ['standalone', 'patch']) {
   test('change map resolves both revisions and traces direct references in a ' + mode + ' report', async t => {
-    if (!browser) return t.skip('Chrome is required');
+    if (!browser) return t.skip(NO_BROWSER);
     const page = await newPage(browser, mode === 'patch' ? patchReport : report, t);
     await page.setViewportSize({ width: 1024, height: 768 });
     assert.equal(await page.locator('.map-node').count(), 0, 'graph is lazy');
@@ -99,7 +94,7 @@ for (const mode of ['standalone', 'patch']) {
 }
 
 test('map filters and zoom leave the review intact, including in a served review', async t => {
-  if (!browser) return t.skip('Chrome is required');
+  if (!browser) return t.skip(NO_BROWSER);
   const server = await startServer(repo, folder);
   t.after(() => server.stop());
   const page = await newPage(browser, server.url, t);
@@ -130,7 +125,7 @@ test('map filters and zoom leave the review intact, including in a served review
 });
 
 test('boundaries regroup the same references and follow a file into the minimap', async t => {
-  if (!browser) return t.skip('Chrome is required');
+  if (!browser) return t.skip(NO_BROWSER);
   const patch = path.join(folder, 'boundaries.patch'), output = path.join(folder, 'boundaries.html');
   const files = {
     'cart/checkout.ts': 'import "./total";\nimport "../common/price.js";',
@@ -209,7 +204,7 @@ test('boundaries regroup the same references and follow a file into the minimap'
 });
 
 test('large maps can reach files beyond the first window without changing the diff', async t => {
-  if (!browser) return t.skip('Chrome is required');
+  if (!browser) return t.skip(NO_BROWSER);
   const patch = path.join(folder, 'large.patch'), output = path.join(folder, 'large.html');
   await writeFile(patch, Array.from({ length: 205 }, (_, i) => {
     const file = 'docs/example-' + String(i).padStart(3, '0') + '.md';

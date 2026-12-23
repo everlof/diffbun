@@ -34,21 +34,16 @@ func (c *Change) scopeChange() bool {
 		case !b.WildcardPrincipal && a.WildcardPrincipal:
 			note("Wildcard principal removed", removed)
 		default:
-			d := setChange(identities(a.Identity), identities(b.Identity))
-			note("Affected identities changed", d)
+			if d := setChange(identities(a.Identity), identities(b.Identity)); d != 0 {
+				note("Affected identities changed", d)
+			}
 		}
 	}
 	if a.Target != b.Target {
 		note("Policy attachment changed", added|removed)
 	}
 	if !strings.EqualFold(a.Actions, b.Actions) || a.NotAction != b.NotAction {
-		d := patternDelta(actionPatterns(a.Actions), actionPatterns(b.Actions))
-		if a.NotAction && b.NotAction {
-			d = d.reverse()
-		}
-		if a.NotAction != b.NotAction {
-			d = uncertain
-		}
+		d := actionDelta(a, b)
 		switch {
 		case a.NotAction || b.NotAction:
 			note("NotAction scope "+d.direction(), d)
@@ -95,11 +90,49 @@ func (c *Change) scopeChange() bool {
 	return true
 }
 
+// A principal's type is written once, before the first of its names. Repeat it,
+// so that a name stays the same when the one before it goes. Everyone and a
+// whole account have two spellings each.
 func identities(label string) []string {
 	if label == "attachment unknown" {
 		return nil
 	}
-	return strings.Split(label, ", ")
+	names, kind := strings.Split(label, ", "), ""
+	for i, name := range names {
+		if k, _, typed := strings.Cut(name, ": "); typed {
+			kind = k + ": "
+		} else {
+			names[i] = kind + name
+		}
+		if p, ok := strings.CutPrefix(names[i], "AWS: "); ok {
+			if id, whole := wholeAccount(p); whole || p == "*" {
+				names[i] = id
+			}
+		}
+	}
+	return names
+}
+
+// Either side may list its exceptions instead. NotAction covers every string
+// that no pattern matches, so it still compares exactly with an Action list.
+func actionDelta(a, b iamScope) delta {
+	before, after := actionPatterns(a.Actions), actionPatterns(b.Actions)
+	if a.NotAction == b.NotAction {
+		d := patternDelta(before, after)
+		if a.NotAction {
+			d = d.reverse()
+		}
+		return d
+	}
+	machine := globs{except: [2]bool{a.NotAction, b.NotAction}}
+	for side, patterns := range [][]string{before, after} {
+		for _, p := range patterns {
+			if !machine.add(p, side, false) {
+				return uncertain
+			}
+		}
+	}
+	return machine.compare()
 }
 
 func setChange(before, after []string) delta {

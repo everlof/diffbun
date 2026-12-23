@@ -33,6 +33,10 @@ func TestELFControlFlow(t *testing.T) {
 		{"Thumb wide return", thumb(halves(0xe8bd, 0x8010)), returnToCaller, -8, 0},
 		{"Thumb vector save", thumb(halves(0xed2d, 0x8b10)), nextInstruction, 64, 0},
 		{"Thumb vector restore", thumb(halves(0xecbd, 0x8b10)), nextInstruction, -64, 0},
+		{"Thumb odd vector save", thumb(halves(0xed6d, 0x8a03)), nextInstruction, 12, 0},
+		{"Thumb odd vector restore", thumb(halves(0xecfd, 0x8a03)), nextInstruction, -12, 0},
+		{"Thumb prefetch", thumb(halves(0xf890, 0xf040)), nextInstruction, 0, 0},
+		{"Thumb jump from memory", thumb(halves(0xf8d0, 0xf000)), indirectJump, 0, 0},
 		{"Thumb single save", thumb(halves(0xf84d, 0xed04)), nextInstruction, 4, 0},
 		{"Thumb single return", thumb(halves(0xf85d, 0xfb04)), returnToCaller, -4, 0},
 		{"Thumb large frame", thumb(halves(0xf5ad, 0x6d80)), nextInstruction, 1024, 0},
@@ -103,6 +107,40 @@ func TestThumbGraph(t *testing.T) {
 	}
 	if tableKind(".vectors") != "interrupt" || tableKind(".init_array") != "registry" || tableKind(".data") != "" {
 		t.Fatal("table selection")
+	}
+}
+
+// Two links of the same functions can differ in their addresses only.
+func TestRecursionIgnoresAddresses(t *testing.T) {
+	const enter, reserve, leave = 0xb510, 0xb090, 0xbd10
+	estimate := func(addr map[string]int) Stack {
+		call := func(from, to string) []uint16 {
+			n := addr[to] - addr[from] - 6 // every call follows a PUSH
+			return []uint16{0xf000 | uint16(n>>12)&0x7ff, 0xf800 | uint16(n>>1)&0x7ff}
+		}
+		var code []elfFunction
+		add := func(name string, body ...uint16) {
+			code = append(code, elfFunction{name, uint64(addr[name]), halves(body...), false})
+		}
+		a, b := call("main", "retry"), call("retry", "send")
+		add("main", enter, a[0], a[1], leave)
+		add("retry", enter, b[0], b[1], leave)
+		a, b = call("send", "retry"), call("send", "copy")
+		add("send", enter, a[0], a[1], b[0], b[1]-2, leave) // 4 bytes further on
+		add("copy", reserve, 0xb010, 0x4770)
+		r := Record{}
+		if err := r.scanCalls(t.Context(), code, nil, true, false); err != nil || len(r.Stacks) != 1 || r.Graph.Direct != 4 {
+			t.Fatal(err, r.Stacks, r.Graph)
+		}
+		return r.Stacks[0]
+	}
+	for _, addr := range []map[string]int{
+		{"main": 0x100, "retry": 0x120, "send": 0x140, "copy": 0x160},
+		{"send": 0x100, "retry": 0x120, "main": 0x140, "copy": 0x160},
+	} {
+		if s := estimate(addr); !s.Recursive || *s.Depth != 88 || len(s.Frames) != 4 || s.Frames[3].Name != "copy" {
+			t.Errorf("%v: %d bytes in %+v", addr, *s.Depth, s.Frames)
+		}
 	}
 }
 

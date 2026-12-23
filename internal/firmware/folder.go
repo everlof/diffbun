@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -197,7 +198,8 @@ func ReadFolder(ctx context.Context, data []byte, b Build, o Options) ([]Record,
 			r.Limits = append(r.Limits, "This image was built from the PR merge commit. Excluded from head annotations and exact PR comparisons.")
 		}
 		r.Limits = append(r.Limits, "Compiler settings incomplete. No separate platform or package report supplied.")
-		for name, m := range sizes[component] {
+		for _, name := range slices.Sorted(maps.Keys(sizes[component])) {
+			m := sizes[component][name]
 			if m.Used == nil || m.Total == nil || !bytesOK(*m.Used) || !bytesOK(*m.Total) || m.Free != nil && *m.Total-*m.Used != *m.Free {
 				return nil, bad
 			}
@@ -208,7 +210,6 @@ func ReadFolder(ctx context.Context, data []byte, b Build, o Options) ([]Record,
 			}
 			r.Regions = append(r.Regions, Region{Name: name, Space: space, Used: *m.Used, Capacity: m.Total})
 		}
-		slices.SortFunc(r.Regions, func(a, b Region) int { return strings.Compare(a.Name, b.Name) })
 		if len(r.Regions) == len(sizes[component]) {
 			r.Coverage = append(r.Coverage, "regions")
 		}

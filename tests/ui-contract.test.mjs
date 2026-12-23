@@ -8,20 +8,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright';
-import { newPage, root, runLens, testEnvironment } from './helpers.mjs';
+import { crowded, launchBrowser, newPage, NO_BROWSER, root, runLens, settled, testEnvironment } from './helpers.mjs';
 
 const exec = promisify(execFile);
 let browser, unavailable, folder, report;
 
 before(async () => {
-  try {
-    browser = await chromium.launch({ channel: 'chrome', headless: true });
-  } catch (error) {
-    if (!/Chromium distribution 'chrome' is not found|Executable doesn't exist/.test(error.message)) throw error;
-    unavailable = 'Browser checks require installed Google Chrome.';
-    return;
-  }
+  browser = await launchBrowser();
+  if (!browser) { unavailable = NO_BROWSER; return; }
   folder = await mkdtemp(path.join(os.tmpdir(), 'review-lens-ui-'));
   const repo = path.join(folder, 'repo');
   const git = (...args) => exec('git', ['-C', repo, ...args]);
@@ -73,6 +67,7 @@ async function show(page, file) {
   await page.evaluate(file => lens.goFile(lens.files.find(f => f.path === file)), file);
   await page.waitForFunction(() => document.querySelector('.ic-canvas') &&
     !document.querySelector('.image-compare.ic-pending, .image-compare.ic-busy'));
+  await settled(page);  // the cards below take their places in the next frame
 }
 
 // Text set as a link, and the segments of a hunk header, as tall as its row, aren't boxed controls.
@@ -111,6 +106,27 @@ test('the toolbar keeps to one row, dropping its words before it wraps', { timeo
     await oneRow();
   }
   assert.match(await page.locator('#toolbar').getAttribute('class'), /compact/);
+  // What's typed in the search box can be read, beside the number of hits.
+  const search = page.locator('#code-search'), hits = page.locator('#search-hits');
+  await search.fill('export');
+  await hits.filter({ hasText: /^\d+ hits$/ }).waitFor({ timeout: 2000 });
+  await search.press('Enter');
+  await hits.filter({ hasText: /^1\/\d+$/ }).waitFor({ timeout: 2000 });
+  for (const width of [1440, 1300, 1200, 1120, 1040, 901, 860, 768, 620, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await settled(page);
+    const left = await search.evaluate(el => {
+      const pen = document.createElement('canvas').getContext('2d'), style = getComputedStyle(el);
+      pen.font = `${style.fontSize} ${style.fontFamily}`;
+      const inside = el.offsetWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 16;
+      return inside - pen.measureText('fetchDraft').width;
+    });
+    assert.ok(left >= 0, `a word fits the search box at ${width}px, ${left}px over`);
+    assert.ok(await hits.evaluate(el => el.offsetWidth + 8 <= parseFloat(getComputedStyle(el.previousElementSibling).paddingRight)), 'and the hits beside it');
+  }
+  await search.fill('');
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await oneRow();
   assert.ok(await page.getByRole('button', { name: 'Fold quiet' }).isVisible(), 'a button without its word keeps it for screen readers');
   await page.setViewportSize({ width: 1366, height: 900 });
   await page.locator('#chat-btn').click();
@@ -126,13 +142,15 @@ test('the top bar has the title, what is said of the change under it, and only b
   assert.deepEqual(others, [], 'see AGENTS.md: what is said of the change goes under the title');
   // A count of 0 says nothing.
   assert.equal(await page.locator('.top-actions .count:visible').count(), 0);
-  await page.evaluate(() => lens.run({ do: 'note', path: 'config.json', line: 1, text: 'Why three?' }));
+  await page.evaluate(() => lens.run({ do: 'note', path: 'config.json', line: 1, text: 'Why `three`?' }));
   assert.deepEqual(await page.locator('.top-actions .count:visible').allInnerTexts(), ['1']);
   // The panels' buttons say which is open, and the notes and the threads have one place.
   const notes = page.locator('#notes-btn');
   await notes.click();
   assert.equal(await notes.getAttribute('aria-pressed'), 'true');
   assert.match(await notes.getAttribute('class'), /\bon\b/);
+  assert.equal(await page.locator('#notes-list .tl-where').innerText(), 'Line 1');
+  assert.equal(await page.locator('#notes-list .tx code').innerText(), 'three', 'code in a note looks like code');
   await page.keyboard.press('Escape');
   assert.equal(await notes.getAttribute('aria-pressed'), 'false');
 });
@@ -192,6 +210,15 @@ test('titles show as quick tooltips, with their shortcut as a key', { timeout: 3
   await page.locator('#title').hover();
   await tip.waitFor({ state: 'hidden' });
   assert.match(await wrap.getAttribute('title'), /Wrap long lines/);
+  const silent = await page.locator('.icon-btn:not([title])').evaluateAll(all => all.map(el => el.id || el.outerHTML.slice(0, 90)));
+  assert.deepEqual(silent, [], 'an icon alone needs its title');
+  // A dialog covers the rest of the page, so the tooltip shows in it.
+  await page.keyboard.press('?');
+  await page.locator('#help-close').hover();
+  await page.locator('#help #tip.hint').waitFor({ timeout: 1000 });
+  await page.keyboard.press('Escape');
+  await wrap.hover();
+  await page.locator('body > #tip.hint').waitFor({ timeout: 1000 });
 });
 
 const STYLESHEETS = ['report.css', 'image-compare.css', 'review-tools.css', 'visual-overview.css'];
@@ -291,22 +318,147 @@ test('text colours are readable in both themes', async t => {
 test('keyboard focus looks the same on every control', { timeout: 30_000 }, async t => {
   if (unavailable) return t.skip(unavailable);
   const page = await newPage(browser, report, t);
-  const rings = new Map();
+  const rings = new Map(), cut = [];
   for (let i = 0; i < 45; i++) {
     await page.keyboard.press('Tab');
-    const [what, ring] = await page.evaluate(() => {
+    const [what, ring, over] = await page.evaluate(() => {
       const el = document.activeElement, r = el.getBoundingClientRect(), style = getComputedStyle(el);
       if (!r.width || el === document.body) return [null];
+      // How far the ring reaches past what clips it: a pane that scrolls, a card with round corners.
+      const reach = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      let over = 0;
+      for (let box = el.parentElement; box && box !== document.body; box = box.parentElement) {
+        const clips = getComputedStyle(box), b = box.getBoundingClientRect(), left = b.left + box.clientLeft, top = b.top + box.clientTop;
+        if (/auto|scroll|hidden|clip/.test(clips.overflow)) {
+          over = Math.max(over, left - r.left + reach, r.right + reach - left - box.clientWidth, top - r.top + reach, r.bottom + reach - top - box.clientHeight);
+        }
+        if (clips.position === 'fixed') break;
+      }
       const probe = document.body.appendChild(Object.assign(document.createElement('i'), { style: 'color: var(--accent)' }));
       const accent = getComputedStyle(probe).color;
       probe.remove();
-      return [el.outerHTML.slice(0, 60), `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor === accent ? 'accent' : style.outlineColor}`];
+      return [el.outerHTML.slice(0, 60), `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor === accent ? 'accent' : style.outlineColor}`, over];
     });
     if (what) rings.set(what, ring);
+    if (over > 0.5) cut.push(`${what}: ${over.toFixed(1)}px`);
   }
   assert.ok(rings.size > 20, `focus reached ${rings.size} controls`);
   const odd = [...rings].filter(([, ring]) => ring !== 'solid 2px accent');
   assert.deepEqual(odd, [], 'see AGENTS.md: one focus ring');
+  assert.deepEqual(cut, [], 'a ring is there whole; what reaches its pane\'s edge has it inside');
+});
+
+test('what stands between the lines starts where their code does', { timeout: 30_000 }, async t => {
+  if (unavailable) return t.skip(unavailable);
+  const page = await newPage(browser, report, t);
+  await page.evaluate(() => {
+    lens.run({ do: 'lens', name: 'Read first', lines: [{ path: 'src/app/deep/util.ts', line: 21, note: 'What it fetches' }] });
+    lens.goFile(lens.files.find(f => f.path === 'src/app/deep/util.ts'));
+  });
+  for (const [view, nums] of [['unified', false], ['unified', true], ['split', false]]) {
+    await page.evaluate(([view, nums]) => lens.run({ do: 'set', view, nums }), [view, nums]);
+    const starts = await page.locator('.file.cur').evaluate(card => {
+      const range = document.createRange(), left = el => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, node => node.textContent.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP);
+        range.selectNodeContents(walker.nextNode());
+        return Math.round(range.getBoundingClientRect().left);
+      };
+      return { code: left(card.querySelector('.cd')), hunk: left(card.querySelector('.hh')), mark: left(card.querySelector('.lnote')) };
+    });
+    assert.deepEqual(starts, { code: starts.code, hunk: starts.code, mark: starts.code }, `${view}${nums ? ' with scores' : ''}`);
+  }
+});
+
+test('a phone shows the whole page, and nothing sticks out at its side', { timeout: 30_000 }, async t => {
+  if (unavailable) return t.skip(unavailable);
+  const page = await newPage(browser, report, t);
+  // The top bar at its fullest: checks, permissions, messages that weren't seen and drafts.
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll('.top button')) el.hidden = false;
+    for (const el of document.querySelectorAll('.top-actions .count')) el.textContent = '12';
+    document.querySelector('#checks-btn').innerHTML ||= '<svg viewBox="0 0 16 16"></svg><span class="lbl">12 checks failed</span>';
+  });
+  for (const width of [390, 360, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const rows = await page.evaluate(() => {
+      const bar = document.querySelector('.top').getBoundingClientRect(), all = [...document.querySelectorAll('.top button, .top h1, .top-sub')].filter(el => el.offsetWidth > 1);
+      const out = all.filter(el => { const r = el.getBoundingClientRect(); return r.top < bar.top || r.bottom > bar.bottom || r.left < 0 || r.right > innerWidth; });
+      return { cut: out.map(el => el.id || el.className || el.tagName), rows: new Set(all.filter(el => el.matches('button')).map(el => Math.round(el.getBoundingClientRect().top))).size };
+    });
+    assert.deepEqual(rows, { cut: [], rows: 1 }, `the top bar at ${width}px`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await show(page, 'docs/icon.svg');
+  const out = await page.evaluate(() => {
+    const wrong = [...document.querySelectorAll('.top *, #toolbar *, .fh *')].filter(el => {
+      const r = el.getBoundingClientRect();
+      return el.matches('button, input, label, a') && r.width > 1 && r.height > 1 && el.checkVisibility({ visibilityProperty: true }) && (r.left < 0 || r.right > innerWidth + 0.5);
+    }).map(el => el.outerHTML.slice(0, 90));
+    if (document.documentElement.scrollWidth > innerWidth) wrong.push(`the page is ${document.documentElement.scrollWidth}px wide`);
+    return wrong;
+  });
+  assert.deepEqual(out, []);
+});
+
+test('nothing lies over anything else, sticks out of its row or is cut off, at any width', { timeout: 60_000 }, async t => {
+  if (unavailable) return t.skip(unavailable);
+  const page = await newPage(browser, report, t);
+  await show(page, 'docs/icon.svg');
+  await page.evaluate(() => lens.run({ do: 'lens', name: 'Read first, before the rest of it', lines: [{ path: 'docs/icon.svg', line: 1, note: 'The new colour' }] }));
+  assert.deepEqual(await crowded(page, '.top, #toolbar, #side, .lens-bar, .file', [1440, 1024, 768, 390, 320]), []);
+  await page.evaluate(() => lens.run({ do: 'set', overview: true }));
+  assert.deepEqual(await crowded(page, '#overview'), []);
+  for (const [key, id] of [['?', 'help'], ['Shift+V', 'map-dialog']]) {
+    await page.keyboard.press(key);
+    await page.locator(`#${id}`).waitFor();
+    assert.deepEqual(await crowded(page, `#${id}`), []);
+    await page.keyboard.press('Escape');
+  }
+});
+
+test('no text is cut off by the box it stands in', { timeout: 30_000 }, async t => {
+  if (unavailable) return t.skip(unavailable);
+  const page = await newPage(browser, report, t);
+  // The foot of a g or a y, in a line as low as its box.
+  const cut = () => page.evaluate(() => {
+    const out = new Set(), walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), range = document.createRange();
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const el = node.parentElement;
+      if (!node.textContent.trim() || !el.checkVisibility()) continue;
+      let box = el;
+      while (box && !/hidden|clip/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+      // A label for screen readers alone is a box of one pixel.
+      if (!box || box.clientHeight > 40 || box.clientWidth < 2) continue;
+      range.selectNodeContents(node);
+      const line = range.getClientRects()[0], edge = box.getBoundingClientRect();
+      const over = line && Math.max(edge.top - line.top, line.bottom - edge.bottom);
+      if (over > 0.6) out.add(`${box.outerHTML.slice(0, 80)}: ${over.toFixed(1)}px`);
+    }
+    return [...out];
+  });
+  assert.deepEqual(await cut(), []);
+  await page.locator('#facets-box summary').click();
+  assert.deepEqual(await cut(), [], 'in the filters');
+  await page.evaluate(() => lens.run({ do: 'set', overview: true }));
+  assert.deepEqual(await cut(), [], 'in the overview');
+});
+
+test('a dialog takes the keyboard, and its title stays while the rest scrolls', { timeout: 30_000 }, async t => {
+  if (unavailable) return t.skip(unavailable);
+  const page = await newPage(browser, report, t);
+  await page.setViewportSize({ width: 1024, height: 380 });
+  for (const [key, id] of [['?', 'help'], ['Shift+V', 'map-dialog']]) {
+    await page.keyboard.press(key);
+    const dialog = page.locator(`#${id}`), title = dialog.locator('h2').first();
+    await dialog.waitFor();
+    await dialog.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    assert.equal(await page.evaluate(id => document.getElementById(id).contains(document.activeElement), id), true, `${id}: the keyboard is in it`);
+    const place = await title.evaluate(el => [el.getBoundingClientRect().top, el.closest('dialog').scrollTop]);
+    await dialog.evaluate(el => { for (const box of [el, ...el.querySelectorAll('*')]) box.scrollTop = 200; });
+    assert.deepEqual(await title.evaluate(el => [el.getBoundingClientRect().top, el.closest('dialog').scrollTop]), place, `${id}: its title stays`);
+    await page.keyboard.press('Escape');
+    assert.equal(await dialog.isVisible(), false);
+  }
 });
 
 test('the sidebar scrolls as one, and choices from a list are the page\'s own menus', { timeout: 30_000 }, async t => {

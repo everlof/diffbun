@@ -403,7 +403,7 @@ function createChangeMap({$, esc, plural, pathHTML, pathTerms, goFile, currentFi
     const label = `${f.path}, ${status[f.st]}, +${f.add} −${f.del}` + (group ? `, ${preference} ${group.name}` : "");
     return `<a href="#file=${encodeURIComponent(f.path)}" class="map-node" data-file="${f.i}" data-status="${esc(f.st)}"` +
       ` aria-label="${esc(label)}" style="left:${x - layout.w / 2}px;top:${y}px">` +
-      `<strong>${esc(f.st)}</strong><span class="map-lines">+${esc(f.add)} −${esc(f.del)}</span>` +
+      `<strong>${esc(f.st)}</strong><span class="map-lines">${[f.add && "+" + f.add, f.del && "−" + f.del].filter(Boolean).join(" ")}</span>` +
       pathHTML(f.path) + `<span class="map-caption">${esc(caption)}</span></a>`;
   }
   function mark(f) {
@@ -552,7 +552,6 @@ function createChangeMap({$, esc, plural, pathHTML, pathTerms, goFile, currentFi
       layout = null;
     }
     if (!dialog.open) {
-      dialog.append($("#tip"));
       dialog.showModal();
     }
     render();
@@ -572,7 +571,6 @@ function createChangeMap({$, esc, plural, pathHTML, pathTerms, goFile, currentFi
   });
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
-    document.body.append($("#tip"));
     graph.replaceChildren();
     visuals.clear();
     layout = null;

@@ -3,7 +3,6 @@
   const $ = selector => document.querySelector(selector);
   const {example} = JSON.parse($('#demo-data').textContent);
   const dialog = $('#demo-tour'), card = $('#demo-tour-card'), spotlight = $('#demo-tour-spotlight');
-  const marker = 'diffbun:tour-seen';
   let step = 0, priorChat = false, priorSide = false, priorFilters = false, priorSideScroll = 0, focusBefore, frame;
   const steps = [
     {target: '#side', title: 'Find your way through the PR', text: 'Every changed file is here. Search by path, browse the folders, or click a file to jump to it.'},
@@ -19,9 +18,8 @@
       : example.historyCommits ? 'Open Visuals for folders, file strips and the real commit timeline. Select a commit to explore its files, then jump to the image comparison.'
       : 'Open Visuals to explore folders and file strips. Change map shows possible references between files. Available views depend on the code and history in each PR.'},
     ...(example.analysis ? [{target: '#analysis-btn', title: 'Check the permission changes', text: 'Analysis shows real local checks captured for this PR. Compare the declared permissions, then jump to a finding or highlight it in the diff.'}] : []),
-    {target: '#chat', title: 'Ask, and let the agent show you', text: 'Try a suggested request below. The prepared conversation highlights real code and drives the page. Each action has Undo. On your own PR, connect your agent for a live conversation.'},
+    {target: '#chat', title: 'Ask, and let the agent show you', text: 'Try a suggested request below. The prepared conversation highlights real code and drives the page. Each action has Undo. On your own pull request your agent answers here: Get started has the prompt for it.'},
   ];
-  function seen() { try { return sessionStorage.getItem(marker) === '1'; } catch { return false; } }
   function position() {
     if (!dialog.open) return;
     const target = $(steps[step].target), box = target?.getBoundingClientRect();
@@ -76,10 +74,8 @@
     (focus?.isConnected && !focus.closest('dialog:not([open])') ? focus : $('#demo-menu')).focus({preventScroll: true});
   }
   window.demoTour = {
-    seen,
     start() {
       if (dialog.open) return;
-      try { sessionStorage.setItem(marker, '1'); } catch {}
       focusBefore = document.activeElement;
       priorChat = document.body.classList.contains('chat-open');
       priorSide = document.body.classList.contains('side-open');

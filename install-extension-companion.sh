@@ -40,7 +40,14 @@ cat > "$temp" <<EOF
 </dict></plist>
 EOF
 plutil -lint "$temp" >/dev/null
-launchctl bootout "gui/$(id -u)" "$plist" 2>/dev/null || true
+# The server that runs now takes a moment to end, and until it has, launchd won't start the new one.
+service="gui/$(id -u)/$label"
+launchctl bootout "$service" 2>/dev/null || true
+tries=0
+while [ "$tries" -lt 100 ] && launchctl print "$service" >/dev/null 2>&1; do
+  tries=$((tries + 1))
+  sleep 0.2
+done
 mv -f "$temp" "$plist"
 launchctl bootstrap "gui/$(id -u)" "$plist"
 printf 'Started Review Lens companion; it will start at login.\n'

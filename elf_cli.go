@@ -212,12 +212,12 @@ func (r elfOutput) print(out io.Writer, elapsed time.Duration) {
 		n, complete := s.Estimate()
 		value := "unknown"
 		if s.Depth != nil {
-			value = fmt.Sprintf("%d B", n)
+			value = fw.Digits(n) + " B"
 		}
 		if s.Allocation != nil {
-			value += fmt.Sprintf(" / %d B allocated", *s.Allocation)
+			value += " / " + fw.Digits(*s.Allocation) + " B allocated"
 			if complete && n > *s.Allocation {
-				value += fmt.Sprintf(" · %d B over", n-*s.Allocation)
+				value += " · " + fw.Digits(n-*s.Allocation) + " B over"
 			}
 		}
 		if !complete {

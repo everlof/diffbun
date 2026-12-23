@@ -314,11 +314,12 @@ type trace struct {
 	recursive, indirect, missing, uncertain bool
 }
 
-// Memoize the maximum below each node once, sharing work across task and
-// interrupt roots. At a tail call the caller may already have released its
-// frame. Do not add two maxima which cannot coexist.
-func (g *CallGraph) depths() []trace {
-	results := make([]trace, len(g.Nodes))
+// Memoize the maximum below each node once. At a tail call the caller may
+// already have released its frame. Do not add two maxima which cannot coexist.
+// Start again for every root: what is below a recursive function depends on
+// where its cycle was entered, and must not depend on the order of addresses.
+func (g *CallGraph) depths(root int, results []trace) {
+	clear(results)
 	var visit func(int)
 	visit = func(i int) {
 		t, n := &results[i], &g.Nodes[i]
@@ -344,17 +345,12 @@ func (g *CallGraph) depths() []trace {
 		}
 		t.state = 2
 	}
-	for i := range g.Nodes {
-		if results[i].state == 0 {
-			visit(i)
-		}
-	}
-	return results
+	visit(root)
 }
 
 func (r *Record) traceRoots(roots []StackRoot, byName map[string]int) {
 	g := r.Graph
-	paths := g.depths()
+	paths := make([]trace, len(g.Nodes))
 	taken := map[string]bool{}
 	for _, s := range r.Stacks {
 		taken[stackKey(s)] = true
@@ -379,6 +375,7 @@ func (r *Record) traceRoots(roots []StackRoot, byName map[string]int) {
 		if !found || i < 0 {
 			s.Unresolved = []string{"missing or ambiguous entry"}
 		} else {
+			g.depths(i, paths)
 			t := paths[i]
 			if t.depth > 0 || !t.uncertain {
 				depth := t.depth

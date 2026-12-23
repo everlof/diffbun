@@ -115,3 +115,28 @@ func TestParseDiffQuotedPlainAndSpecialPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestParseDiffOfAMerge(t *testing.T) {
+	patch := "commit 1111111\nMerge: 2222222 3333333\n\n    Merge the branch\n\n" +
+		"diff --cc \"say \\\"hi\\\".txt\"\nindex 4444444,5555555..6666666\n--- \"a/say \\\"hi\\\".txt\"\n+++ \"b/say \\\"hi\\\".txt\"\n" +
+		"@@@ -1,4 -1,4 +1,4 @@@ greeting\n  one\n- ours\n -theirs\n++both\n +kept\n  three\n -four\n\\ No newline at end of file\n" +
+		"diff --cc logo.png\nindex 7777777,8888888..9999999\nBinary files differ\n" +
+		"diff --cc new.txt\nindex 0000000,0000000..1111111\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@@ -1,0 -1,0 +1,1 @@@\n++only here\n"
+	files := ParseDiff(patch, nil)
+	if len(files) != 3 || files[0].Path != "say \"hi\".txt" || files[1].Path != "logo.png" || !files[1].Binary || files[2].Path != "new.txt" || files[2].Status != "A" {
+		t.Fatalf("files: %+v", files)
+	}
+	h := files[0].Hunks[0]
+	if h.OS != 1 || h.OL != 4 || h.NS != 1 || h.NL != 4 || h.Section != "greeting" {
+		t.Fatalf("hunk: %+v", h)
+	}
+	// Against the first parent: what only the second one had was never there.
+	want := []Line{{O: 1, N: 1, Text: "one"}, {T: 2, O: 2, Text: "ours"}, {T: 1, N: 2, Text: "both"}, {O: 3, N: 3, Text: "kept"}, {O: 4, N: 4, Text: "three"}}
+	got := []Line{}
+	for _, l := range h.Lines {
+		got = append(got, *l)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("lines: %+v", got)
+	}
+}

@@ -1,6 +1,9 @@
 package analysis
 
-import "strings"
+import (
+	"cmp"
+	"strings"
+)
 
 func (w *webFile) binary(n webNode) {
 	a, b := n.at(0), n.at(1)
@@ -58,16 +61,36 @@ func (w *webFile) member(n webNode) {
 }
 
 func (w *webFile) guard(n webNode) {
-	if len(n.kids) != 2 {
-		return
-	}
 	cond, exit := n.at(0).unwrap(), n.at(1)
 	if exit.kind == "statement_block" {
 		exit = exit.last()
 	}
-	if exit.kind != "return_statement" && exit.kind != "throw_statement" {
+	switch exit.kind {
+	case "return_statement", "throw_statement":
+		w.emit(n.line, webCheck(cond, exit))
+		w.joined(n.line, cond, exit)
+	case "continue_statement", "break_statement":
+		// Only counted, so that rewriting an exit doesn't look like its removal.
+		w.emit(n.line, Fact{Kind: "guard"})
+	}
+}
+
+// Each side of an || still exits by itself, so joining two checks removes none.
+func (w *webFile) joined(line int, cond, exit webNode) {
+	if cond.kind != "binary_expression" || cond.operator() != "||" {
 		return
 	}
+	for _, side := range cond.kids {
+		side = side.unwrap()
+		if f := webCheck(side, exit); f.Subject != "" {
+			f.Kind = "joined"
+			w.emit(line, f)
+		}
+		w.joined(line, side, exit)
+	}
+}
+
+func webCheck(cond, exit webNode) Fact {
 	f := Fact{Kind: "guard"}
 	switch {
 	case cond.kind == "unary_expression" && strings.HasPrefix(cond.text, "!") && cond.at(0).path() != "":
@@ -82,34 +105,76 @@ func (w *webFile) guard(n webNode) {
 	if f.Subject != "" {
 		f.Subject += " { " + strings.TrimSuffix(exit.kind, "_statement") + " … }"
 	}
-	w.emit(n.line, f)
+	return f
 }
 
-func (w *webFile) promise(n, parent webNode, caught bool) {
-	id := n.at(0).path()
-	if id == "" {
-		return
+func (w *webFile) promise(n webNode, scope webScope) {
+	if id := n.at(0).path(); id != "" {
+		w.emit(n.line, Fact{"webCall", id, cmp.Or(scope.wait, "call"), scope.handler})
 	}
-	mode := "call"
-	if parent.kind == "await_expression" {
-		mode = "await"
+}
+
+// What waits for a promise that child i of n produces: an await, or the
+// caller. A chain and an array of promises pass on what waits for them.
+func webWait(n, parent webNode, i int, wait string) string {
+	switch n.kind {
+	case "await_expression":
+		return "await"
+	case "return_statement", "arrow_function":
+		return "returned"
+	case "as_expression", "satisfies_expression", "non_null_expression":
+		return wait
+	case "ternary_expression":
+		if i > 0 {
+			return wait
+		}
+	case "binary_expression":
+		if op := n.operator(); i == 1 && (op == "&&" || op == "||" || op == "??") {
+			return wait
+		}
+	case "member_expression":
+		switch n.last().text {
+		case "then", "catch", "finally":
+			return wait
+		}
+	case "call_expression":
+		switch n.at(0).path() {
+		case "Promise.all", "Promise.allSettled", "Promise.any", "Promise.race":
+			return wait
+		}
+		if i == 0 && n.at(0).kind == "member_expression" {
+			return wait
+		}
+	case "arguments":
+		if n.at(i).kind == "array" {
+			return wait
+		}
+	case "array":
+		if parent.kind == "arguments" {
+			return wait
+		}
 	}
-	protection := ""
-	if caught {
-		protection = "catch"
-	}
-	w.emit(n.line, Fact{"webCall", id, mode, protection})
+	return ""
 }
 
 func webAwaitChange(a, b Fact) (Finding, bool) {
 	call := a.Subject + "(…)"
+	if a.Operator == "await" && b.Operator == "returned" && a.Operand == "catch" && b.Operand == "catch" {
+		return Finding{Kind: "Await removed", Before: "try { await " + call + " } catch …", After: "try { return " + call + " } catch …", Confidence: Likely,
+			Evidence: "A try block doesn't catch the rejection of a promise that it returns without await.",
+			WhatIf:   &Scenario{a.Subject + " rejects", "The local catch receives the rejection.", "The promise is returned before it settles, so the caller receives the rejection."}}, true
+	}
 	if a.Operator == "await" && b.Operator == "call" {
 		return Finding{Kind: "Await removed", Before: "await " + call, After: call, Confidence: Likely,
 			Evidence: "The call is no longer directly awaited. A caller may still await its result.",
 			WhatIf:   &Scenario{a.Subject + " returns a pending promise", "This expression waits for settlement.", "The expression now produces the promise itself."}}, true
 	}
-	if a.Operand == "catch" && b.Operand == "" && a.Operator == "await" && b.Operator == "await" {
-		return Finding{Kind: "Catch removed", Before: "try { await " + call + " } catch …", After: "await " + call,
+	if a.Operand == "catch" && b.Operand == "" && a.Operator == "await" && b.Operator != "call" {
+		after := "await " + call
+		if b.Operator == "returned" {
+			after = "return " + call
+		}
+		return Finding{Kind: "Catch removed", Before: "try { await " + call + " } catch …", After: after,
 			WhatIf: &Scenario{a.Subject + " rejects", "The local catch receives the rejection.", "Check how callers handle a rejected promise."}}, true
 	}
 	return Finding{}, false

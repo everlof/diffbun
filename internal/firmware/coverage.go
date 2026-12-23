@@ -152,7 +152,8 @@ func ReadLCOV(data []byte, root string) (*LCOV, error) {
 				file.Lines[n] = file.Lines[n] || hits > 0
 			} else if key == "FN" {
 				n := lineNumber(a)
-				if end, name, extended := strings.Cut(b, ","); extended {
+				// A demangled C++ name can contain a comma as well.
+				if end, name, found := strings.Cut(b, ","); found && lineNumber(end) > 0 {
 					if lineNumber(end) < n {
 						return nil, invalid
 					}
@@ -160,7 +161,10 @@ func ReadLCOV(data []byte, root string) (*LCOV, error) {
 				}
 				b = strings.TrimPrefix(b, path.Base(current)+":")
 				functions++
-				if n == 0 || !clean(b) || b == "" || len(b) > 512 || functions > 8192 {
+				if n > 0 && len(b) > 512 {
+					continue // a long template name, which its FNDA record counts as skipped
+				}
+				if n == 0 || !clean(b) || b == "" || functions > 8192 {
 					return nil, invalid
 				}
 				if prev, exists := starts[b]; exists && prev != n {
@@ -170,7 +174,11 @@ func ReadLCOV(data []byte, root string) (*LCOV, error) {
 			} else {
 				b = strings.TrimPrefix(b, path.Base(current)+":")
 				hits, err := strconv.ParseUint(a, 10, 64)
-				if err != nil || b == "" || !clean(b) || len(b) > 512 || len(calls) >= 8192 {
+				if err == nil && len(b) > 512 {
+					out.Skipped++
+					continue
+				}
+				if err != nil || b == "" || !clean(b) || len(calls) >= 8192 {
 					return nil, invalid
 				}
 				calls[b] = calls[b] || hits > 0

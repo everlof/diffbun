@@ -1,19 +1,16 @@
 package analysis
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf16"
 
 	ts "github.com/dcosson/treesitter-go"
 	cgrammar "github.com/dcosson/treesitter-go/languages/c"
-	"github.com/dcosson/treesitter-go/parser"
 )
 
 // CDocument contains syntax from one immutable file. It does not choose a
@@ -75,11 +72,9 @@ func ParseC(source []byte) (doc *CDocument) {
 			doc = nil
 		}
 	}()
-	p := parser.NewParser()
-	p.SetLanguage(cGrammar())
-	ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
+	ctx, cancel := parseTime()
 	defer cancel()
-	tree := p.ParseString(ctx, source)
+	tree := parseSyntax(ctx, cGrammar(), source)
 	if tree == nil || ctx.Err() != nil {
 		return nil
 	}
@@ -100,9 +95,7 @@ func ParseC(source []byte) (doc *CDocument) {
 	// transient failure as a syntax error.
 	if w.doc.Partial || cStaticMarker.Match(source) {
 		if projection := cSyntaxProjection(source); projection.text != nil && ctx.Err() == nil {
-			retry := parser.NewParser()
-			retry.SetLanguage(cGrammar())
-			if t := retry.ParseString(ctx, projection.text); t != nil && ctx.Err() == nil {
+			if t := parseSyntax(ctx, cGrammar(), projection.text); t != nil && ctx.Err() == nil {
 				r := t.RootNode()
 				if r.Type() == "translation_unit" && int(r.EndByte()) == len(source) && ts.GetErrorCost(r.GetSubtree(), t.Arena()) == 0 {
 					root, w.doc.Partial = r, false
@@ -138,6 +131,7 @@ type cWalker struct {
 	static         map[uint32]bool
 	budget         int
 	lines          []int
+	last           CPoint
 }
 
 func cChildren(n ts.Node) func(func(ts.Node) bool) {
@@ -198,14 +192,28 @@ func (w *cWalker) text(n ts.Node) string {
 }
 
 func (w *cWalker) point(n ts.Node) CPoint {
-	start := int(n.StartByte())
-	line := w.line(start)
-	lineStart := w.lines[line-1]
-	column := 0
-	for _, r := range w.source[lineStart:start] {
-		column += utf16.RuneLen(r)
+	return w.at(int(n.StartByte()), w.text(n))
+}
+
+// A generated table can have thousands of names on one line. Count the
+// columns from the previous name, not from the start of the line.
+func (w *cWalker) at(offset int, name string) CPoint {
+	line := w.line(offset)
+	start, column := w.lines[line-1], 0
+	if last := w.last; last.Line == line && last.Offset <= offset {
+		start, column = last.Offset, last.Column
+	} else if last.Line == line && last.Offset-offset < offset-start {
+		start, column = offset, last.Column-utf16Len(w.source[offset:last.Offset])
 	}
-	return CPoint{strings.Clone(w.text(n)), line, column, start}
+	w.last = CPoint{strings.Clone(name), line, column + utf16Len(w.source[start:offset]), offset}
+	return w.last
+}
+
+func utf16Len(text string) (n int) {
+	for _, r := range text {
+		n += utf16.RuneLen(r)
+	}
+	return n
 }
 
 func (w *cWalker) line(offset int) int {
@@ -517,8 +525,6 @@ func (w *cWalker) tokenUses(base int, text, owner string) {
 		w.doc.Partial = true
 		return
 	}
-	line := w.line(base)
-	start, previous := w.lines[line-1], 0
 	for _, span := range cTokens.FindAllStringIndex(text, -1) {
 		if len(w.doc.Uses) >= 16000 {
 			w.doc.Partial = true
@@ -528,19 +534,7 @@ func (w *cWalker) tokenUses(base int, text, owner string) {
 		if !cIdentifier.MatchString(name) || len(name) > 128 {
 			continue
 		}
-		offset := base + span[0]
-		for i := previous; i < span[0]; i++ {
-			if text[i] == '\n' {
-				line++
-				start = base + i + 1
-			}
-		}
-		previous = span[0]
-		column := 0
-		for _, r := range w.source[start:offset] {
-			column += utf16.RuneLen(r)
-		}
-		w.doc.Uses = append(w.doc.Uses, CUse{CPoint{strings.Clone(name), line, column, offset}, "macro reference", owner, false, false})
+		w.doc.Uses = append(w.doc.Uses, CUse{w.at(base+span[0], name), "macro reference", owner, false, false})
 	}
 }
 

@@ -70,7 +70,7 @@ func TestSettingsFollowTheReaderToEveryChange(t *testing.T) {
 		t.Fatalf("theme: %v", got)
 	}
 	// The frame that shows while a page is made has them too.
-	frame, err := renderLoadingPage("token")
+	frame, err := renderLoadingPage("token", true)
 	if err != nil || !strings.HasPrefix(string(frame), pageStart) {
 		t.Fatal("the loading page can't carry the settings", err)
 	}

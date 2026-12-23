@@ -85,7 +85,7 @@ func (s factStore) permissionInput(blob blobRequest, oid string, content *string
 	if format == "" {
 		return permissionInput{cached: true}
 	}
-	path := s.path("permissions-v6-"+string(format), oid)
+	path := s.path("permissions-v7-"+string(format), oid)
 	var hit permissionSnapshot
 	if readAnalysisJSON(path, maxFactBytes, &hit) && hit.Format == format && hit.OID == oid && hit.Size >= 0 && hit.Size <= permissions.MaxBytes && hit.Rules != nil {
 		return permissionInput{permissionSnapshot: hit, cached: true}

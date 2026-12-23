@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,7 @@ type Hub struct {
 	replies                                                    map[string]chan []any
 	changed                                                    chan struct{}
 	done                                                       chan struct{}
+	looked                                                     chan struct{} // gets one as a page opens where none was
 	ids                                                        int
 	waits                                                      int
 	agent                                                      string
@@ -44,8 +46,13 @@ type Hub struct {
 	agentAt, pageAt                                            time.Time
 	toldAway, channel, closed                                  bool
 	onAgentMessage                                             func(map[string]any)
-	pageState                                                  map[string]any // the reader's notes and viewed files, kept with the change
+	pageState                                                  map[string]any   // the reader's notes and viewed files, kept with the change
+	pageStates                                                 []map[string]any // what the pages had last, which their next changes are since
 	saving                                                     *time.Timer
+	saveMu                                                     sync.Mutex   // one save at a time, taken before mu, so an older one never lands last
+	savedState                                                 []byte       // the same as this server last read or wrote it
+	beside                                                     bool         // another server of the change runs, and has its address and its chat
+	given                                                      map[int]bool // queued messages the agent has read, once it takes them with wait
 	newHead                                                    string       // GitHub's head, when the pull request has commits the page lacks
 	checks                                                     *Checks      // on the page's commit, once GitHub was read
 	following                                                  atomic.Bool  // followPull is finding out the rest
@@ -91,7 +98,7 @@ func NewHub(jev *JevChat, port int, title, origin string) (*Hub, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Hub{Jev: jev, Port: port, Title: title, PageToken: page, AgentToken: agent, Session: session, URL: fmt.Sprintf("http://127.0.0.1:%d/", port), LocalHosts: map[string]bool{}, Hosts: map[string]bool{}, Origins: map[string]bool{}, streams: map[chan []byte]bool{}, replies: map[string]chan []any{}, changed: make(chan struct{}), done: make(chan struct{}), agent: "none", pageAt: time.Now()}
+	h := &Hub{Jev: jev, Port: port, Title: title, PageToken: page, AgentToken: agent, Session: session, URL: fmt.Sprintf("http://127.0.0.1:%d/", port), LocalHosts: map[string]bool{}, Hosts: map[string]bool{}, Origins: map[string]bool{}, streams: map[chan []byte]bool{}, replies: map[string]chan []any{}, changed: make(chan struct{}), done: make(chan struct{}), looked: make(chan struct{}, 1), agent: "none", pageAt: time.Now()}
 	for _, host := range []string{fmt.Sprintf("127.0.0.1:%d", port), fmt.Sprintf("localhost:%d", port)} {
 		h.LocalHosts[host] = true
 		h.Hosts[host] = true
@@ -122,8 +129,8 @@ func (h *Hub) SetPage(page string) { h.mu.Lock(); defer h.mu.Unlock(); h.Page = 
 // Only a tab at the same address can reconnect. The next server consumes the hint once.
 func (h *Hub) reconnectFile() string { return fmt.Sprintf("reconnect-%d", h.Port) }
 
-// Restore brings back what the change's chat held when it was last served, and the reader's notes and viewed files,
-// and keeps them with the change from now on. Numbering goes on from the messages kept.
+// Restore brings back what the change's chat held when it was last served, the messages no agent had taken, and the
+// reader's notes and viewed files, and keeps them with the change from now on. Numbering goes on from the messages kept.
 func (h *Hub) Restore(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -132,16 +139,42 @@ func (h *Hub) Restore(id string) {
 	// The chat's numbering goes on across launches, so the page may keep what it remembers by number.
 	h.Session = id
 	var history []map[string]any
-	if loadReviewFile(id, "chat.json", &history) {
+	if loadReviewFile(id, h.chatFile("chat"), &history) {
 		h.history = history
 		for _, m := range history {
 			h.ids = max(h.ids, asInt(m["id"]))
 		}
 	}
-	var state map[string]any
-	if loadReviewFile(id, "page.json", &state) {
-		h.pageState = state
+	var inbox []map[string]any
+	if loadReviewFile(id, h.chatFile("inbox"), &inbox) {
+		h.inbox = inbox
+		for _, m := range inbox {
+			h.ids = max(h.ids, asInt(m["id"]))
+		}
 	}
+	h.savedState, _ = os.ReadFile(filepath.Join(reviewHome(id), "page.json"))
+	var state map[string]any
+	if json.Unmarshal(h.savedState, &state) == nil {
+		h.pageState = pageVersion(state)
+		h.pageStates = []map[string]any{h.pageState}
+	}
+}
+
+// chatFile is where the chat is kept: with the change, or, for a second server of it, by the server's port. That one
+// has a chat of its own, such as with the friends of a trial.
+func (h *Hub) chatFile(name string) string {
+	if h.beside {
+		return fmt.Sprintf("%s-%d.json", name, h.Port)
+	}
+	return name + ".json"
+}
+
+// mark ends the names a second server of the change gives to its threads.
+func (h *Hub) mark() string {
+	if h.beside {
+		return fmt.Sprintf("-%d", h.Port)
+	}
+	return ""
 }
 
 // dirtyLocked saves the chat soon after it changes, once for a burst of changes. Once closed, the file belongs to the
@@ -153,27 +186,84 @@ func (h *Hub) dirtyLocked() {
 	h.saving = time.AfterFunc(300*time.Millisecond, func() {
 		h.mu.Lock()
 		h.saving = nil
-		history := cloneMessages(h.history)
-		id := h.Review
+		closed := h.closed // then Flush saves it, and the files are the next server's
 		h.mu.Unlock()
-		if err := saveReviewFile(id, "chat.json", history); err != nil {
+		if closed {
+			return
+		}
+		if err := h.keep(); err != nil {
 			fmt.Fprintln(os.Stderr, "review-lens: couldn't keep the chat:", err)
 		}
 	})
 }
 
-// SetPageState keeps the reader's notes and viewed files with the change, and gives the time it kept them.
-func (h *Hub) SetPageState(state map[string]any) (float64, error) {
-	state = cloneObject(state)
-	state["at"] = float64(time.Now().UnixMilli()) / 1000
+// keep writes the chat, and the messages that still wait for an agent, which the change's next server gives it.
+func (h *Hub) keep() error {
+	h.saveMu.Lock()
+	defer h.saveMu.Unlock()
 	h.mu.Lock()
-	id := h.Review
-	h.pageState = state
+	id, history, inbox := h.Review, cloneMessages(h.history), cloneMessages(h.inbox)
 	h.mu.Unlock()
 	if id == "" {
-		return asFloat(state["at"]), nil
+		return nil
 	}
-	return asFloat(state["at"]), saveReviewFile(id, "page.json", state)
+	return errors.Join(saveReviewFile(id, h.chatFile("chat"), history), saveReviewFile(id, h.chatFile("inbox"), inbox))
+}
+
+// SetPageState keeps the reader's notes and viewed files with the change. since is the version that the page changed:
+// what another browser, or another server of the change, changed since then stays. It gives the version that the page
+// has now, and what is kept when that isn't the same.
+func (h *Hub) SetPageState(state map[string]any, since string) (version string, kept map[string]any, err error) {
+	h.saveMu.Lock()
+	defer h.saveMu.Unlock()
+	mine := pageVersion(state)
+	h.mu.Lock()
+	id, now := h.Review, h.pageState
+	var base any
+	for _, had := range h.pageStates {
+		if had["version"] == since {
+			base = had
+		}
+	}
+	h.mu.Unlock()
+	all := mine
+	if now != nil && now["version"] != since {
+		all = pageVersion(asMap(merged(base, mine, now)))
+	}
+	if id != "" {
+		var raw []byte
+		if raw, err = saveShared(filepath.Join(reviewHome(id), "page.json"), all, &h.savedState); err == nil {
+			h.savedState = raw
+			var file map[string]any
+			_ = json.Unmarshal(raw, &file)
+			all = pageVersion(file)
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pageState = all
+	h.pageStates = append(h.pageStates, mine)
+	if all["version"] != mine["version"] {
+		h.pageStates, kept = append(h.pageStates, all), all
+	}
+	h.pageStates = slices.Clone(h.pageStates[max(0, len(h.pageStates)-50):])
+	return asString(mine["version"]), kept, err
+}
+
+// pageVersion is a page's notes, viewed files and flags with a name for them, which is the same wherever they are.
+func pageVersion(state map[string]any) map[string]any {
+	later := slices.Clone(stringList(state["later"]))
+	slices.Sort(later)
+	out := map[string]any{"notes": map[string]any{}, "viewed": map[string]any{}, "later": append([]string{}, later...)}
+	for _, name := range []string{"notes", "viewed"} {
+		if had := asMap(state[name]); had != nil {
+			out[name] = had
+		}
+	}
+	raw, _ := json.Marshal(out)
+	out = cloneObject(out)
+	out["version"], out["at"] = shortHash(string(raw)), float64(time.Now().UnixMilli())/1000
+	return out
 }
 
 // Flush saves the chat now, as the server stops.
@@ -183,12 +273,8 @@ func (h *Hub) Flush() {
 		h.saving.Stop()
 		h.saving = nil
 	}
-	history := cloneMessages(h.history)
-	id := h.Review
 	h.mu.Unlock()
-	if id != "" {
-		_ = saveReviewFile(id, "chat.json", history)
-	}
+	_ = h.keep()
 }
 func (h *Hub) notifyLocked() { close(h.changed); h.changed = make(chan struct{}) }
 func (h *Hub) publishLocked(event map[string]any) {
@@ -236,7 +322,9 @@ func (h *Hub) statusLocked() map[string]any {
 		agent = "listening"
 	} else if h.agent == "working" && idle < 900*time.Second {
 		agent = "working"
-	} else if h.agent == "none" {
+	} else if h.agent == "joining" && idle < agentJoins {
+		agent = "joining"
+	} else if h.agent == "none" || h.agent == "joining" {
 		agent = "none"
 	}
 	status := map[string]any{"agent": agent, "jev": h.Jev != nil && h.Jev.Ready(), "pages": len(h.streams), "queued": len(h.inbox)}
@@ -256,9 +344,43 @@ func (h *Hub) publishStatusLocked() {
 	h.publishLocked(event)
 }
 func (h *Hub) PublishStatus()     { h.mu.Lock(); defer h.mu.Unlock(); h.publishStatusLocked() }
-func (h *Hub) AgentActs()         { h.mu.Lock(); defer h.mu.Unlock(); h.agentAt = time.Now() }
 func (h *Hub) SetChannel(on bool) { h.mu.Lock(); defer h.mu.Unlock(); h.channel = on }
 func (h *Hub) Channel() bool      { h.mu.Lock(); defer h.mu.Unlock(); return h.channel }
+
+// agentJoins is how long an agent that had the page served gets to join its chat, before the page asks the reader to
+// bring one in.
+const agentJoins = 3 * time.Minute
+
+// AgentJoins says that an agent had the page served, and comes to its chat next.
+func (h *Hub) AgentJoins() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.agent == "none" {
+		h.agent, h.agentAt = "joining", time.Now()
+		h.publishStatusLocked()
+	}
+}
+
+// AgentActs says that an agent writes in the chat or changes the page. So it's there, also before it first waits for
+// what the reader writes. One that listens to every browser review has a state of its own.
+func (h *Hub) AgentActs() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	was := h.statusLocked()["agent"]
+	h.agentAt = time.Now()
+	if h.waits == 0 && h.browserState == "" {
+		h.agent = "working"
+	}
+	if h.statusLocked()["agent"] != was {
+		h.publishStatusLocked()
+	}
+}
+
+// AgentThere says whether an agent is in the chat or on its way to it.
+func (h *Hub) AgentThere() bool {
+	agent := h.Status()["agent"]
+	return agent != "none" && agent != "away"
+}
 func (h *Hub) SetOnAgentMessage(fn func(map[string]any)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -326,6 +448,9 @@ func (h *Hub) ToAgent(msg, state map[string]any, label string) {
 	}
 	h.PublishStatus()
 }
+
+// Take waits for the reader's messages and gives them without dropping them: that takes Ack or Settle. A closed hub
+// gives none, since the change's next server has them.
 func (h *Hub) Take(ctx context.Context, timeout time.Duration) []map[string]any {
 	h.mu.Lock()
 	h.waits++
@@ -350,7 +475,9 @@ func (h *Hub) Take(ctx context.Context, timeout time.Duration) []map[string]any 
 	for {
 		h.mu.Lock()
 		if len(h.inbox) > 0 || h.closed {
-			msgs = cloneMessages(h.inbox)
+			if !h.closed {
+				msgs = h.giveLocked()
+			}
 			h.mu.Unlock()
 			return msgs
 		}
@@ -365,17 +492,98 @@ func (h *Hub) Take(ctx context.Context, timeout time.Duration) []map[string]any 
 		}
 	}
 }
+
+// giveLocked is the queued messages for the agent, which has read them from now on.
+func (h *Hub) giveLocked() []map[string]any {
+	if h.given == nil {
+		h.given = map[int]bool{}
+	}
+	for _, m := range h.inbox {
+		h.given[asInt(m["id"])] = true
+	}
+	return cloneMessages(h.inbox)
+}
+
+// Ack drops the messages an agent took, up to and including the one named. They're in the order they came to the
+// agent, which isn't always that of their numbers: Jev can read one while a later one goes straight to the agent.
 func (h *Hub) Ack(upto int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	for i, m := range h.inbox {
+		if asInt(m["id"]) == upto {
+			h.dropLocked(func(k int) bool { return k <= i })
+			break
+		}
+	}
+	h.publishStatusLocked()
+}
+
+// UpdateFailed tells the page that it stays as it is, and offers it the update again.
+func (h *Hub) UpdateFailed(err error) {
+	h.Post("lens", "The page couldn't be made again, so it stays as it is: "+err.Error(), nil)
+	h.mu.Lock()
+	head := h.newHead
+	h.mu.Unlock()
+	if head != "" {
+		h.Publish(map[string]any{"type": "newHead", "head": head})
+	}
+}
+
+// Settle drops the messages named and no others, such as the questions an answer in a thread settles.
+func (h *Hub) Settle(ids ...int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.dropLocked(func(k int) bool { return slices.Contains(ids, asInt(h.inbox[k]["id"])) })
+	h.publishStatusLocked()
+}
+
+// Queued are the numbers of the messages no agent has answered or taken for good.
+func (h *Hub) Queued() []int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]int, len(h.inbox))
+	for i, m := range h.inbox {
+		out[i] = asInt(m["id"])
+	}
+	return out
+}
+
+// Messages are the queued messages, for whoever sends them on without an agent asking for them.
+func (h *Hub) Messages() []map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return cloneMessages(h.inbox)
+}
+
+func (h *Hub) dropLocked(drop func(int) bool) {
 	kept := make([]map[string]any, 0, len(h.inbox))
-	for _, m := range h.inbox {
-		if asInt(m["id"]) > upto {
+	for k, m := range h.inbox {
+		if drop(k) {
+			delete(h.given, asInt(m["id"]))
+		} else {
 			kept = append(kept, m)
 		}
 	}
 	h.inbox = kept
-	h.publishStatusLocked()
+	h.dirtyLocked()
+}
+
+// unread tells an ask the agent hasn't read from one it has, by its message in the chat. While it answers one, another
+// can come, and that one stays queued until it takes it. An agent that never took a message has them some other way,
+// such as channel events, so nothing counts as unread.
+func (h *Hub) unread() func(msg int) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.given == nil || h.channel {
+		return nil
+	}
+	queued, newest := map[int]bool{}, h.ids
+	for _, m := range h.inbox {
+		if id := asInt(m["id"]); !h.given[id] {
+			queued[id] = true
+		}
+	}
+	return func(msg int) bool { return msg == 0 || msg > newest || queued[msg] }
 }
 func (h *Hub) Subscribe() (chan []byte, map[string]any) {
 	h.mu.Lock()
@@ -385,11 +593,17 @@ func (h *Hub) Subscribe() (chan []byte, map[string]any) {
 		close(q)
 		return q, map[string]any{}
 	}
+	if len(h.streams) == 0 {
+		select {
+		case h.looked <- struct{}{}:
+		default:
+		}
+	}
 	h.streams[q] = true
 	h.notifyLocked()
 	h.pageAt = time.Now()
 	n := min(200, len(h.history))
-	hello := map[string]any{"type": "hello", "history": cloneMessages(h.history[len(h.history)-n:]), "status": h.statusLocked(), "session": h.Session, "build": h.Build, "state": h.pageState, "newHead": h.newHead}
+	hello := map[string]any{"type": "hello", "history": cloneMessages(h.history[len(h.history)-n:]), "status": h.statusLocked(), "session": h.Session, "build": h.Build, "state": h.pageState, "newHead": h.newHead, "updates": h.onUpdate != nil}
 	if h.Threads != nil {
 		hello["threads"] = h.Threads.All()
 		hello["github"] = h.Threads.GitHubInfo()
@@ -574,6 +788,20 @@ func (h *Hub) Find(question string, paths []string, sender, name string, only bo
 	return found, nil
 }
 
+// readThread notes that the agent has read what a thread asks, so its next answer there settles that.
+func (h *Hub) readThread(t *Thread) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.given == nil {
+		return
+	}
+	for _, e := range t.Entries {
+		if e.Kind == "ask" && e.Waiting {
+			h.given[e.Msg] = true
+		}
+	}
+}
+
 // AskAgent sends the reader's ask in a thread to the agent, as a message of the chat that names the thread.
 func (h *Hub) AskAgent(t *Thread, e *Entry, state map[string]any) {
 	msg := h.Post("you", e.Body, map[string]any{"to": "agent", "thread": t.ID, "entry": e.ID, "where": t.Where(), "mode": e.Mode})
@@ -586,8 +814,24 @@ func (h *Hub) AskAgent(t *Thread, e *Entry, state map[string]any) {
 // showGitHub sends the pages what GitHub said: every thread, and how the pull request stands.
 func (h *Hub) showGitHub() {
 	h.showPull() // first, so a page that opens draws it with the rest
-	h.Publish(map[string]any{"type": "threads", "threads": h.Threads.All(), "github": h.Threads.GitHubInfo()})
+	github := h.Threads.GitHubInfo()
+	h.Publish(map[string]any{"type": "threads", "threads": h.Threads.All(), "github": github})
+	h.noticeHead(asString(github["head"]), h.Threads.source.Head)
 	go h.followPull()
+}
+
+// noticeHead tells the pages, once, that the pull request has commits on GitHub that they lack, so they offer to be made
+// again with them.
+func (h *Hub) noticeHead(newest, head string) {
+	h.mu.Lock()
+	news := newest != "" && newest != head && newest != h.newHead
+	if news {
+		h.newHead = newest
+	}
+	h.mu.Unlock()
+	if news {
+		h.Publish(map[string]any{"type": "newHead", "head": newest})
+	}
 }
 
 // RefreshGitHub reads the pull request's conversation on GitHub again, and sends every thread to the pages.
@@ -615,16 +859,19 @@ func (h *Hub) PostReview(event, summary string, items []PostItem) (string, error
 		return "", err
 	}
 	h.showGitHub()
-	verdict := map[string]string{"APPROVE": "approved", "REQUEST_CHANGES": "requested changes", "COMMENT": "posted a review"}[event]
-	h.Post("lens", fmt.Sprintf("You %s on GitHub with %d %s: %s", verdict, len(items), plural(len(items), "comment"), url), nil)
+	said := map[string]string{"APPROVE": "approved", "REQUEST_CHANGES": "requested changes", "COMMENT": "posted a review"}[event] + " on GitHub"
+	if n := len(items); n > 0 {
+		said += fmt.Sprintf(" with %d %s", n, plural(n, "comment"))
+	}
+	h.Post("lens", "You "+said+": "+url, nil)
 	return url, err
 }
 
 // WatchGitHub reads the pull request's checks, then reads them and how it stands again every few minutes while a page of
-// it is open. When it changed, new comments come into their threads, and when the author pushed, the pages offer to make
-// the page again with the new commits.
+// it is open, and as one opens after a while without. When it changed, new comments come into their threads, and when the
+// author pushed, the pages offer to make the page again with the new commits.
 func (h *Hub) WatchGitHub(every time.Duration, head string) {
-	updated := ""
+	updated, read := "", time.Now()
 	h.RefreshChecks()
 	for {
 		wait := every
@@ -635,10 +882,15 @@ func (h *Hub) WatchGitHub(every time.Duration, head string) {
 		case <-h.done:
 			return
 		case <-time.After(wait):
+		case <-h.looked: // nobody read GitHub while there was no page
+			if time.Since(read) < GitHubFresh {
+				continue
+			}
 		}
 		if asInt(h.Status()["pages"]) == 0 {
 			continue
 		}
+		read = time.Now()
 		h.RefreshChecks()
 		p := h.RefreshPull()
 		at, newest := p.updated, p.head
@@ -649,15 +901,7 @@ func (h *Hub) WatchGitHub(every time.Duration, head string) {
 			_ = h.RefreshGitHub()
 		}
 		updated = at
-		h.mu.Lock()
-		announce := newest != "" && newest != head && newest != h.newHead
-		if announce {
-			h.newHead = newest
-		}
-		h.mu.Unlock()
-		if announce {
-			h.Publish(map[string]any{"type": "newHead", "head": newest})
-		}
+		h.noticeHead(newest, head)
 	}
 }
 
@@ -687,6 +931,8 @@ func (h *Hub) needsBrowser(grace time.Duration) bool {
 	}
 	return false
 }
+
+func (h *Hub) Closed() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.closed }
 
 func (h *Hub) Close() {
 	h.mu.Lock()

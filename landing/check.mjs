@@ -37,6 +37,7 @@ for (const name of ['index', ...examples.map(example => example.id)]) {
   assert.ok(picture.bytes.length < 300 * 1024, `the picture is ${picture.bytes.length} bytes`);
   assert.deepEqual(size(await get(start.match(/<link rel="icon" href="([^"]+\.png)" sizes="32x32">/)[1])), [32, 32]);
   assert.deepEqual(size(await get(start.match(/<link rel="apple-touch-icon" href="([^"]+)">/)[1])), [180, 180]);
+  assert.equal(start.match(/<link rel="icon" type="image\/svg\+xml"/g)?.length, 1, `${name}.html: one drawn icon, the report's`);
 }
 console.log('Shared links: every page is under 1 MB and has its tags in its first 32 KB, and the picture and the icons are there.');
 // Chrome when it is installed, as for the review page's tests, and otherwise Playwright's own Chromium.
@@ -45,6 +46,46 @@ const browser = await chromium.launch({channel: 'chrome', headless: true}).catch
   return chromium.launch({headless: true});
 });
 
+// The README and AGENTS.md as they are published, which a working repository can keep in public/.
+const published = name => readFile(new URL(`../public/${name}`, import.meta.url), 'utf8')
+  .catch(() => readFile(new URL(`../${name}`, import.meta.url), 'utf8'));
+
+// Getting started is what the page is for: one prompt, there at once at any size, and one filled button, which copies it.
+async function checkStart() {
+  const flat = value => value.replace(/\s+/g, ' ').trim();
+  const [readme, guide] = await Promise.all(['README.md', 'AGENTS.md'].map(published));
+  for (const [width, height] of [[1440, 900], [1024, 768], [390, 844], [320, 568]]) {
+    const context = await browser.newContext({viewport: {width, height}, permissions: ['clipboard-read', 'clipboard-write']});
+    const page = await context.newPage();
+    await page.goto(origin);
+    const copy = page.locator('#demo-copy');
+    await copy.waitFor();
+    await page.evaluate(() => Promise.all(document.getAnimations().map(coming => coming.finished)));
+    assert.equal(await page.locator('#demo-welcome .btn.primary:visible').count(), 1);
+    const prompt = await page.locator('#demo-prompt').innerText();
+    // The agent finds the rest in AGENTS.md, and the README hands over the same prompt.
+    assert.ok(prompt.includes(` ${await page.locator('.demo-repository').getAttribute('href')}/blob/main/AGENTS.md `), prompt);
+    assert.ok(flat(readme).includes(flat(prompt)), 'the README has another prompt');
+    assert.ok(guide.includes('review-lens prs'), 'AGENTS.md says how to find a pull request');
+    const before = await copy.boundingBox();
+    assert.ok(before.y + before.height <= height, `at ${width} by ${height} the button is there without scrolling`);
+    await copy.click();
+    await page.locator('#demo-copy-status').filter({hasText: /^Copied/}).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), prompt);
+    assert.deepEqual(await copy.boundingBox(), before, 'nothing moves when it was copied');
+    await context.close();
+  }
+  // Where the page can't write to the clipboard, the prompt is selected to copy by hand.
+  const page = await browser.newPage();
+  await page.addInitScript(() => { navigator.clipboard.writeText = () => Promise.reject(new Error('not allowed')); });
+  await page.goto(origin);
+  await page.locator('#demo-copy').click();
+  await page.locator('#demo-copy-status').filter({hasText: /^Selected/}).waitFor();
+  assert.equal(flat(await page.evaluate(() => getSelection().toString())), flat(await page.locator('#demo-prompt').innerText()));
+  await page.close();
+  console.log('Getting started: one prompt, the README\'s, in the first screen at every size, and it can be copied.');
+}
+
 async function checkPicker() {
   const page = await browser.newPage({viewport: {width: 1024, height: 768}});
   const errors = [];
@@ -52,11 +93,14 @@ async function checkPicker() {
   const language = value => page.locator(`#demo-languages [data-language="${value}"]`);
   const links = page.locator('.demo-example-open:visible');
   const visible = () => links.evaluateAll(items => items.map(a => new URL(a.href).pathname.split('/').pop()));
+  const examplesView = async () => { await page.locator('#demo-menu').click(); await page.locator('#demo-pick').click(); };
   await page.goto(origin);
-  await page.locator('#demo-welcome').waitFor();
+  await page.locator('#demo-pick').click();
+  assert.equal(await page.locator('#demo-start').isVisible(), false);
   assert.equal(await language('').getAttribute('aria-pressed'), 'true');
   const groups = [...new Set(examples.map(e => e.language))].sort();
   assert.deepEqual(groups, ['C', 'CSS', 'SVG', 'TypeScript', 'YAML', 'Zig']);
+  const chips = await language('').boundingBox();
   for (const lang of [...groups, '']) {
     const matches = examples.filter(e => !lang || e.language === lang);
     await language(lang).click();
@@ -65,35 +109,28 @@ async function checkPicker() {
     assert.equal(await page.locator('#demo-languages [aria-pressed=true]').count(), 1);
     assert.deepEqual(await visible(), matches.map(e => e.id + '.html'));
     assert.equal(await page.locator('#demo-results').innerText(), `${matches.length} of ${examples.length} PRs`);
-    assert.equal(await page.locator('#demo-explore').innerText(), 'Explore ' + matches[0].name);
     assert.equal(await page.locator('#demo-snippet').isVisible(), matches.length === 1);
     if (matches.length === 1) assert.ok(await page.locator('#demo-snippet code[data-kind="1"]').count());
-    await links.last().focus();
-    assert.equal(await page.locator('#demo-question').innerText(), matches.at(-1).question);
+    assert.deepEqual(await language('').boundingBox(), chips, 'a filter stays under the pointer');
     assert.ok(await page.locator('#demo-welcome').evaluate(el => el.scrollWidth <= el.clientWidth));
   }
   await language('C').press('Enter');
   assert.deepEqual(await visible(), ['ch32fun.html', 'redis.html', 'littlefs.html', 'lvgl.html']);
-  await links.last().hover();
-  assert.equal(await page.locator('#demo-project').innerText(), 'LVGL #9339');
-  assert.equal(await page.locator('#demo-added').innerText(), '+83');
-  assert.equal(await page.locator('#demo-location').innerText(), 'lv_array.c:133');
-  await page.locator('#demo-start').click();
-  assert.match(await page.locator('#demo-prompt').innerText(), /cnlohr\/ch32fun\/pull\/289/);
   await page.locator('#demo-back').click();
-  await page.locator('#demo-chat-start').click();
+  assert.equal(await page.locator('#demo-prompt').isVisible(), true);
+  await page.locator('#demo-pick').click();
+  await links.first().click();
+  // An example opens as it is: neither the panel nor the tour starts by itself.
   await page.waitForURL(/ch32fun\.html/);
-  await page.locator('[data-demo-scenario=api]').waitFor();
+  await page.locator('[data-demo-scenario=api]').waitFor({state: 'attached'});
   assert.equal(await page.evaluate(() => lens.S.view), 'unified');
   assert.equal(await page.evaluate(() => lens.state().selected.path), 'examples/i2c_slave/i2c_slave.h');
-  assert.equal(await page.locator('#demo-tour').isVisible(), false);
-  await page.locator('#demo-menu').click();
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+  await examplesView();
   assert.equal(await language('C').getAttribute('aria-pressed'), 'true');
   await links.nth(2).click();
   await page.waitForURL(/littlefs\.html/);
-  await page.locator('#demo-tour-stop').click();
-  await page.locator('#demo-menu').click();
-  assert.equal(await page.locator('#demo-explore').innerText(), 'Explore littlefs');
+  await examplesView();
   for (const width of [390, 375, 320]) {
     await page.setViewportSize({width, height: 812});
     for (const lang of ['', 'C', 'Zig']) {
@@ -102,17 +139,14 @@ async function checkPicker() {
       assert.equal(await links.count(), lang === '' ? examples.length : lang === 'C' ? 4 : 1);
     }
   }
-  await page.locator('#demo-explore').click();
+  await links.first().click();
   await page.waitForURL(/bun\.html/);
-  await page.locator('#demo-menu').click();
+  await examplesView();
   assert.equal(await language('Zig').getAttribute('aria-pressed'), 'true');
   await language('C').click();
-  await page.locator('#demo-tour-start').click();
-  await page.waitForURL(/ch32fun\.html/);
-  await page.locator('#demo-tour').waitFor();
-  await page.locator('#demo-tour-stop').click();
+  await page.locator('#demo-close').click();
   for (const [id, view] of [['redis', 'api'], ['littlefs', 'api'], ['lvgl', 'graph'], ['ch32fun', 'firmware']]) {
-    await page.locator('#demo-menu').click();
+    await examplesView();
     await page.locator(`.demo-shortcut[href*="/${id}.html"]`).click();
     await page.waitForURL(url => url.pathname.endsWith('/' + id + '.html') && url.searchParams.get('demo') === view);
     if (view === 'firmware') {
@@ -124,12 +158,20 @@ async function checkPicker() {
       await page.locator('#map-close').click();
     }
   }
+  // A link to the examples in a language shows those, before anything was closed.
+  const context = await browser.newContext();
+  const linked = await context.newPage();
+  await linked.goto(new URL('ch32fun.html?lang=C', origin).href);
+  await linked.locator('#demo-picker').waitFor();
+  assert.equal(await linked.locator('.demo-example-open:visible').count(), 4);
+  await context.close();
   assert.deepEqual(errors, []);
   await page.close();
-  console.log('Language filters, previews, mobile layouts and cross-PR actions passed.');
+  console.log('Examples: language filters, mobile layouts and the way from one to another passed.');
 }
 
 try {
+  await checkStart();
   await checkPicker();
   for (const example of examples) {
     const context = await browser.newContext({viewport: {width: 1440, height: 900}});
@@ -143,13 +185,13 @@ try {
     const repository = await page.locator('.demo-repository').getAttribute('href');
     assert.match(repository, /^https:\/\/github\.com\/[\w-]+\/diffbun$/);
     assert.ok(await page.evaluate(() => lens.META.pr.author), 'the person who opened it');
-    assert.match(await (await context.request.get(new URL(await page.locator('.demo-source a[href="licenses.txt"]').getAttribute('href'), origin).href)).text(),
+    assert.match(await (await context.request.get(new URL(await page.locator('#demo-picker a[href="licenses.txt"]').getAttribute('href'), origin).href)).text(),
       new RegExp(`https://github\\.com/${example.repo}\n`));
     assert.equal(await page.evaluate(() => lens.files.length), example.files);
     assert.equal(await page.evaluate(() => lens.shown.length), example.files);
     assert.equal(await page.evaluate(() => lens.META.host), undefined);
     assert.equal(await page.evaluate(() => lens.COMMITS.length), example.historyCommits || 0);
-    await page.locator('#demo-explore').click();
+    await page.locator('#demo-tour-start').click();
     assert.equal(await page.locator('#demo-welcome').isVisible(), false);
     assert.ok(await page.locator('#files > .file').count());
     await page.locator('#demo-tour').waitFor({state: 'visible'});
@@ -205,6 +247,8 @@ try {
       assert.deepEqual(await page.locator('.demo-build-metrics b').allTextContents(), ['+204 B', '+32 B', '+28 B']);
       assert.deepEqual(await page.locator('.demo-build-metrics span').allTextContents(),
         ['1,064 B → 1,268 B', '44 B → 76 B', '20 B → 48 B']);
+      const tracks = await page.locator('#firmware-body .fw-track').evaluateAll(all => all.map(el => { const r = el.getBoundingClientRect(); return [r.left, r.right].map(Math.round).join('–'); }));
+      assert.equal(new Set(tracks).size, 1, `the bars start and end together: ${tracks.join(', ')}`);
       await page.locator('#firmware-body summary').click();
       assert.deepEqual(await page.locator('#firmware-body details a').evaluateAll(as => as.map(a => a.href.split('/').pop())),
         [example.base, example.head]);
@@ -304,29 +348,14 @@ try {
     assert.equal(await page.locator('#demo-welcome').isVisible(), false);
     assert.equal(await page.locator('#demo-tour').isVisible(), false);
     assert.equal(await page.locator('#facets-box').getAttribute('open'), null);
+    // The chat of the demo ends at the prompt, and so does the button in the top bar.
+    await page.locator('#chat-btn').click();
+    await page.locator('.demo-own-pr').click();
+    assert.equal(await page.locator('#demo-prompt').isVisible(), true);
+    await page.locator('#demo-close').click();
+    await page.locator('#chat-close').click();
     await page.locator('#demo-menu').click();
-    await page.locator('#demo-start').click();
-    // Nobody has to fill anything in: until then the prompt and the commands open the example's own pull request.
-    const pr = `https://github.com/${example.repo}/pull/${example.number}`, mine = 'https://github.com/owner/project/pull/12';
-    const prompt = () => page.locator('#demo-prompt').innerText();
-    assert.ok((await prompt()).startsWith(`Install diffbun from ${repository} `) && (await prompt()).includes(` open ${pr} `), await prompt());
-    await page.locator('#demo-url').fill(`${mine}/files#diff-1`);
-    assert.ok((await prompt()).includes(` open ${mine} `), await prompt());
-    await page.locator('[data-method="cli"]').click();
-    assert.deepEqual((await prompt()).split('\n'), [`git clone --depth 1 ${repository} ~/.diffbun`, '~/.diffbun/install.sh', `~/.local/bin/review-lens ${mine}`]);
-    await page.locator('#demo-copy').click();
-    await page.locator('#demo-copy-status').filter({hasText: /^Copied$|^Selected/}).waitFor();
-    await page.locator('#demo-url').fill('not a pull request; rm -rf ~');
-    assert.match(await page.locator('#demo-copy-status').innerText(), /isn’t a pull request/);
-    assert.ok((await prompt()).endsWith(` ${pr}`), 'what was typed goes into a command only as a pull request');
-    // The extension, from the welcome: its commands and the steps in Chrome, with no pull request to fill in.
-    await page.locator('#demo-back').click();
-    await page.locator('#demo-extension').click();
-    assert.equal(await page.locator('[data-method="extension"]').getAttribute('aria-pressed'), 'true');
-    assert.deepEqual((await prompt()).split('\n'), [`git clone --depth 1 ${repository} ~/.diffbun`, '~/.diffbun/install-extension-companion.sh']);
-    assert.match(await page.locator('#demo-steps').innerText(), /chrome:\/\/extensions[^]*Load unpacked[^]*~\/\.diffbun\/extension/);
-    assert.equal(await page.locator('#demo-url').isVisible(), false);
-    assert.equal(await page.locator('#demo-copy-status').innerText(), '');
+    assert.ok((await page.locator('#demo-prompt').innerText()).includes(` ${repository}/blob/main/AGENTS.md `));
 
     for (const theme of ['light', 'dark']) {
       await page.setViewportSize({width: 1024, height: 768});
@@ -337,12 +366,7 @@ try {
     for (const width of [390, 375]) {
       await page.setViewportSize({width, height: 812});
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      for (const method of ['extension', 'cli', 'agent']) {
-        await page.locator(`[data-method="${method}"]`).click();
-        assert.equal(await page.locator('#demo-steps').isVisible(), method === 'extension');
-        assert.equal(await page.locator('#demo-url').isVisible(), method !== 'extension');
-        assert.equal(await page.locator('#demo-welcome').evaluate(el => el.scrollWidth <= el.clientWidth), true, `the ${method} panel fits ${width} pixels`);
-      }
+      assert.equal(await page.locator('#demo-welcome').evaluate(el => el.scrollWidth <= el.clientWidth), true, `the panel fits ${width} pixels`);
     }
     await page.locator('#demo-close').click();
     assert.equal(await page.locator('#demo-welcome').isVisible(), false);

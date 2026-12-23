@@ -91,6 +91,17 @@ func TestFirmwareFolderIdentity(t *testing.T) {
 	if diff := Compare(a, mismatch[0], nil, nil); len(diff.Changes) != 0 {
 		t.Fatal("reported changes for an unrelated memory map", diff.Changes)
 	}
+	files[appSizes] = []byte(`{"app":{"OTP":{"used":1,"total":2},"CCM":{"used":1,"total":2},"FUSES":{"used":1,"total":2},"BACKUP":{"used":1,"total":2}}}`)
+	for range 20 {
+		r, err := read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := slices.DeleteFunc(slices.Clone(r[0].Limits), func(s string) bool { return !strings.HasPrefix(s, "Unclassified") })
+		if len(names) != 4 || !slices.IsSorted(names) {
+			t.Fatal("limits change their order", names)
+		}
+	}
 	files[appSizes] = saved
 	b.Artifact = "firmware-1234-1-build-folder-demo-release"
 	files["version_demo_release_9.json"] = bytes.ReplaceAll(files["version_demo_release_9.json"], []byte("aaaaaaa"), []byte(b.Commit))

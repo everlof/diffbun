@@ -27,6 +27,9 @@ func RunProcess(argv []string, cwd string, check bool, timeout time.Duration) ([
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = cwd
+	if argv[0] == "gh" {
+		cmd.Env = ghEnv()
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -48,6 +51,9 @@ func RunProcess(argv []string, cwd string, check bool, timeout time.Duration) ([
 	}
 	return out, nil
 }
+
+// With one of these set, gh colours what it prints into a pipe too, and neither JSON nor a diff reads with colours in it.
+func ghEnv() []string { return append(os.Environ(), "CLICOLOR_FORCE=0", "GH_FORCE_TTY=") }
 
 func decodeBytes(data []byte) string { return strings.ToValidUTF8(string(data), "�") }
 
@@ -94,7 +100,8 @@ func NewRepo(path string) (*Repo, error) {
 	return r, nil
 }
 func (r *Repo) command(args []string) []string {
-	return append([]string{"git", "-C", r.Root, "-c", "core.quotePath=false"}, args...)
+	// log.showSignature puts what gpg says before each commit's own text.
+	return append([]string{"git", "-C", r.Root, "-c", "core.quotePath=false", "-c", "log.showSignature=false"}, args...)
 }
 func (r *Repo) Git(args ...string) ([]byte, error) { return RunProcess(r.command(args), "", true, 0) }
 func (r *Repo) GitUnchecked(args ...string) []byte {
@@ -152,6 +159,9 @@ func isObjectID(value string) bool {
 func (r *Repo) MergeBase(a, b string) (string, error) {
 	s := r.OutUnchecked("merge-base", a, b)
 	if s == "" {
+		if r.OutUnchecked("rev-parse", "--is-shallow-repository") == "true" {
+			return "", fmt.Errorf("this clone is shallow, without the commit that %s and %s share; git fetch --unshallow gets it", shortSHA(a), shortSHA(b))
+		}
 		return "", fmt.Errorf("%s and %s have no common ancestor", shortSHA(a), shortSHA(b))
 	}
 	return s, nil
@@ -176,11 +186,13 @@ func (r *Repo) IsBranch(ref string) bool {
 func (r *Repo) CurrentBranch() string {
 	return r.OutUnchecked("symbolic-ref", "--quiet", "--short", "HEAD")
 }
-func (r *Repo) DefaultBase() (string, error) {
-	if ref := r.OutUnchecked("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); ref != "" {
+func (r *Repo) DefaultBase() (string, error) { return r.defaultBaseOf("origin") }
+func (r *Repo) defaultBaseOf(remote string) (string, error) {
+	// The remote's HEAD goes on naming a default branch that was renamed or deleted, until somebody sets it again.
+	if ref := r.OutUnchecked("symbolic-ref", "--quiet", "--short", "refs/remotes/"+remote+"/HEAD"); ref != "" && r.Commit(ref) != "" {
 		return ref, nil
 	}
-	for _, ref := range []string{"origin/main", "origin/master", "main", "master", "origin/develop", "develop"} {
+	for _, ref := range []string{remote + "/main", remote + "/master", "main", "master", remote + "/develop", "develop"} {
 		if r.Commit(ref) != "" {
 			return ref, nil
 		}
@@ -188,7 +200,9 @@ func (r *Repo) DefaultBase() (string, error) {
 	return "", fmt.Errorf("can't tell which branch to compare with; pass --base")
 }
 
-var githubURLRE = regexp.MustCompile(`github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$`)
+// GitHub's host can have a suffix, as the SSH alias GitHub suggests for a clone with a key of its own
+// (github.com-app:acme/app), and a port, as SSH over HTTPS has.
+var githubURLRE = regexp.MustCompile(`github\.com(?:-[\w.-]+)?(?::\d+)?[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$`)
 
 func githubSlug(url string) []string {
 	m := githubURLRE.FindStringSubmatch(url)
@@ -202,9 +216,11 @@ func (r *Repo) Github() []string {
 		remotes := strings.Split(r.OutUnchecked("remote", "-v"), "\n")
 		for _, remote := range []string{"origin", "upstream"} {
 			for _, line := range remotes {
-				name, url, found := strings.Cut(line, "\t")
-				if found && name == remote && strings.HasSuffix(url, " (fetch)") {
-					if slug := githubSlug(strings.TrimSuffix(url, " (fetch)")); slug != nil {
+				name, rest, _ := strings.Cut(line, "\t")
+				// A partial clone's filter comes after it: "… (fetch) [blob:none]".
+				url, _, found := strings.Cut(rest, " (fetch)")
+				if found && name == remote {
+					if slug := githubSlug(url); slug != nil {
 						r.githubSlug = slug
 						return
 					}

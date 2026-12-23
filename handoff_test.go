@@ -73,16 +73,19 @@ func TestHandOffOpensTheReviewInTheAgentsMCPServer(t *testing.T) {
 	argv := []string{"fix.patch", "-o", "page.html", "--top", "0", "--port", "0", "--no-gh"}
 	wrong := cloneObject(mcp)
 	wrong["token"] = "wrong"
-	if _, err := HandOff(wrong, argv, dir, false); err == nil || !strings.Contains(err.Error(), "wrong token") {
+	if _, err := HandOff(wrong, argv, dir, false, true); err == nil || !strings.Contains(err.Error(), "wrong token") {
 		t.Fatal(err)
 	}
-	text, err := HandOff(mcp, argv, dir, false)
+	text, err := HandOff(mcp, argv, dir, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hub, err := m.NeedHub()
 	if err != nil || !strings.Contains(text, "Serving "+hub.URL) {
 		t.Fatal(text, err)
+	}
+	if agent := hub.Status()["agent"]; agent != "joining" {
+		t.Fatalf("the agent asked for the page, and the page says %q", agent)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "page.html")); err != nil {
 		t.Fatal("relative paths are the command's:", err)
@@ -93,7 +96,7 @@ func TestHandOffOpensTheReviewInTheAgentsMCPServer(t *testing.T) {
 		t.Fatal("a stopped server stays listed")
 	}
 	var gone *AgentGone
-	if _, err := HandOff(mcp, argv, dir, false); !errors.As(err, &gone) {
+	if _, err := HandOff(mcp, argv, dir, false, true); !errors.As(err, &gone) {
 		t.Fatal("a stopped server must read as gone, so the command serves the page itself:", err)
 	}
 }

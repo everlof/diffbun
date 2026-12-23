@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -104,14 +105,20 @@ func TestAICostAndEstimateNeverSend(t *testing.T) {
 	}
 }
 func TestAIReplyFailuresAndSpans(t *testing.T) {
-	for _, reason := range []string{"refusal", "max_tokens"} {
+	for reason, billed := range map[string]bool{"refusal": false, "max_tokens": true, "schema_enforcement_failed": true} {
 		m := fakeAIReply()
 		m["stop_reason"] = reason
-		if _, _, e := readAIReply(m); e == nil {
-			t.Fatal("incomplete/refused response accepted")
+		if _, spent, e := readAIReply(m); e == nil || (spent != nil) != billed {
+			t.Fatalf("%s: %v, %v", reason, spent, e)
 		}
 	}
+	// A model that refused halfway leaves unfinished JSON before the answer of the one that took over.
 	m := fakeAIReply()
+	m["content"] = append([]any{map[string]any{"type": "text", "text": `{"lines":[{"fr`}, map[string]any{"type": "fallback"}}, asSlice(m["content"])...)
+	if reply, _, e := readAIReply(m); e != nil || asString(reply["summary"]) != "Guards the lookup." {
+		t.Fatalf("the answer after a fallback: %v, %v", reply, e)
+	}
+	m = fakeAIReply()
 	m["content"] = []any{map[string]any{"type": "text", "text": "not json"}}
 	if _, _, e := readAIReply(m); e == nil {
 		t.Fatal("invalid JSON accepted")
@@ -217,5 +224,107 @@ func TestBatchResults(t *testing.T) {
 	}
 	if asInt(result["failed"]) != 0 || files[0].Changed()[0].A == nil {
 		t.Fatal("batch reply was lost")
+	}
+}
+
+func TestBatchCollectedAfterTheChangeMovedOn(t *testing.T) {
+	isolatedAI(t)
+	t.Setenv("ANTHROPIC_API_KEY", "test-only")
+	ended := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/messages/batches":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "batch-test"})
+		case !ended:
+			w.WriteHeader(404) // as if the reader left it running
+		case strings.HasSuffix(r.URL.Path, "/results"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"custom_id": "f0p0", "result": map[string]any{"type": "succeeded", "message": fakeAIReply()}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"processing_status": "ended"})
+		}
+	}))
+	defer server.Close()
+	t.Setenv("ANTHROPIC_BASE_URL", server.URL)
+	s, files, a := aiFixture(t, "--ai", "--ai-batch", "--no-ai-plan")
+	if _, e := ScoreWithAI(s, files, a); e == nil {
+		t.Fatal("the batch isn't done yet")
+	}
+	ended = true
+	s, files, a = aiFixture(t, "--ai", "--ai-batch-id", "batch-test", "--no-ai-plan", "--ai-max-cost", "0")
+	first := ParseDiff("diff --git a/Billing.kt b/Billing.kt\n--- a/Billing.kt\n+++ b/Billing.kt\n@@ -1 +1,2 @@\n class Billing\n+val vat = 25\n", nil)[0]
+	first.Lang, first.Kind, first.Ext = "kotlin", "source", "kt"
+	files = append([]*FileDiff{first}, files...)
+	ScoreHeuristics(files)
+	if _, e := ScoreWithAI(s, files, a); e != nil {
+		t.Fatalf("a batch that was paid for is collected at any limit: %v", e)
+	}
+	if first.Changed()[0].A != nil || files[1].Changed()[0].A == nil {
+		t.Fatalf("the reply about a.kt went to %v and %v", first.Changed()[0].A, files[1].Changed()[0].A)
+	}
+}
+func TestAIModels(t *testing.T) {
+	isolatedAI(t)
+	t.Setenv("ANTHROPIC_API_KEY", "test-only")
+	fallbacks := map[string]any{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		fallbacks[asString(body["model"])] = body["fallbacks"]
+		_ = json.NewEncoder(w).Encode(fakeAIReply())
+	}))
+	defer server.Close()
+	t.Setenv("ANTHROPIC_BASE_URL", server.URL)
+	for model, want := range map[string]any{"claude-opus-5-6": "default", "claude-sonnet-5-6": "default", "claude-haiku-5-5": nil, "claude-opus-4-8": nil} {
+		if _, e := callModel(map[string]any{"model": model}, true); e != nil || fallbacks[model] != want {
+			t.Errorf("%s fell back to %v, want %v (%v)", model, fallbacks[model], want, e)
+		}
+	}
+	// Reading from the cache costs less than plain input, and writing to it costs more.
+	for model, v := range asMap(aiPrompts["PRICES"]) {
+		if p := asSlice(v); len(p) != 4 || asFloat(p[2]) >= asFloat(p[0]) || asFloat(p[0]) >= asFloat(p[3]) || asFloat(p[3]) >= asFloat(p[1]) {
+			t.Errorf("%s: input %v, output %v, cache read %v, cache write %v", model, p[0], p[1], p[2], p[3])
+		}
+	}
+	for _, c := range []struct{ model, effort, want string }{
+		{"claude-haiku-5-5", "low", "disabled"}, {"claude-sonnet-5", "high", "disabled"}, {"claude-sonnet-5-5", "low", "between_tools"},
+		{"claude-sonnet-5-5", "max", ""}, {"claude-opus-5-6", "low", ""}, {"claude-opus-4-8", "low", ""},
+	} {
+		if got := thinkingOff(&Args{AIModel: c.model, AIEffort: c.effort, AIThinking: "off"}); got != c.want {
+			t.Errorf("--ai-thinking off, %s at %s: %q, want %q", c.model, c.effort, got, c.want)
+		}
+	}
+	estimate := func(model, thinking string) string {
+		var out bytes.Buffer
+		a := &Args{Log: &out, AIModel: model, AIEffort: "low", AIThinking: thinking}
+		jobs := []*AIJob{{File: &FileDiff{}, Prompt: strings.Repeat("x", 32000), Index: map[int]*Line{1: {}}}}
+		printAIEstimate(estimateAI(jobs, 3200, a), a, 0, nil)
+		return out.String()
+	}
+	for _, c := range []struct{ model, thinking, want string }{
+		{"claude-opus-5-5", "auto", "claude-opus-5-5      $    0.07 $   0.04  <- --ai-model\n  claude-fable-5-2 "},
+		{"claude-sonnet-5-6", "auto", "claude-sonnet-5-6    $    0.03 $   0.02  <- --ai-model\n  claude-fable-5-2 "},
+		{"claude-next-1", "auto", "claude-next-1           price not known  <- --ai-model\n"},
+		{"claude-opus-5-6", "off", "--ai-thinking off changes nothing: claude-opus-5-6 always thinks at this effort\n"},
+	} {
+		if got := estimate(c.model, c.thinking); !strings.Contains(got, c.want) || strings.Count(got, c.model+" ") > 2 {
+			t.Errorf("%s:\n%s", c.model, got)
+		}
+	}
+}
+func TestAIWithoutAKnownPrice(t *testing.T) {
+	isolatedAI(t)
+	s, files, a := aiFixture(t, "--ai", "--ai-model", "claude-next-1")
+	if _, e := ScoreWithAI(s, files, a); e == nil || !strings.Contains(e.Error(), "price of claude-next-1 isn't known") {
+		t.Fatalf("--ai-max-cost can't hold a model without a price: %v", e)
+	}
+	a.Yes = true
+	if _, e := ScoreWithAI(s, files, a); e == nil || !strings.Contains(e.Error(), "ANTHROPIC_API_KEY") {
+		t.Fatalf("--yes goes ahead: %v", e)
+	}
+	var out bytes.Buffer
+	counted := 12
+	printAIEstimate(aiEstimate{Requests: 500}, &Args{Log: &out}, 0, &counted)
+	if !strings.Contains(out.String(), "12 input tokens counted by the API, for the first 400 requests") {
+		t.Fatal(out.String())
 	}
 }

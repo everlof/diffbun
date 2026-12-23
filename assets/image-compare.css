@@ -10,6 +10,10 @@
 .ic-title { font-weight: 600; color: var(--fg2); }
 .ic-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .image-compare .seg button, .image-compare .btn { padding: 0 8px; }
+@media (max-width: 600px) {
+  .image-compare .ic-modes button { padding: 0 6px; }
+  .ic-word { position: absolute; clip-path: inset(50%); }
+}
 .image-compare .ic-icon, .ic-dialog-head .ic-icon { width: var(--ctl); padding: 0; }
 .ic-zoom button { min-width: 26px; }
 .ic-zoom .ic-zoom-level { min-width: 50px; font-variant-numeric: tabular-nums; }
@@ -28,7 +32,7 @@
 .image-compare[data-layout="sideBySide"] .ic-captions { display: grid; gap: 0; text-align: center; }
 .image-compare[data-layout="difference"] .ic-captions { justify-content: center; }
 .ic-captions .ic-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 400; color: var(--fg3); }
-.ic-stage { position: relative; max-width: 100%; transition: opacity 0.15s; }
+.ic-stage { position: relative; max-width: 100%; transition: opacity var(--quick); }
 .image-compare.ic-busy .ic-stage { opacity: 0.45; }
 .ic-paper { position: absolute; top: 0; height: 100%; border-radius: 3px; box-shadow: 0 0 0 1px var(--line); background: repeating-conic-gradient(var(--bg3) 0 25%, var(--bg) 0 50%) 0 0 / 16px 16px; }
 .ic-paper[data-background="white"], .ic-paper[data-background="paper"] { background: #fff; }
@@ -38,11 +42,7 @@
 .ic-canvas.panning { cursor: grabbing !important; }
 
 /* The slider is a thumb wider than the canvas, so the thumb sits right under the divider. */
-.ic-range { display: block; height: 18px; margin: 6px 0 0; padding: 0; background: none; cursor: pointer; -webkit-appearance: none; appearance: none; }
-.ic-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--line); }
-.ic-range::-moz-range-track { height: 4px; border-radius: 2px; background: var(--line); }
-.ic-range::-webkit-slider-thumb { box-sizing: border-box; width: 14px; height: 14px; margin-top: -5px; border: 2px solid var(--bg); border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1px var(--accent); -webkit-appearance: none; appearance: none; }
-.ic-range::-moz-range-thumb { box-sizing: border-box; width: 14px; height: 14px; border: 2px solid var(--bg); border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+input.ic-range { display: block; margin: 6px 0 0; }
 
 .ic-meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 16px; margin-top: 8px; color: var(--fg3); font-variant-numeric: tabular-nums; }
 .ic-meta > :empty { display: none; }

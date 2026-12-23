@@ -166,7 +166,7 @@ func excess(tool, name string, x usage, old bool, y usage, now bool) (Finding, b
 	if b <= 0 {
 		value = x
 	}
-	issue := Issue{Tool: tool, ID: Identity([]string{tool, name}), Severity: 2, Text: fmt.Sprintf("%s · %d / %d B · %d B over", name, value.used, value.capacity, value.used-value.capacity)}
+	issue := Issue{Tool: tool, ID: Identity([]string{tool, name}), Severity: 2, Text: fmt.Sprintf("%s · %s / %s B · %s B over", name, Digits(value.used), Digits(value.capacity), Digits(value.used-value.capacity))}
 	return Finding{Issue: issue, Status: status, BaselineOnly: b <= 0}, true
 }
 

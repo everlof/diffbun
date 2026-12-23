@@ -41,8 +41,20 @@ It works on branches, commits, patches and uncommitted changes too.
 
 ## Quick start
 
-You need macOS, [Go](https://go.dev/dl/) 1.25 or newer, Git, and [GitHub's `gh`](https://cli.github.com), signed in
-with `gh auth login`.
+Give this to Claude Code, Codex or another agent that runs on your Mac:
+
+```
+Help me get started with diffbun. Read https://github.com/everlof/diffbun/blob/main/AGENTS.md first,
+then set it up with me, open one of my pull requests in it and show me what to read first.
+```
+
+It guides you from there. It asks before it installs anything, opens one of your pull requests with you, and stays to
+answer your questions.
+
+### In a terminal
+
+Without an agent, you need macOS, [Go](https://go.dev/dl/) 1.25 or newer, Git, and
+[GitHub's `gh`](https://cli.github.com), signed in with `gh auth login`.
 
 ```sh
 git clone --depth 1 https://github.com/everlof/diffbun ~/.diffbun
@@ -61,23 +73,15 @@ project's first name. With `~/.local/bin` in your `PATH`:
 | `review-lens --worktree` | what isn't committed yet |
 | `review-lens prs` | the pull requests that wait for you |
 
-A pull request is read best with a clone of its repository on your computer: then the page has the code around each
-change. [The guide](docs/guide.md) has the rest.
-
-### With your agent
-
-Paste this to Claude Code, Codex or another agent on your computer, with a pull request of your own:
-
-```
-Install diffbun from https://github.com/everlof/diffbun unless it's already here.
-Its AGENTS.md says how. Then open https://github.com/vitejs/vite/pull/21767 with it,
-show me the changes that matter most, and stay in its chat to answer my questions.
-```
+A pull request is read best with a clone of its repository on your computer: then the page can also analyse the change,
+and run code before and after it. [The guide](docs/guide.md) has the rest.
 
 ### The browser extension
 
 With it, the pull requests you click on GitHub open in diffbun instead of GitHub's own page, and **Back** takes you to
 the list again. It reads GitHub through your `gh`, so private repositories work too.
+
+Your agent can set it up with you. By hand:
 
 1. After the quick start, install the small server it needs. It runs on your computer and starts at login:
 

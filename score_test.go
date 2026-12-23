@@ -106,15 +106,51 @@ func TestMovedAndWhitespaceScores(t *testing.T) {
 	}
 }
 
-func TestPermissionAccessScores(t *testing.T) {
-	score := func(path, text string) (int, []int) {
-		line := &Line{T: 1, Text: text}
-		f := &FileDiff{Path: path, Hunks: []*Hunk{{Lines: []*Line{line}}}}
-		f.Lang, f.Ext = LangOf(f.Path)
-		f.Kind = KindOf(f.Path, f.Lang, f.Ext)
-		ScoreHeuristics([]*FileDiff{f})
-		return *line.H, line.Reasons
+func scoreLine(path, text string) (int, []int) {
+	line := &Line{T: 1, Text: text}
+	f := &FileDiff{Path: path, Hunks: []*Hunk{{Lines: []*Line{line}}}}
+	f.Lang, f.Ext = LangOf(f.Path)
+	f.Kind = KindOf(f.Path, f.Lang, f.Ext)
+	ScoreHeuristics([]*FileDiff{f})
+	return *line.H, line.Reasons
+}
+
+func TestCommentsAndImportsAreTold(t *testing.T) {
+	const comment, imported = 17, 18
+	for _, tc := range []struct {
+		path, text string
+		reason     int // 0 for code
+	}{
+		{"src/store.go", "*p = compute(input)", 0},
+		{"src/store.go", "**p = next", 0},
+		{"src/lib.rs", "*count += 1;", 0},
+		{"src/tree.ts", "*[Symbol.iterator]() {", 0},
+		{"src/Repo.kt", "* looks it up", comment},
+		{"src/Repo.kt", "*/", comment},
+		{"src/View.tsx", "{/* The header */}", comment},
+		{"src/View.tsx", "{/* The name */ user.name}", 0},
+		{"src/Cart.vue", "// Adds up the rows", comment},
+		{"src/Store.cs", "using System.Text;", imported},
+		{"src/Store.cs", "using Json = System.Text.Json;", imported},
+		{"src/Store.cs", "using var stream = File.OpenRead(path);", 0},
+		{"src/Store.cs", "using (var stream = Open(path))", 0},
+		{"src/Cart.php", "use App\\Models\\Cart;", imported},
+		{"src/Cart.php", "use function App\\total;", imported},
+		{"src/lib.rs", "use crate::cart::*;", imported},
+		{"src/lib.rs", "use std::io::Result as IoResult;", imported},
+		{"src/theme.scss", "@use 'colors';", imported},
+		{"lib/cart.rb", "require_relative 'item'", imported},
+		{"src/read.js", "const { readFile } = require('fs')", imported},
+	} {
+		score, reasons := scoreLine(tc.path, tc.text)
+		if tc.reason == 0 && (slices.Contains(reasons, comment) || slices.Contains(reasons, imported)) || tc.reason != 0 && !reflect.DeepEqual(reasons, []int{tc.reason}) {
+			t.Errorf("%s %q scored %d %v, want reason %d", tc.path, tc.text, score, reasons, tc.reason)
+		}
 	}
+}
+
+func TestPermissionAccessScores(t *testing.T) {
+	score := scoreLine
 	// Asking for or checking a permission counts for more than naming one.
 	mention, _ := score("src/Camera.kt", "helper: PermissionHelper,")
 	for _, text := range []string{

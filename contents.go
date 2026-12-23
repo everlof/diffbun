@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -21,7 +22,10 @@ func GitDiff(s *Source, context int, a *Args) (string, error) {
 	if s.Repo == nil {
 		return "", fmt.Errorf("git source has no repository")
 	}
-	args := []string{"diff", "--no-color", "--no-ext-diff", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", fmt.Sprintf("-U%d", context)}
+	// The reader's git settings can hand a diff to other programs, convert the text it shows or write a submodule's as
+	// prose. None of that is the change, and its lines aren't the files'.
+	flags := []string{"--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", fmt.Sprintf("-U%d", context)}
+	args := append([]string{"diff"}, flags...)
 	if a.NoRenames {
 		args = append(args, "--no-renames")
 	} else {
@@ -38,27 +42,69 @@ func GitDiff(s *Source, context int, a *Args) (string, error) {
 	if len(s.Untracked) == 0 {
 		return decodeBytes(raw), nil
 	}
-	patches := make([]*string, len(s.Untracked))
+	patches := make([]string, len(s.Untracked))
 	runFileJobs(len(s.Untracked), func(i int) {
-		path := s.Untracked[i]
-		info, err := os.Stat(filepath.Join(s.Repo.Root, path))
-		if err != nil || info.Size() > 1500000 {
-			return
-		}
-		patch := decodeBytes(s.Repo.GitUnchecked("diff", "--no-index", "--no-color", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", fmt.Sprintf("-U%d", context), "--", "/dev/null", path))
-		patches[i] = &patch
+		patches[i] = untrackedPatch(s.Repo, s.Untracked[i], flags)
 	})
 	var text strings.Builder
 	text.Grow(len(raw))
 	text.WriteString(decodeBytes(raw))
 	for _, patch := range patches {
-		if patch == nil {
+		if patch == "" {
 			continue
 		}
 		text.WriteByte('\n')
-		text.WriteString(*patch)
+		text.WriteString(patch)
 	}
 	return text.String(), nil
+}
+
+// untrackedPatch adds an untracked file, as git's patch would once the file is staged. Git can't compare every one
+// with nothing: it follows a link to a folder, and stops at a file it may not read. Those, and a very big file, are
+// still part of the change, so they're listed without their text, and the page says why there's none.
+func untrackedPatch(repo *Repo, path string, flags []string) string {
+	info, err := os.Lstat(filepath.Join(repo.Root, path))
+	if err != nil || info.IsDir() {
+		// Gone since git listed it, or a repository of its own.
+		return ""
+	}
+	old, new := quotePath("a/"+path), quotePath("b/"+path)
+	header := "diff --git " + old + " " + new + "\nnew file mode "
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(filepath.Join(repo.Root, path))
+		if err == nil && !strings.Contains(target, "\n") {
+			return header + "120000\n--- /dev/null\n+++ " + new + "\n@@ -0,0 +1 @@\n+" + target + "\n\\ No newline at end of file\n"
+		}
+	} else if info.Size() <= 1500000 {
+		args := append(append([]string{"diff", "--no-index"}, flags...), "--", "/dev/null", path)
+		if patch := decodeBytes(repo.GitUnchecked(args...)); patch != "" {
+			return patch
+		}
+	}
+	return header + "100644\nBinary files /dev/null and " + new + " differ\n"
+}
+
+// quotePath writes a path as git does in a patch: one with a quote, a backslash or a control character in quotes.
+func quotePath(path string) string {
+	var out strings.Builder
+	quoted := false
+	for i := 0; i < len(path); i++ {
+		switch c := path[i]; {
+		case c == '"' || c == '\\':
+			out.WriteByte('\\')
+			out.WriteByte(c)
+			quoted = true
+		case c < ' ' || c == 0x7f:
+			fmt.Fprintf(&out, "\\%03o", c)
+			quoted = true
+		default:
+			out.WriteByte(c)
+		}
+	}
+	if !quoted {
+		return path
+	}
+	return `"` + out.String() + `"`
 }
 
 func runFileJobs(count int, work func(int)) {
@@ -140,6 +186,9 @@ func loadFiles(s *Source, a *Args, deferAttribution bool, onIndexed func([]*File
 	}
 	indexDone := a.measure.timer("file_index")
 	for _, f := range files {
+		if why := s.LeftOut[f.Path]; why != "" {
+			previewIssue(f, "lines", why)
+		}
 		f.Lang, f.Ext = LangOf(f.Path)
 		// MessagePack is binary even where git finds no zero byte and diffs it as text, which says nothing: its
 		// preview shows its values and its bytes.
@@ -283,7 +332,7 @@ func newFileFilter(a *Args) fileFilter {
 		f.modules[i] = strings.TrimLeft(module, ":")
 	}
 	for i, folder := range f.folders {
-		f.folders[i] = strings.Trim(folder, "/") + "/"
+		f.folders[i] = path.Clean(strings.Trim(folder, "/"))
 	}
 	for _, pattern := range a.Include {
 		f.include = append(f.include, compileGlob(pattern))
@@ -310,7 +359,7 @@ func (filter fileFilter) keep(f *FileDiff) bool {
 	if len(filter.folders) > 0 {
 		match := false
 		for _, folder := range filter.folders {
-			match = match || strings.HasPrefix(f.Path, folder)
+			match = match || folder == "." || f.Path == folder || strings.HasPrefix(f.Path, folder+"/")
 		}
 		if !match {
 			return false
@@ -345,28 +394,35 @@ func stringIn(s string, items []string) bool {
 func wildcardRE(pattern string) *regexp.Regexp {
 	var b strings.Builder
 	b.WriteString("(?s)^")
-	for i := 0; i < len(pattern); i++ {
-		switch pattern[i] {
+	chars := []rune(pattern)
+	for i := 0; i < len(chars); i++ {
+		switch chars[i] {
 		case '*':
+			// "**/" is any number of folders, none included.
+			if i+2 < len(chars) && chars[i+1] == '*' && chars[i+2] == '/' && (i == 0 || chars[i-1] == '/') {
+				b.WriteString("(?:.*/)?")
+				i += 2
+				continue
+			}
 			b.WriteString(".*")
 		case '?':
 			b.WriteByte('.')
 		case '[':
 			j := i + 1
-			if j < len(pattern) && (pattern[j] == '!' || pattern[j] == '^') {
+			if j < len(chars) && (chars[j] == '!' || chars[j] == '^') {
 				j++
 			}
-			if j < len(pattern) && pattern[j] == ']' {
+			if j < len(chars) && chars[j] == ']' {
 				j++
 			}
-			for j < len(pattern) && pattern[j] != ']' {
+			for j < len(chars) && chars[j] != ']' {
 				j++
 			}
-			if j == len(pattern) {
+			if j == len(chars) {
 				b.WriteString(`\[`)
 				continue
 			}
-			contents := pattern[i+1 : j]
+			contents := string(chars[i+1 : j])
 			if strings.HasPrefix(contents, "!") {
 				contents = "^" + contents[1:]
 			} else if strings.HasPrefix(contents, "^") {
@@ -377,7 +433,7 @@ func wildcardRE(pattern string) *regexp.Regexp {
 			b.WriteByte(']')
 			i = j
 		default:
-			b.WriteString(regexp.QuoteMeta(string(pattern[i])))
+			b.WriteString(regexp.QuoteMeta(string(chars[i])))
 		}
 	}
 	b.WriteByte('$')
@@ -400,7 +456,7 @@ func compileGlob(pattern string) pathGlob {
 	if !strings.Contains(pattern, "/") {
 		return pathGlob{pattern: wildcardRE(pattern)}
 	}
-	pattern = strings.TrimLeft(pattern, "/")
+	pattern = strings.TrimLeft(strings.TrimPrefix(pattern, "./"), "/")
 	return pathGlob{pattern: wildcardRE(pattern), descendant: wildcardRE(pattern + "/*")}
 }
 
@@ -473,6 +529,14 @@ func (b *Blobs) object(rev *string, path string) string {
 	return revision + ":" + path
 }
 
+// issue says why a version that was asked for isn't there.
+func (b *Blobs) issue(r blobRequest) string {
+	if r.rev == nil && b.Source.HeadMode == "worktree" {
+		return b.issues["worktree:"+r.path]
+	}
+	return b.issues[b.object(r.rev, r.path)]
+}
+
 func (b *Blobs) start() bool {
 	if b.Source.Repo == nil || b.broken {
 		return false
@@ -515,10 +579,19 @@ func (b *Blobs) Read(rev *string, path string) []byte {
 	}
 	if rev == nil && b.Source.HeadMode == "worktree" {
 		name := filepath.Join(b.Source.Repo.Root, path)
-		info, err := os.Stat(name)
+		info, err := os.Lstat(name)
 		if err != nil {
 			b.issues["worktree:"+path] = "Source contents could not be loaded."
 			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			// Git's version of a link is the path it names, not what is there, which can be outside the repository.
+			target, err := os.Readlink(name)
+			if err != nil {
+				b.issues["worktree:"+path] = "Source contents could not be loaded."
+				return nil
+			}
+			return []byte(target)
 		}
 		if info.Size() > 2000000 {
 			b.issues["worktree:"+path] = "The source exceeds the 2 MB content read limit."
@@ -599,7 +672,8 @@ func (b *Blobs) readResponse() []byte {
 		return nil
 	}
 	parts := strings.Fields(header)
-	if len(parts) != 3 {
+	if len(parts) != 3 || !isObjectID(parts[0]) {
+		// "main:my notes.txt missing" has three words too.
 		return nil
 	}
 	size, err := strconv.ParseInt(parts[2], 10, 64)
@@ -646,6 +720,24 @@ func (b *Blobs) Close() {
 func DataURI(data []byte, mime string) string {
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
 }
+
+// oldPath is what the file was called before the change.
+func oldPath(f *FileDiff) string {
+	if f.OldPath != "" {
+		return f.OldPath
+	}
+	return f.Path
+}
+
+// wantedVersions says which versions of a file the page needs whole: both for its preview and for what a C file
+// defines, and the new one for the lines around its changes.
+func wantedVersions(f *FileDiff, previews, contents, c bool) (old, new bool) {
+	whole := previews && (previewMIME(f.Ext) != "" || diagramKind(f.Ext) != "" || formattedKind(f) != "") || c && cReviewFile(f)
+	old = whole && f.Status != "A"
+	new = whole && f.Status != "D" || contents && !f.Binary && f.Status != "A" && f.Status != "D" && len(f.Hunks) > 0
+	return old, new
+}
+
 func LoadContents(s *Source, files []*FileDiff, a *Args) {
 	loadContents(s, files, a, nil)
 }
@@ -657,16 +749,25 @@ func loadContents(s *Source, files []*FileDiff, a *Args, headBlobs map[string]st
 // Capture immutable buffers once. Progressive pages publish their scored
 // diff before parsing C, then receive the facts with the history update.
 func captureContents(s *Source, files []*FileDiff, a *Args, headBlobs map[string]string, deferred *[]func()) {
-	if s.Repo == nil || s.HeadMode == "patch" {
+	var blobs interface {
+		readMany([]blobRequest) [][]byte
+		issue(blobRequest) string
+		Close()
+	}
+	if canReadGitHubFiles(s, a) {
+		blobs = readGitHubFiles(s, files, a)
+	} else if s.Repo == nil || s.HeadMode == "patch" {
 		markUnavailablePreviews(files, "Source contents are unavailable in a patch-only report.")
 		return
+	} else {
+		git := NewBlobs(s)
+		git.headBlobs = headBlobs
+		blobs = git
 	}
+	defer blobs.Close()
 	budget := int64(a.EmbedLimit * 1000000)
 	previewBudget := 10000000
 	cBudget := 4 << 20
-	blobs := NewBlobs(s)
-	blobs.headBlobs = headBlobs
-	defer blobs.Close()
 	type contentFile struct {
 		file    *FileDiff
 		changed int
@@ -696,18 +797,12 @@ func captureContents(s *Source, files []*FileDiff, a *Args, headBlobs map[string
 		for i, item := range batch {
 			f := item.file
 			positions[i] = contentRequest{-1, -1}
-			preview := (previewMIME(f.Ext) != "" || diagramKind(f.Ext) != "" || formattedKind(f) != "") && previewBudget > 0
-			cPreview := cReviewFile(f) && cBudget > 0
-			if (preview || cPreview) && f.Status != "A" && s.Base != "" {
-				path := f.OldPath
-				if path == "" {
-					path = f.Path
-				}
+			before, after := wantedVersions(f, previewBudget > 0, budget > 0, cBudget > 0)
+			if before && (s.Base != "" || s.HeadMode == "patch") {
 				positions[i].old = len(requests)
-				requests = append(requests, blobRequest{&s.Base, path})
+				requests = append(requests, blobRequest{&s.Base, oldPath(f)})
 			}
-			content := !f.Binary && f.Status != "A" && f.Status != "D" && len(f.Hunks) > 0 && budget > 0
-			if ((preview || cPreview) && f.Status != "D") || content {
+			if after {
 				positions[i].new = len(requests)
 				requests = append(requests, blobRequest{nil, f.Path})
 			}
@@ -726,12 +821,7 @@ func captureContents(s *Source, files []*FileDiff, a *Args, headBlobs map[string
 				if position < 0 {
 					continue
 				}
-				request := requests[position]
-				key := blobs.object(request.rev, request.path)
-				if request.rev == nil && s.HeadMode == "worktree" {
-					key = "worktree:" + request.path
-				}
-				if reason := blobs.issues[key]; reason != "" {
+				if reason := blobs.issue(requests[position]); reason != "" {
 					previewIssue(f, side, reason)
 				}
 			}
@@ -825,7 +915,8 @@ func loadAttributionHistory(s *Source) (*attributionHistory, error) {
 			history.merges = append(history.merges, header[0])
 		}
 		if k, ok := index[header[0]]; ok {
-			for _, path := range lines[1:] {
+			for _, name := range lines[1:] {
+				path := unquotePath(name)
 				history.paths[path] = append(history.paths[path], k)
 			}
 		}
@@ -1046,12 +1137,18 @@ func attributeCommits(s *Source, files []*FileDiff, history *attributionHistory,
 		}
 		// Incremental blame emits one range per contiguous group, without file text.
 		// Match only added lines; a large unchanged file need not become a line map.
-		args := []string{"blame", "--incremental"}
+		// The commits blame.ignoreRevsFile names wrote their lines too, when they're part of this change.
+		args := []string{"blame", "--ignore-revs-file=", "--incremental"}
 		args = append(args, blameRanges(added)...)
 		args = append(args, s.Base+".."+s.Head, "--", f.Path)
 		gitDone := measure.timer("blame_git_sum")
 		measure.count("blame_calls")
 		raw, err := s.Repo.Git(args...)
+		if err != nil {
+			// Set for every repository, that file is missing in most of them. It ends blame there, and no option leaves
+			// it out.
+			raw, err = RunProcess(append([]string{"env", "GIT_CONFIG_GLOBAL=" + os.DevNull}, s.Repo.command(args)...), "", true, 0)
+		}
 		gitDone()
 		if err != nil {
 			return

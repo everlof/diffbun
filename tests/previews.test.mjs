@@ -7,8 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { deflateSync } from 'node:zlib';
-import { chromium } from 'playwright';
-import { assertCardGeometry, newPage, runLens, testEnvironment } from './helpers.mjs';
+import { assertCardGeometry, crowded, launchBrowser, newPage, NO_BROWSER, runLens, testEnvironment } from './helpers.mjs';
 
 const exec = promisify(execFile);
 let browser, unavailable, folder, report;
@@ -38,13 +37,8 @@ function arrowPDF(color, pages = 1) {
 }
 
 before(async () => {
-  try {
-    browser = await chromium.launch({ channel: 'chrome', headless: true });
-  } catch (error) {
-    if (!/Chromium distribution 'chrome' is not found|Executable doesn't exist/.test(error.message)) throw error;
-    unavailable = 'Browser checks require installed Google Chrome.';
-    return;
-  }
+  browser = await launchBrowser();
+  if (!browser) { unavailable = NO_BROWSER; return; }
   folder = await mkdtemp(path.join(os.tmpdir(), 'review-lens-previews-'));
   const repo = path.join(folder, 'repo');
   await mkdir(repo);
@@ -58,6 +52,16 @@ before(async () => {
   await writeFile(path.join(repo, 'alpha.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="red" opacity="0.5"/></svg>\n');
   await writeFile(path.join(repo, 'resize.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="red"/></svg>\n');
   await writeFile(path.join(repo, 'removed.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="red"/></svg>\n');
+  await writeFile(path.join(repo, 'moved.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="32" height="64" fill="red"/></svg>\n');
+  // The same pixels, then with one more column of them.
+  const tab = await browser.newPage();
+  const [narrow, wide] = await tab.evaluate(() => [30, 31].map(width => {
+    const canvas = Object.assign(document.createElement('canvas'), { width, height: 20 }), context = canvas.getContext('2d');
+    for (let x = 0; x < width; x++) for (let y = 0; y < 20; y++) { context.fillStyle = (x * 7 + y * 5) % 3 ? '#222' : '#eee'; context.fillRect(x, y, 1, 1); }
+    return canvas.toDataURL('image/png').split(',')[1];
+  }));
+  await tab.close();
+  await writeFile(path.join(repo, 'wider.png'), Buffer.from(narrow, 'base64'));
   await git('add', '-A');
   await git('-c', 'user.name=Preview Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Base assets');
   await writeFile(path.join(repo, pdfPath), afterPDF);
@@ -67,6 +71,9 @@ before(async () => {
   await writeFile(path.join(repo, 'design.md'), '# Design\n\n```mermaid\nsequenceDiagram\n  Client->>API: Send\n  API-->>Client: Done\n```\n');
   await writeFile(path.join(repo, 'alpha.svg'), '<!-- source changed, identical pixels -->\n<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="red" opacity="0.5"/></svg>\n');
   await writeFile(path.join(repo, 'resize.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" fill="blue"/></svg>\n');
+  await writeFile(path.join(repo, 'moved.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect x="32" width="32" height="64" fill="blue"/></svg>\n');
+  await writeFile(path.join(repo, 'wider.png'), Buffer.from(wide, 'base64'));
+  await writeFile(path.join(repo, 'journey.mmd'), 'journey\n title My day\n section Work\n  Make tea: 5: Me\n section Evening\n  Read: 4: Me\n');
   await writeFile(path.join(repo, 'broken.mermaid'), 'flowchart ?? invalid diagram');
   await writeFile(path.join(repo, 'added.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="blue"/></svg>\n');
   await rm(path.join(repo, 'removed.svg'));
@@ -158,9 +165,11 @@ test('all comparison modes preserve pixels, scrub position and expanded state', 
   if (unavailable) return t.skip(unavailable);
   const page = await newPage(browser, report, t);
   let card = await preview(page, 'icon.svg');
+  assert.deepEqual(await crowded(page, '.image-compare', [390, 320]), []);
+  card = await preview(page, 'icon.svg');
   assert.deepEqual((await pixel(card, 0.25, 0.5)).slice(0, 3), [255, 0, 0]);
   assert.deepEqual((await pixel(card, 0.75, 0.5)).slice(0, 3), [0, 0, 255]);
-  await card.getByRole('button', { name: 'Wipe ↕' }).click();
+  await card.getByRole('button', { name: 'Wipe down' }).click();
   assert.deepEqual((await pixel(card, 0.5, 0.25)).slice(0, 3), [255, 0, 0]);
   assert.deepEqual((await pixel(card, 0.5, 0.75)).slice(0, 3), [0, 0, 255]);
   await card.getByRole('button', { name: 'Fade' }).click();
@@ -173,7 +182,7 @@ test('all comparison modes preserve pixels, scrub position and expanded state', 
   assert.deepEqual((await pixel(card, 0.75, 0.5)).slice(0, 3), [0, 0, 255]);
   await card.getByRole('button', { name: 'Expand image comparison' }).click();
   const expanded = page.getByRole('dialog');
-  await expanded.getByRole('button', { name: 'Wipe ↔' }).click();
+  await expanded.getByRole('button', { name: 'Wipe across' }).click();
   await expanded.locator('canvas').focus(); await page.keyboard.press('ArrowRight');
   assert.equal(await expanded.getByLabel('Comparison position').inputValue(), '5');
   await page.keyboard.press('Escape');
@@ -185,13 +194,49 @@ test('all comparison modes preserve pixels, scrub position and expanded state', 
   assert.equal(await card.getByLabel('Comparison position').inputValue(), '5');
 });
 
+test('Fade ends on After alone, also where it is clear', { timeout: 30_000 }, async t => {
+  if (unavailable) return t.skip(unavailable);
+  const page = await newPage(browser, report, t);
+  const card = await preview(page, 'moved.svg');
+  await card.getByRole('button', { name: 'Fade' }).click();
+  await card.locator('canvas').focus(); await page.keyboard.press('End');
+  assert.equal((await pixel(card, 0.25, 0.5))[3], 0, 'nothing of Before is left');
+  assert.deepEqual(await pixel(card, 0.75, 0.5), [0, 0, 255, 255]);
+  await page.keyboard.press('Home');
+  assert.deepEqual(await pixel(card, 0.25, 0.5), [255, 0, 0, 255]);
+  assert.equal((await pixel(card, 0.75, 0.5))[3], 0);
+});
+
+test('an image one pixel wider differs in the new column and nowhere else', { timeout: 30_000 }, async t => {
+  if (unavailable) return t.skip(unavailable);
+  const page = await newPage(browser, report, t);
+  const card = await preview(page, 'wider.png');
+  assert.equal(await card.locator('.ic-dimensions').textContent(), '30 × 20 → 31 × 20 px');
+  await card.getByRole('button', { name: 'Difference' }).click();
+  assert.match(await card.locator('.ic-stats').textContent(), /^3\.2% of pixels changed/);
+});
+
+test('an expanded comparison closes on a click beside it, not on text selected past its edge', { timeout: 30_000 }, async t => {
+  if (unavailable) return t.skip(unavailable);
+  const page = await newPage(browser, report, t);
+  const card = await preview(page, 'icon.svg');
+  await card.getByRole('button', { name: 'Expand image comparison' }).click();
+  const dialog = page.getByRole('dialog'), box = await dialog.boundingBox(), path = await dialog.locator('.ic-dialog-path').boundingBox();
+  const y = path.y + path.height / 2;
+  await page.mouse.move(path.x + 30, y); await page.mouse.down();
+  await page.mouse.move(box.x - 10, y, { steps: 4 }); await page.mouse.up();
+  assert.equal(await dialog.count(), 1);
+  await page.mouse.click(box.x - 10, y);
+  assert.equal(await dialog.count(), 0);
+});
+
 test('zoomed comparisons pan by dragging, the divider still drags, and choices carry over', { timeout: 30_000 }, async t => {
   if (unavailable) return t.skip(unavailable);
   const page = await newPage(browser, report, t);
   let card = await preview(page, 'resize.svg');
   await card.locator('.ic-show-difference').click();
   assert.equal(await card.getByRole('button', { name: 'Difference' }).getAttribute('aria-pressed'), 'true', 'the change count opens Difference');
-  await card.getByRole('button', { name: 'Wipe ↔' }).click();
+  await card.getByRole('button', { name: 'Wipe across' }).click();
   for (let i = 0; i < 4; i++) await card.getByRole('button', { name: 'Zoom in' }).click();
   assert.equal(await card.locator('.ic-zoom-level').textContent(), '1600%');
   assert.equal(await card.locator('.ic-hint').textContent(), 'Drag to pan');
@@ -240,6 +285,14 @@ test('DOT, Mermaid and Markdown diagrams render offline; invalid source stays re
     await card.getByRole('button', { name: 'Difference' }).click();
     assert.ok(await card.locator('canvas').isVisible());
   }
+  // A journey names each section in its band, in a colour that shows there.
+  const journey = await preview(page, 'journey.mmd');
+  assert.ok(await journey.locator('canvas').evaluate(canvas => {
+    const { width, height } = canvas, { data } = canvas.getContext('2d').getImageData(width * 0.24, height * 0.155, width * 0.16, height * 0.06);
+    let dark = 0;
+    for (let i = 0; i < data.length; i += 4) if (data[i + 3] > 200 && data[i] + data[i + 1] + data[i + 2] < 400) dark++;
+    return dark;
+  }) > 0, 'the section name shows');
   const broken = await preview(page, 'broken.mermaid');
   assert.match(await broken.locator('.ic-status').textContent(), /After:/);
   assert.match(await broken.locator('.fi').textContent(), /invalid diagram/);

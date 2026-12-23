@@ -107,8 +107,11 @@ const (
 type ThreadStore struct {
 	mu      sync.Mutex
 	file    string
+	saved   []byte // the file as this store last read or wrote it
 	threads []*Thread
 	next    int
+	mark    string     // ends the names a second server of the change gives, so that no two are the same
+	sending sync.Mutex // held while a thread goes to the pages, before mu, so an older view never comes after a newer one
 	source  *Source
 	files   map[string]*FileDiff
 	author  string // the pull request's author, whose replies answer the others
@@ -150,15 +153,25 @@ func NewThreadStore(s *Source, files []*FileDiff) *ThreadStore {
 // Close stops the runs. The file is the next server's to write from now on.
 func (ts *ThreadStore) Close() {
 	ts.mu.Lock()
-	defer ts.mu.Unlock()
 	ts.file = ""
 	for _, cancel := range ts.running {
 		cancel()
+	}
+	ts.mu.Unlock()
+	// The program may end right after this, and what a run started would go on without it.
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		ts.mu.Lock()
+		n := len(ts.running)
+		ts.mu.Unlock()
+		if n == 0 {
+			return
+		}
 	}
 }
 
 func (ts *ThreadStore) load() {
 	raw, err := os.ReadFile(ts.file)
+	ts.saved = raw
 	if errors.Is(err, os.ErrNotExist) {
 		// Where the first threads were kept, before each change had a home of its own.
 		raw, err = os.ReadFile(filepath.Join(CacheDir(), "threads", ReviewID(ts.source)+".json"))
@@ -179,13 +192,34 @@ func (ts *ThreadStore) load() {
 			// A server that stopped mid-run left the run unfinished; nothing will finish it now.
 			if e.Experiment != nil {
 				for _, r := range e.Experiment.Runs {
-					if r.State == "running" {
+					if !r.finished() {
 						r.State, r.Error = "error", "the server stopped during the run"
 					}
 				}
 			}
 		}
+		if t.GitHub != nil {
+			if same := ts.findGitHubLocked(t.GitHub.ID); same != nil {
+				same.join(t) // two servers of the change each had it
+				continue
+			}
+		}
 		ts.threads = append(ts.threads, t)
+	}
+}
+
+// join adds what was said in another copy of the same GitHub thread. The comments are GitHub's, and come from there.
+func (t *Thread) join(other *Thread) {
+	for _, e := range other.Entries {
+		if e.Kind != "comment" {
+			t.Entries = append(t.Entries, e)
+		}
+	}
+	sort.SliceStable(t.Entries, func(i, j int) bool { return t.Entries[i].At < t.Entries[j].At })
+	if t.Draft == nil {
+		t.Draft = other.Draft
+	} else if other.Draft != nil && other.Draft.Body != t.Draft.Body {
+		t.Draft.Body += "\n\n" + other.Draft.Body
 	}
 }
 
@@ -200,29 +234,8 @@ func (ts *ThreadStore) saveLocked() error {
 			keep = append(keep, t)
 		}
 	}
-	raw, err := json.Marshal(storedThreads{Next: ts.next, Threads: keep})
-	if err != nil {
-		return err
-	}
-	folder := filepath.Dir(ts.file)
-	if err := os.MkdirAll(folder, 0700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(folder, ".threads-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err = tmp.Chmod(0600); err == nil {
-		_, err = tmp.Write(raw)
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), ts.file)
+	_, err := saveShared(ts.file, storedThreads{Next: ts.next, Threads: keep}, &ts.saved)
+	return err
 }
 
 // local says whether the thread holds anything review-lens has to keep, beyond what GitHub keeps.
@@ -240,23 +253,23 @@ func (t *Thread) local() bool {
 
 func (ts *ThreadStore) nextIDLocked(prefix string) string {
 	ts.next++
-	return prefix + strconv.Itoa(ts.next)
+	return prefix + strconv.Itoa(ts.next) + ts.mark
 }
 
 func now() float64 { return float64(time.Now().UnixMilli()) / 1000 }
 
 var excerptLineRE = regexp.MustCompile(`^> +\d+  (.*)$`)
 
-// reanchorLocked moves the reader's threads with their code when the change has newer commits: lines that are
-// still there, elsewhere in the file, take the thread along; lines that are gone leave it marked as moved, with the
-// code it was about. GitHub moves its own threads.
+// reanchorLocked moves the reader's threads with their code when the change has newer commits, or has no commit yet:
+// lines that are still there, elsewhere in the file, take the thread along; lines that are gone leave it marked as
+// moved, with the code it was about. GitHub moves its own threads.
 func (ts *ThreadStore) reanchorLocked() {
 	for _, t := range ts.threads {
 		if t.GitHub != nil || t.Path == "" || t.Line == 0 || t.Moved {
 			continue
 		}
 		now := ts.commitFor(t.Side)
-		if t.Commit == "" || now == "" || t.Commit == now {
+		if now != "" && t.Commit == now {
 			continue
 		}
 		var anchored []string
@@ -277,10 +290,7 @@ func (ts *ThreadStore) reanchorLocked() {
 			}
 			return true
 		}
-		first := t.Line
-		if t.Start > 0 {
-			first = t.Start
-		}
+		first := t.excerptStart()
 		found := []int{}
 		if matches(first) {
 			found = append(found, first)
@@ -365,7 +375,7 @@ func (ts *ThreadStore) status(t *Thread) *Status {
 		case "experiment":
 			if e.Experiment != nil {
 				for _, r := range e.Experiment.Runs {
-					st.Running = st.Running || r.State == "running"
+					st.Running = st.Running || !r.finished()
 				}
 				if check := ts.check(e.Experiment); check != "" {
 					st.Check = check
@@ -517,6 +527,8 @@ func (ts *ThreadStore) findLocked(id string) *Thread {
 // changed saves the store and sends the thread to the pages. It runs without the store's lock, which the hub's
 // publishing must never wait for.
 func (ts *ThreadStore) changed(t *Thread, deleted bool) {
+	ts.sending.Lock()
+	defer ts.sending.Unlock()
 	ts.mu.Lock()
 	err := ts.saveLocked()
 	view := ts.view(t)
@@ -568,7 +580,7 @@ func (a *Anchor) normalize() error {
 }
 
 // Open finds the thread at an anchor that review-lens started, or starts one. A GitHub thread at the same lines is
-// someone else's conversation, so it gets a thread of its own.
+// someone else's conversation, and a moved one is about lines that are gone, so either gets a thread of its own.
 func (ts *ThreadStore) openLocked(a Anchor) (*Thread, error) {
 	if err := a.normalize(); err != nil {
 		return nil, err
@@ -588,7 +600,7 @@ func (ts *ThreadStore) openLocked(a Anchor) (*Thread, error) {
 		a.Path = f.Path
 	}
 	for _, t := range ts.threads {
-		if t.GitHub == nil && t.Path == a.Path && (t.Side == a.Side || t.Path == "") && t.Line == a.Line && t.Start == a.Start {
+		if t.GitHub == nil && !t.Moved && t.Path == a.Path && (t.Side == a.Side || t.Path == "") && t.Line == a.Line && t.Start == a.Start {
 			return t, nil
 		}
 	}
@@ -662,8 +674,13 @@ func (ts *ThreadStore) SetAskMsg(threadID, entryID string, msg int) {
 }
 
 // Reply adds the agent's answer. Each claim says what backs it, and a claim said to be executed needs a run of this
-// thread: without one it counts as reasoned. It answers the ask named, or every ask still waiting.
+// thread that ran: without one it counts as reasoned. It answers the ask named, or every ask still waiting.
 func (ts *ThreadStore) Reply(id, about, text string, evidence []Evidence) (*Thread, []int, error) {
+	return ts.reply(id, about, text, evidence, nil)
+}
+
+// reply is Reply, but an ask whose message the agent hasn't read waits on, unless the answer names it.
+func (ts *ThreadStore) reply(id, about, text string, evidence []Evidence, unread func(msg int) bool) (*Thread, []int, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, nil, errors.New("nothing to say")
@@ -687,7 +704,7 @@ func (ts *ThreadStore) Reply(id, about, text string, evidence []Evidence) (*Thre
 		switch ev.Kind {
 		case "executed", "ran", "run":
 			ev.Kind = "executed"
-			if r := t.run(ev.Run); r == nil || r.State == "running" {
+			if r := t.run(ev.Run); r == nil || !r.ran() {
 				ev.Kind, ev.Unbacked = "reasoned", true
 			}
 		case "assumed", "mocked", "assumption":
@@ -700,7 +717,7 @@ func (ts *ThreadStore) Reply(id, about, text string, evidence []Evidence) (*Thre
 		}
 		kept = append(kept, ev)
 	}
-	answered := ts.answerAsksLocked(t, about)
+	answered := ts.answerAsksLocked(t, about, unread)
 	if about == "" && len(answered) == 1 {
 		about = answered[0].ID
 	}
@@ -718,11 +735,14 @@ func (ts *ThreadStore) Reply(id, about, text string, evidence []Evidence) (*Thre
 }
 
 // answerAsksLocked settles the ask an answer names, or, when it names none or something else, such as the comment
-// in question, every ask still waiting in the thread.
-func (ts *ThreadStore) answerAsksLocked(t *Thread, about string) []*Entry {
+// in question, every ask still waiting in the thread that the agent has read.
+func (ts *ThreadStore) answerAsksLocked(t *Thread, about string, unread func(msg int) bool) []*Entry {
 	target := t.entry(about)
 	out := []*Entry{}
 	for _, e := range t.Entries {
+		if e != target && unread != nil && unread(e.Msg) {
+			continue
+		}
 		if e.Kind == "ask" && e.Waiting && (target == nil || target.Kind != "ask" || e == target) {
 			e.Waiting = false
 			out = append(out, e)
@@ -734,38 +754,45 @@ func (ts *ThreadStore) answerAsksLocked(t *Thread, about string) []*Entry {
 // SetDraft sets what the reader will post to GitHub in the thread: a reply to a GitHub thread, or a new comment.
 // An empty body drops the draft, and a thread left with nothing in it goes.
 func (ts *ThreadStore) SetDraft(id string, a Anchor, body, by string, resolve bool) (*Thread, bool, []int, error) {
+	t, gone, msgs, _, err := ts.setDraft(id, a, body, by, resolve, nil)
+	return t, gone, msgs, err
+}
+
+// setDraft is SetDraft, but a request for a comment whose message the agent hasn't read waits on. It also gives the
+// draft that was there before.
+func (ts *ThreadStore) setDraft(id string, a Anchor, body, by string, resolve bool, unread func(msg int) bool) (_ *Thread, gone bool, msgs []int, was *Draft, _ error) {
 	body = strings.TrimRight(body, " \t\n")
 	if len([]rune(body)) > maxDraftText {
-		return nil, false, nil, fmt.Errorf("GitHub takes up to %d characters in a comment", maxDraftText)
+		return nil, false, nil, nil, fmt.Errorf("GitHub takes up to %d characters in a comment", maxDraftText)
 	}
 	ts.mu.Lock()
 	t, err := ts.threadLocked(id, a)
 	if err != nil {
 		ts.mu.Unlock()
-		return nil, false, nil, err
+		return nil, false, nil, nil, err
 	}
+	was = t.Draft
 	if strings.TrimSpace(body) == "" {
 		t.Draft = nil
 	} else {
 		t.Draft = &Draft{Body: body, By: by, At: now(), Resolve: resolve}
 	}
-	var msgs []int
 	if by == "agent" {
-		msgs = ts.answerWritesLocked(t)
+		msgs = ts.answerWritesLocked(t, unread)
 	}
-	gone := ts.dropIfEmptyLocked(t)
+	gone = ts.dropIfEmptyLocked(t)
 	v := ts.view(t)
 	ts.mu.Unlock()
 	ts.changed(t, gone)
-	return v, gone, msgs, nil
+	return v, gone, msgs, was, nil
 }
 
 // answerWritesLocked marks the reader's requests for a written comment answered once the agent drafts it, and gives
 // their messages in the chat.
-func (ts *ThreadStore) answerWritesLocked(t *Thread) []int {
+func (ts *ThreadStore) answerWritesLocked(t *Thread, unread func(msg int) bool) []int {
 	msgs := []int{}
 	for _, e := range t.Entries {
-		if e.Kind == "ask" && e.Mode == "write" && e.Waiting {
+		if e.Kind == "ask" && e.Mode == "write" && e.Waiting && (unread == nil || !unread(e.Msg)) {
 			e.Waiting = false
 			if e.Msg > 0 {
 				msgs = append(msgs, e.Msg)
@@ -911,19 +938,22 @@ func (ts *ThreadStore) fileLinesLocked(path, side string) map[int]string {
 	return lines
 }
 
+// excerptStart is the first of the thread's lines that its excerpt shows: a long range shows its end.
+func (t *Thread) excerptStart() int {
+	first := t.Line
+	if t.Start > 0 {
+		first = t.Start
+	}
+	return max(first, t.Line-200)
+}
+
 // excerptLocked numbers the thread's lines, with `around` lines either side, and marks the thread's own with ">".
 func (ts *ThreadStore) excerptLocked(t *Thread, around int) string {
 	if t.Path == "" || t.Line == 0 {
 		return ""
 	}
 	lines := ts.fileLinesLocked(t.Path, t.Side)
-	first := t.Line
-	if t.Start > 0 {
-		first = t.Start
-	}
-	if t.Line-first > 200 {
-		first = t.Line - 200
-	}
+	first := t.excerptStart()
 	width := len(strconv.Itoa(t.Line + around))
 	out := []string{}
 	for n := max(1, first-around); n <= t.Line+around; n++ {

@@ -30,6 +30,11 @@ func TestJSONSummaryPreservesPrecisionOrderAndMissingValues(t *testing.T) {
 	if !strings.Contains(f.Formatted.Note, "invalid JSON") {
 		t.Fatal("invalid JSON needs a readable fallback")
 	}
+	budget = 100000
+	loadFormattedPreview(f, []byte(`{"check":"tsc"}`), []byte("\xef\xbb\xbf{\"check\":\"tsc && eslint <src>\"}"), &budget)
+	if rows := f.Formatted.Rows; len(rows) != 1 || *rows[0].After != `"tsc && eslint <src>"` {
+		t.Fatalf("a byte order mark, or characters HTML escapes: %+v", f.Formatted)
+	}
 }
 func TestDependencySummaries(t *testing.T) {
 	for _, tc := range []struct{ path, source, pkg, version string }{

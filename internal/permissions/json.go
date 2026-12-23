@@ -329,17 +329,21 @@ func addIAM(s Snapshot, statements node, ctx policyContext) bool {
 		}
 		// Keep the failure localized to its owner and identity. The opposite
 		// revision must not turn a failed read into a removal or addition.
-		key := "anonymous:" + ctx.name
 		if sid := fields["Sid"].text(); sid != "" {
-			key = "sid:" + ctx.name + "\x00" + sid
+			s.Unknown["sid:"+ctx.name+"\x00"+sid] = true
 		} else {
-			data, _ := json.Marshal(condition(item))
-			sum := sha256.Sum256(data)
-			s.Opaque[key] = append(s.Opaque[key], hex.EncodeToString(sum[:]))
+			s.opaque(ctx.name, item)
 		}
-		s.Unknown[key] = true
 	}
 	return true
+}
+
+func (s Snapshot) opaque(owner string, item node) {
+	key := "anonymous:" + owner
+	data, _ := json.Marshal(condition(item))
+	sum := sha256.Sum256(data)
+	s.Opaque[key] = append(s.Opaque[key], hex.EncodeToString(sum[:]))
+	s.Unknown[key] = true
 }
 
 func addStatement(s Snapshot, fields object, ctx policyContext) bool {
@@ -471,6 +475,8 @@ func (c *Change) iamChange() {
 		title = b.Level + " added"
 	case b.Level == "":
 		title = a.Level + " removed"
+	case a.Level == "Allow" && b.Level == "Deny":
+		title = "Allow changed to a deny"
 	case b.Level == "Deny":
 		title = "Explicit deny changed"
 	case b.IAM.WildcardAction || b.IAM.WildcardPrincipal || b.IAM.AllResources:

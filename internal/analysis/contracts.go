@@ -47,15 +47,36 @@ func goContract(out Facts, fn *ast.FuncDecl, sym *Symbol, line func(token.Pos) i
 }
 
 func goGuard(out Facts, x *ast.IfStmt, line int) {
-	if x.Else != nil || len(x.Body.List) == 0 {
-		return
-	}
-	if _, ok := x.Body.List[len(x.Body.List)-1].(*ast.ReturnStmt); !ok {
+	if len(x.Body.List) == 0 {
 		return
 	}
 	// Count other early exits too: a rewritten check isn't necessarily removed.
+	if exit := x.Body.List[len(x.Body.List)-1]; goReturns(exit) {
+		out[line] = append(out[line], goCondition(x.Cond))
+		goJoined(out, x.Cond, line)
+	} else if goLeaves(exit) {
+		out[line] = append(out[line], Fact{Kind: "guard"})
+	}
+}
+
+// Each side of an || still exits by itself, so joining two checks removes none.
+func goJoined(out Facts, cond ast.Expr, line int) {
+	c, ok := ast.Unparen(cond).(*ast.BinaryExpr)
+	if !ok || c.Op != token.LOR {
+		return
+	}
+	for _, side := range []ast.Expr{c.X, c.Y} {
+		if f := goCondition(ast.Unparen(side)); f.Subject != "" {
+			f.Kind = "joined"
+			out[line] = append(out[line], f)
+		}
+		goJoined(out, side, line)
+	}
+}
+
+func goCondition(cond ast.Expr) Fact {
 	f := Fact{Kind: "guard"}
-	switch c := x.Cond.(type) {
+	switch c := cond.(type) {
 	case *ast.BinaryExpr:
 		if c.Op != token.EQL && c.Op != token.NEQ {
 			break
@@ -93,7 +114,29 @@ func goGuard(out Facts, x *ast.IfStmt, line int) {
 			f.Operator = checkKind(who)
 		}
 	}
-	out[line] = append(out[line], f)
+	return f
+}
+
+func goReturns(stmt ast.Stmt) bool {
+	_, ok := stmt.(*ast.ReturnStmt)
+	return ok
+}
+
+// The other ways to skip what follows: a jump, or a call that doesn't return.
+func goLeaves(stmt ast.Stmt) bool {
+	switch x := stmt.(type) {
+	case *ast.BranchStmt:
+		return x.Tok != token.FALLTHROUGH
+	case *ast.ExprStmt:
+		if call, ok := x.X.(*ast.CallExpr); ok {
+			name := goName(call.Fun, 3)
+			switch name[strings.LastIndexByte(name, '.')+1:] {
+			case "panic", "Panic", "Panicf", "Panicln", "Fatal", "Fatalf", "Fatalln", "FailNow", "Exit", "Goexit":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func checkKind(name string) string {
@@ -197,20 +240,28 @@ func mobileContract(out Facts, sym *Symbol, ts []string, keyword string, line in
 }
 
 func (s *statements) mobileGuards(out Facts, ts []string, line int, keyword string) {
+	open := s.bodies[:0]
+	for _, b := range s.bodies {
+		b.fresh = true
+		if !b.read(out, ts) {
+			open = append(open, b)
+		}
+	}
+	s.bodies = open
 	// An opening brace or the first return can be on the next nonempty
 	// line. Keep the condition anchored to its own line across formatting.
 	if len(s.condition) > 0 {
 		cond, start := s.condition, s.conditionLine
 		s.condition = nil
-		s.earlyExit(out, start, cond, ts)
+		s.earlyExit(out, start, cond, ts, s.opened)
 	}
 	for i, t := range ts {
 		rest := ts[i:]
 		if keyword == "fun" && (t == "requireNotNull" || t == "checkNotNull") && len(rest) >= 4 && rest[1] == "(" && name(rest[2]) && rest[3] == ")" {
 			out[line] = append(out[line], Fact{"guard", t + "(" + rest[2] + ")", "null", rest[2]})
 		}
-		if keyword == "fun" && t == "?:" && i > 0 && name(ts[i-1]) && (i < 2 || ts[i-2] != "." && ts[i-2] != "?.") && len(rest) > 1 && (rest[1] == "return" || rest[1] == "throw") {
-			out[line] = append(out[line], Fact{"guard", ts[i-1] + " ?: " + rest[1] + " …", "null", ts[i-1]})
+		if keyword == "fun" && t == "?:" {
+			s.elvis(out, ts[:i], rest[1:], line)
 		}
 		if keyword == "fun" && (t == "require" || t == "check") && len(rest) >= 4 && rest[1] == "(" && name(rest[2]) && checkKind(rest[2]) == "authorization" {
 			end := closingParen(rest[1:])
@@ -236,32 +287,168 @@ func (s *statements) mobileGuards(out Facts, ts []string, line int, keyword stri
 			}
 			cond, rest = rest[:end], rest[end:]
 		}
-		s.earlyExit(out, line, cond, rest)
+		s.earlyExit(out, line, cond, rest, false)
+	}
+	if len(ts) > 0 {
+		s.tail = append(s.tail[:0], ts[max(0, len(ts)-2):]...)
 	}
 }
 
-func (s *statements) earlyExit(out Facts, line int, cond, rest []string) {
-	if len(rest) > 0 && rest[0] == "{" {
-		rest = rest[1:]
+// The fallback can start its own line, after the value that it replaces.
+func (s *statements) elvis(out Facts, value, fallback []string, line int) {
+	if len(value) == 0 {
+		value = s.tail
 	}
-	if len(rest) == 0 && len(cond) <= 48 {
-		s.condition, s.conditionLine = slices.Clone(cond), line
+	n := len(value)
+	if n == 0 || !name(value[n-1]) || n > 1 && (value[n-2] == "." || value[n-2] == "?.") || len(fallback) == 0 {
 		return
 	}
-	if len(rest) == 0 || rest[0] != "return" && rest[0] != "throw" {
+	switch exit := leaves(fallback); {
+	case exit == "return" || exit == "throw":
+		out[line] = append(out[line], Fact{"guard", value[n-1] + " ?: " + exit + " …", "null", value[n-1]})
+	case exit != "" || fallback[0] == "run":
+		out[line] = append(out[line], Fact{Kind: "guard"})
+	}
+}
+
+// leaves names the statement that ts begins with, if it skips what follows.
+func leaves(ts []string) string {
+	switch ts[0] {
+	case "return", "throw", "continue", "break":
+		return ts[0]
+	case "fatalError", "preconditionFailure", "error", "exitProcess":
+		if len(ts) > 1 && ts[1] == "(" {
+			return ts[0]
+		}
+	}
+	return ""
+}
+
+// The block of an if that does something else before it leaves, such as
+// logging. Only its last statement tells whether it's an early exit.
+type guardBody struct {
+	condition      []string
+	line           int
+	braces, parens int
+	fresh          bool // the next token can begin a statement
+	exit           string
+}
+
+func (b *guardBody) read(out Facts, ts []string) (closed bool) {
+	for i, t := range ts {
+		if b.fresh && b.braces == 1 && b.parens == 0 && name(t) && t != "else" {
+			b.exit = leaves(ts[i:])
+		}
+		b.fresh = t == ";"
+		switch t {
+		case "{":
+			b.braces++
+		case "}":
+			b.braces--
+		case "(", "[":
+			b.parens++
+		case ")", "]":
+			b.parens--
+		}
+		if b.braces == 0 {
+			if b.exit != "" {
+				out[b.line] = append(out[b.line], exitFacts(b.condition, b.exit)...)
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func (s *statements) earlyExit(out Facts, line int, cond, rest []string, opened bool) {
+	if !opened && len(rest) > 0 && rest[0] == "{" {
+		rest, opened = rest[1:], true
+	}
+	if len(rest) == 0 {
+		if len(cond) <= 48 {
+			s.condition, s.conditionLine, s.opened = slices.Clone(cond), line, opened
+		}
 		return
 	}
+	exit := leaves(rest)
+	if exit == "return" || exit == "throw" || exit != "" && !opened {
+		out[line] = append(out[line], exitFacts(cond, exit)...)
+	} else if opened && len(cond) <= 48 && len(s.bodies) < 16 {
+		b := guardBody{condition: slices.Clone(cond), line: line, braces: 1, fresh: true}
+		if !b.read(out, rest) {
+			s.bodies = append(s.bodies, b)
+		}
+	}
+}
+
+func exitFacts(cond []string, exit string) []Fact {
+	facts := []Fact{exitFact(cond, exit)}
+	for _, part := range joinedChecks(cond, ",", "||") {
+		if f := exitFact(part, exit); f.Subject != "" {
+			f.Kind = "joined"
+			facts = append(facts, f)
+		}
+	}
+	return facts
+}
+
+// joinedChecks splits a condition whose parts each decide by themselves. An
+// operator that binds them in another way leaves it whole.
+func joinedChecks(cond []string, other string, joins ...string) [][]string {
+	var parts [][]string
+	start, depth := 0, 0
+	for i, t := range cond {
+		switch t {
+		case "(", "[", "{":
+			depth++
+		case ")", "]", "}":
+			depth--
+		}
+		if depth == 0 && t == other {
+			return nil
+		}
+		if depth == 0 && slices.Contains(joins, t) {
+			parts = append(parts, cond[start:i])
+			start = i + 1
+		}
+	}
+	if start == 0 {
+		return nil
+	}
+	return append(parts, cond[start:])
+}
+
+// predicate names what a check asks: a name or a path, called or not.
+func predicate(ts []string) string {
+	if len(ts) == 0 || !name(ts[0]) {
+		return ""
+	}
+	n := 1
+	for n+1 < len(ts) && ts[n] == "." && name(ts[n+1]) {
+		n += 2
+	}
+	if n < len(ts) && (ts[n] != "(" || closingParen(ts[n:]) != len(ts)-n-1) {
+		return ""
+	}
+	return strings.Join(ts[:n], "")
+}
+
+func exitFact(cond []string, exit string) Fact {
 	f := Fact{Kind: "guard"}
+	if exit != "return" && exit != "throw" {
+		return f
+	}
 	if len(cond) == 3 && name(cond[0]) && cond[1] == "==" && (cond[2] == "null" || cond[2] == "nil") {
 		f.Operator, f.Operand = cond[2], cond[0]
-	} else if len(cond) >= 2 && cond[0] == "!" && name(cond[1]) && (len(cond) == 2 || cond[2] == "(" && closingParen(cond[2:]) == len(cond)-3) {
-		f.Operand = cond[1]
-		f.Operator = checkKind(f.Operand)
+	} else if len(cond) >= 2 && cond[0] == "!" {
+		if f.Operand = predicate(cond[1:]); f.Operand != "" {
+			f.Operator = checkKind(f.Operand)
+		}
 	}
 	if f.Operator != "" {
-		f.Subject = "if " + strings.Join(cond, " ") + " { " + rest[0] + " … }"
+		f.Subject = "if " + strings.Join(cond, " ") + " { " + exit + " … }"
 	}
-	out[line] = append(out[line], f)
+	return f
 }
 
 func guardRemoved(f *Finding, g Fact) {

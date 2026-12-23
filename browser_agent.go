@@ -175,7 +175,7 @@ func (s *ExtensionServer) waitBrowser(ctx context.Context, requested string, tim
 		if h := s.nextBrowserPageLocked(); h != nil {
 			h.mu.Lock()
 			if len(h.inbox) != 0 && !h.closed && h.waits == 0 {
-				reply["messages"] = cloneMessages(h.inbox)
+				reply["messages"] = h.giveLocked()
 				reply["pr"], reply["port"], reply["url"], reply["title"] = h.browserPR, h.Port, h.URL, h.Title
 				a.working = h
 			}

@@ -82,6 +82,9 @@ type statements struct {
 	prev          int
 	condition     []string
 	conditionLine int
+	opened        bool // the block after that condition
+	bodies        []guardBody
+	tail          []string // the end of the previous line
 }
 
 func (s *statements) scan(out Facts, ts []string, line int, keyword string) {
@@ -163,25 +166,14 @@ func (s *statements) finish(out Facts, keyword string) {
 		if slices.Contains(b[open+1:], "{") {
 			return
 		}
-		f := &out[s.line][s.slot]
 		exit := b[open+1]
 		if open+3 < len(b) {
 			exit += " …"
 		}
-		f.Subject = "guard " + expr + " else { " + exit + " }"
 		cond := b[1 : open-1]
-		switch {
-		case len(cond) == 3 && cond[1] == "!=" && cond[2] == "nil":
-			f.Operator, f.Operand = "nil", cond[0]
-		case (len(cond) == 2 || len(cond) == 4 && cond[2] == "=") && cond[0] == "let":
-			f.Operator, f.Operand = "nil", cond[len(cond)-1]
-		default:
-			if checkKind(expr) == "authorization" {
-				f.Operator = "authorization"
-				if len(cond) == 1 {
-					f.Operand = cond[0]
-				}
-			}
+		out[s.line][s.slot] = guardFact("guard", cond, exit)
+		for _, part := range joinedChecks(cond, "||", ",", "&&") {
+			out[s.line] = append(out[s.line], guardFact("joined", part, exit))
 		}
 		return
 	}
@@ -199,4 +191,21 @@ func (s *statements) finish(out Facts, keyword string) {
 		out[s.line][s.slot] = Fact{}
 		out[s.action] = append(out[s.action], Fact{"catch", strings.Join(b[:open], " "), body[0], variable})
 	}
+}
+
+func guardFact(kind string, cond []string, exit string) Fact {
+	expr := strings.Join(cond, " ")
+	f := Fact{Kind: kind, Subject: "guard " + expr + " else { " + exit + " }"}
+	switch {
+	case len(cond) == 3 && cond[1] == "!=" && cond[2] == "nil":
+		f.Operator, f.Operand = "nil", cond[0]
+	case (len(cond) == 2 || len(cond) == 4 && cond[2] == "=") && cond[0] == "let":
+		f.Operator, f.Operand = "nil", cond[len(cond)-1]
+	case checkKind(expr) == "authorization", checkKind(predicate(cond)) == "authorization":
+		f.Operator = "authorization"
+		if len(cond) == 1 {
+			f.Operand = cond[0]
+		}
+	}
+	return f
 }

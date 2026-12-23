@@ -102,3 +102,12 @@ func TestPDFPreviewSizeLimitAndPatchFallback(t *testing.T) {
 		t.Fatal("patch reports must not use unrelated worktree content as previews")
 	}
 }
+
+func TestGitLFSPointerIsNotAPicture(t *testing.T) {
+	f := &FileDiff{Path: "photo.png", Ext: "png", Status: "M"}
+	budget := 10000000
+	loadAssetPreviews(f, []byte("\x89PNG\r\n"), []byte("version https://git-lfs.github.com/spec/v1\noid sha256:"+strings.Repeat("a", 64)+"\nsize 12345\n"), &budget)
+	if f.Images["old"] == "" || f.Images["new"] != "" || !strings.Contains(f.PreviewIssues["new"], "Git LFS") {
+		t.Fatalf("a pointer isn't the picture: %v %v", f.Images, f.PreviewIssues)
+	}
+}

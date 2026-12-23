@@ -64,6 +64,39 @@ func kubeResource(patterns []string, resource string) truth {
 	return no
 }
 
+// A role's rules have no names, and their order means nothing. The place in the
+// key only keeps them apart: they are compared like anonymous IAM statements.
+func (s Snapshot) roleRule(key, id, ns string, r node) bool {
+	rule := r.fields()
+	verbs, ok := stringsOf(rule["verbs"])
+	resources, valid := stringsOf(rule["resources"])
+	groups := rule["apiGroups"].list()
+	if !ok || !valid || rule["resourceNames"].line != 0 || len(groups) == 0 || len(groups)*len(resources) > 128 {
+		return false
+	}
+	var targets []string
+	for _, group := range groups {
+		g, isString := group.value.(string)
+		if !isString {
+			return false
+		}
+		for _, resource := range resources {
+			targets = append(targets, cmp.Or(g, "core")+"/"+resource)
+		}
+	}
+	s.assignment(key, id, r.line, Assignment{Kind: "rules", Role: id, Namespace: ns, Operations: verbs, Resources: targets})
+	read, ok := s.Rules[key]
+	if !ok {
+		return false
+	}
+	read.IAM = iamScope{Owner: id, Actions: strings.Join(read.Grant.Operations, ", ")}
+	for _, target := range read.Grant.Resources {
+		read.IAM.Resources = append(read.IAM.Resources, iamResource{Pattern: target, Line: r.line})
+	}
+	s.Rules[key] = read
+	return true
+}
+
 func readRBAC(docs []object) (Snapshot, bool) {
 	s := snapshot(kubernetes)
 	for _, f := range docs {
@@ -75,34 +108,14 @@ func readRBAC(docs []object) (Snapshot, bool) {
 		}
 		id := kind + " " + ns + "/" + name
 		if name == "" || f["aggregationRule"].line != 0 {
-			s.Unknown[id] = true
+			s.Unknown["owner:"+id] = true
 			continue
 		}
 		switch kind {
 		case "Role", "ClusterRole":
 			for i, r := range f["rules"].list() {
-				rule := r.fields()
-				verbs, ok := stringsOf(rule["verbs"])
-				resources, valid := stringsOf(rule["resources"])
-				key := id + " #" + strconv.Itoa(i+1)
-				groups := rule["apiGroups"].list()
-				if !ok || !valid || rule["resourceNames"].line != 0 || len(groups) == 0 || len(groups)*len(resources) > 128 {
-					s.Unknown[key] = true
-					continue
-				}
-				var targets []string
-				for _, group := range groups {
-					g, isString := group.value.(string)
-					if !isString {
-						s.Unknown[key] = true
-						break
-					}
-					for _, resource := range resources {
-						targets = append(targets, cmp.Or(g, "core")+"/"+resource)
-					}
-				}
-				if !s.Unknown[key] {
-					s.assignment(key, id, r.line, Assignment{Kind: "rules", Role: id, Namespace: ns, Operations: verbs, Resources: targets})
+				if !s.roleRule("anonymous:"+id+" #"+strconv.Itoa(i+1), id, ns, r) {
+					s.opaque(id, r)
 				}
 			}
 		case "RoleBinding", "ClusterRoleBinding":

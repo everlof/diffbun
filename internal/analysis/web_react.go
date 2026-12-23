@@ -6,22 +6,93 @@ import (
 	"unicode/utf8"
 )
 
+// The name of React's own function, or "" for any other. One that isn't
+// imported only counts in a component or in another hook.
+func (w *webFile) hookName(name, owner string) string {
+	if qualifier, method, qualified := strings.Cut(name, "."); qualified {
+		origin, imported := w.hooks[qualifier]
+		if imported && origin != "React" || !imported && qualifier != "React" {
+			return ""
+		}
+		return method
+	}
+	if original, imported := w.hooks[name]; imported {
+		return original
+	}
+	if r, _ := utf8.DecodeRuneInString(owner); !unicode.IsUpper(r) && !strings.HasPrefix(owner, "use") {
+		return ""
+	}
+	return name
+}
+
+// The names that a component declares. React keeps a state setter, a dispatch
+// function and a ref for as long as the component is mounted.
+type webBound struct {
+	function      webNode
+	names, stable map[string]bool
+}
+
+// A dependency matters when a render can change it. A stable name can't
+// change, and neither can one from outside the component.
+func (w *webFile) reactive(name string, scope webScope) bool {
+	b := scope.bound
+	if b.names == nil {
+		b.names, b.stable = map[string]bool{}, map[string]bool{}
+		w.bind(b.function, scope.owner, b)
+	}
+	return !b.stable[name] && (b.names[name] || !w.outer[name])
+}
+
+func (w *webFile) bind(n webNode, owner string, b *webBound) {
+	switch n.kind {
+	case "variable_declarator":
+		target, value := n.at(0), n.last().unwrap()
+		webNames(target, b.names)
+		if value.kind != "call_expression" {
+			break
+		}
+		switch w.hookName(value.at(0).path(), owner) {
+		case "useState", "useReducer":
+			setter := target.at(1)
+			if strings.HasPrefix(strings.TrimLeft(target.text, "[ \t\r\n"), ",") {
+				setter = target.at(0)
+			}
+			if target.kind == "array_pattern" {
+				b.stable[setter.path()] = true
+			}
+		case "useRef":
+			b.stable[target.path()] = true
+		}
+	case "required_parameter", "optional_parameter", "arrow_function", "function_declaration", "class_declaration":
+		webNames(n.at(0), b.names)
+	}
+	for _, kid := range n.kids {
+		w.bind(kid, owner, b)
+	}
+}
+
+// The names in a declaration, however deep it takes its value apart.
+func webNames(n webNode, names map[string]bool) {
+	switch n.kind {
+	case "identifier", "type_identifier", "shorthand_property_identifier_pattern":
+		names[n.text] = true
+	case "pair_pattern":
+		webNames(n.last(), names)
+	case "assignment_pattern", "object_assignment_pattern":
+		webNames(n.at(0), names)
+	case "object_pattern", "array_pattern", "rest_pattern":
+		for _, kid := range n.kids {
+			webNames(kid, names)
+		}
+	}
+}
+
 func (w *webFile) hook(n, parent webNode, scope webScope) {
 	name := n.at(0).path()
 	if name == "" || scope.owner == "" {
 		return
 	}
-	if qualifier, method, qualified := strings.Cut(name, "."); qualified {
-		origin, imported := w.hooks[qualifier]
-		if imported && origin != "React" || !imported && qualifier != "React" {
-			return
-		}
-		name = method
-	} else if original, imported := w.hooks[name]; imported {
-		name = original
-	} else if r, _ := utf8.DecodeRuneInString(scope.owner); !unicode.IsUpper(r) && !strings.HasPrefix(scope.owner, "use") {
-		return
-	}
+	name = w.hookName(name, scope.owner)
 	args := n.child("arguments")
 	switch name {
 	case "useState":
@@ -113,7 +184,7 @@ func (w *webFile) hook(n, parent webNode, scope webScope) {
 	}
 	for id := range reads {
 		root, _, _ := strings.Cut(id, ".")
-		if local[root] {
+		if local[root] || !w.reactive(root, scope) {
 			continue
 		}
 		mode, line := "absent", deps.line

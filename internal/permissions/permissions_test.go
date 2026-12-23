@@ -40,6 +40,8 @@ func TestIAM(t *testing.T) {
 		{conditional, base, "Allow condition removed", true},
 		{base, strings.Replace(base, `"Resource"`, `"Principal":{"AWS":"*"},"Resource"`, 1), "Wildcard principal", true},
 		{one, "", "Explicit deny removed", true},
+		{one, strings.Replace(one, "Deny", "Allow", 1), "Explicit deny removed", true},
+		{strings.Replace(one, "Deny", "Allow", 1), one, "Allow changed to a deny", false},
 		{one, two, "Allow added", false},
 		{two, one, "Allow removed", false},
 		{base, "", "Allow removed", false},
@@ -82,6 +84,50 @@ service cloud.firestore {
 	storageRules := `service firebase.storage { match /b/{bucket}/o { match /{allPaths=**} {allow write: if true;} } }`
 	if c := compare(t, "storage.rules", "", storageRules); len(c) != 1 || c[0].Platform != storage || !c[0].High {
 		t.Fatal(c)
+	}
+}
+
+func TestFirebaseOperations(t *testing.T) {
+	rules := func(allow string) string {
+		return "service cloud.firestore {\n match /databases/{database}/documents/users/{uid} {\n  " + allow + "\n }\n}"
+	}
+	for _, tc := range []struct{ a, b, titles string }{
+		// read and write are names for groups of operations.
+		{"allow read: if isOwner();", "allow get, list: if isOwner();", ""},
+		{"allow write: if request.auth != null;", "allow create, update: if request.auth != null;", "Rule removed · delete"},
+		{"allow read: if request.auth != null;", "allow list: if request.auth != null; allow get: if true;", "Unconditional allow · get"},
+		{"allow get: if isOwner(); allow list: if true;", "allow get: if isOwner(); allow read: if true;", "Unconditional allow · get"},
+		{"allow get: if isOwner(); allow list: if isMember();", "allow get: if isOwner(); allow read: if isMember();", "Review condition · get"},
+		// Repeated rules add up, in any order.
+		{"allow read: if isOwner(); allow read: if isOpen();", "allow read: if isOpen(); allow read: if isOwner();", ""},
+		{"allow read, write: if isOwner();", "allow read, write: if isOwner(); allow read: if true;", "Unconditional allow · read"},
+		// A rule without a condition always allows.
+		{"allow read: if true;", "allow read;", ""},
+		{"allow read: if false;", "allow read;", "Unconditional allow · read"},
+		// Either side of the comparison may come first.
+		{"allow read: if uid == request.auth.uid;", "allow read: if request.auth != null;", "UID check removed · read"},
+	} {
+		var titles []string
+		for _, c := range compare(t, "db.rules", rules(tc.a), rules(tc.b)) {
+			titles = append(titles, strings.TrimSuffix(c.Title, " /databases/{database}/documents/users/{uid}"))
+			if c.High != !strings.HasPrefix(c.Title, "R") {
+				t.Errorf("%s to %s: %+v", tc.a, tc.b, c)
+			}
+		}
+		if got := strings.Join(titles, ", "); got != tc.titles {
+			t.Errorf("%s to %s: got %q, want %q", tc.a, tc.b, got, tc.titles)
+		}
+	}
+	added := compare(t, "db.rules", "", rules("allow read: if request.auth.uid in resource.data.members && resource.data.kind is string;"))
+	if want := "if request.auth.uid in resource.data.members && resource.data.kind is string"; len(added) != 1 || added[0].After.Value != want {
+		t.Fatal(added)
+	}
+	strict := compare(t, "database.rules.json", `{"rules":{"users":{"$uid":{".read":"auth !== null && auth.uid === $uid"}}}}`, `{"rules":{"users":{"$uid":{".read":"auth !== null"}}}}`)
+	if len(strict) != 1 || !strings.HasPrefix(strict[0].Title, "UID check removed") || !strict[0].High {
+		t.Fatal(strict)
+	}
+	if s, ok := Detect("99-usb.rules").Read([]byte(`SUBSYSTEM=="usb", MODE="0666"`)); !ok || s.Platform != "" {
+		t.Fatal("rules of another tool", s)
 	}
 }
 

@@ -100,6 +100,7 @@ type globs struct {
 	next              int
 	start, stars, any cursors
 	end               [2]cursors
+	except            [2]bool // the side covers what its patterns don't match
 	literals          map[rune]cursors
 }
 
@@ -168,7 +169,7 @@ func (g *globs) compare() delta {
 	var d delta
 	for i := 0; i < len(queue); i++ {
 		state := queue[i]
-		old, newMatch := state.intersects(g.end[0]), state.intersects(g.end[1])
+		old, newMatch := state.intersects(g.end[0]) != g.except[0], state.intersects(g.end[1]) != g.except[1]
 		if old && !newMatch {
 			d |= removed
 		}
@@ -183,7 +184,9 @@ func (g *globs) compare() delta {
 		}
 		for _, mask := range classes {
 			next := g.step(state, mask)
-			if next != (cursors{}) && !seen[next] {
+			// Without cursors no pattern can match any more. That only tells
+			// the sides apart when one of them covers what is left.
+			if (next != (cursors{}) || g.except[0] != g.except[1]) && !seen[next] {
 				queue = append(queue, next)
 				seen[next] = true
 			}

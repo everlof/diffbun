@@ -1,15 +1,65 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"review-lens/internal/analysis"
 )
 
+func waitForTypes(t *testing.T, wait time.Duration) {
+	before := typeCheckWait
+	typeCheckWait = wait
+	t.Cleanup(func() { typeCheckWait = before })
+}
+
+func TestTypesThatTookTooLongAreNamedLater(t *testing.T) {
+	waitForTypes(t, 20*time.Millisecond)
+	s := testServer(t, "")
+	src := &Source{HeadMode: "commit", Head: strings.Repeat("a", 40)}
+	s.analysis.folders = map[folderKey]*checkedFolder{{src.Head, "Shop", "swift"}: {
+		bindings: analysis.Bindings{Symbols: []analysis.TypedSymbol{{Name: "count", Type: "$sSi"}}},
+	}}
+	asked, slow := 0, true
+	compiler := typeCompilers["swiftc"]
+	compiler.format = func(ctx context.Context, symbols []analysis.TypedSymbol) {
+		asked++
+		name := symbols[0].Type
+		symbols[0].Type = ""
+		if slow {
+			<-ctx.Done()
+		} else if name == "$sSi" {
+			symbols[0].Type = "Int"
+		}
+	}
+	typeCompilers["test"] = compiler
+	t.Cleanup(func() { delete(typeCompilers, "test") })
+	types := func() string {
+		check := s.checkSymbols(src, "Shop/Pay.swift", "new", &analysis.Resolver{Compiler: "test"})
+		if len(check.Symbols) != 1 {
+			t.Fatalf("got %d symbols", len(check.Symbols))
+		}
+		return check.Symbols[0].Type
+	}
+	if got := types(); got != "" {
+		t.Fatalf("showed %q when the time ran out", got)
+	}
+	slow = false
+	typeCheckWait = time.Minute
+	if got := types(); got != "Int" {
+		t.Fatalf("the next request got %q", got)
+	}
+	if got := types(); got != "Int" || asked != 2 {
+		t.Fatalf("got %q after asking %d times", got, asked)
+	}
+}
+
 func TestSwiftInspectorTypes(t *testing.T) {
+	waitForTypes(t, 2*time.Minute)
 	root := sourceFixture(t)
 	sourceWrite(t, root, "Shop/Cart.swift", "struct Cart {\n func load(_ n: Int) -> Int { n }\n func load(_ text: String) -> String { text }\n func transact(_ work: (Int) -> Int) -> Int { work(1) }\n}\nfunc makeCart() -> Cart { Cart() }\n")
 	write := func(arg string) {

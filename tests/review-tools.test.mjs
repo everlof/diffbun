@@ -6,8 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
-import {chromium} from 'playwright';
-import {assertCardGeometry, newPage, runLens, testEnvironment} from './helpers.mjs';
+import {assertCardGeometry, launchBrowser, newPage, NO_BROWSER, runLens, testEnvironment} from './helpers.mjs';
 const exec = promisify(execFile);
 let browser, unavailable, folder, report;
 const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><rect width="200" height="200" fill="red"/><rect x="200" width="200" height="200" fill="blue"/></svg>';
@@ -15,9 +14,12 @@ const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"><r
 const noise = (n, seed) => Buffer.from(Array.from({length: n}, () => (seed = (seed * 1103515245 + 12345) >>> 0) >>> 24));
 const firmware = noise(512, 1);
 const hex = text => Buffer.from(text.replace(/ /g, ''), 'hex');
+// More values than the tree shows of an object, and more items than it compares each with each.
+const long = (n, value, indent) => JSON.stringify(Object.fromEntries(Array.from({length: n}, (_, i) => ['text' + i, value(i)])), null, indent);
+const rolling = from => JSON.stringify(Array.from({length: 1100}, (_, i) => 'Entry ' + (i + from)), null, 1);
 before(async () => {
-  try { browser=await chromium.launch({channel:'chrome',headless:true}); }
-  catch (error) { if (!/not found|Executable doesn't exist/.test(error.message)) throw error; unavailable='Google Chrome is not installed';return; }
+  browser=await launchBrowser();
+  if(!browser){unavailable=NO_BROWSER;return;}
   folder=await mkdtemp(path.join(os.tmpdir(),'review-lens-tools-'));const repo=path.join(folder,'repo');await mkdir(repo);
   const git=(...args)=>exec('git',['-C',repo,...args]);
   const write=async files=>{ for(const [name,text] of Object.entries(files)) await writeFile(path.join(repo,name),text); };
@@ -31,6 +33,10 @@ before(async () => {
     'readme.md':'# Before\n\n| Name | Value |\n| --- | --- |\n| Size | Small |\n',
     'settings.json':'{"id":9007199254740992,"items":[1,2],"same":1}',
     'flags.json':'{"version":1,"flags":{"dark":{"on":true,"owners":["design"]},"search":{"on":true}},"regions":["eu"]}',
+    'strings.json':long(600,i=>'Value '+i,1),
+    'rewritten.json':long(600,i=>i),
+    'rolling.json':rolling(0),
+    'guide.md':'\ufeff---\ntitle: Guide\n---\n\n# Guide\n\n3. Third\n',
     'package-lock.json':'{"lockfileVersion":3,"packages":{"node_modules/pkg":{"version":"1.0.0"}}}',
     'image.svg':svg,
     'firmware.bin':firmware,
@@ -50,6 +56,10 @@ before(async () => {
     'settings.json':'{"same":1,"items":[2,1],"id":9007199254740993}',
     'flags.json':'{"version":2,"flags":{"dark":{"on":true,"owners":["design"]},"search":{"on":false},"replies":{"on":false}},"regions":["eu","us"]}',
     'fixture.json':'[{"name":"a","profile":{"level":"INFO"}},{"name":"b","profile":{"level":"DEBUG"}}]\n',
+    'strings.json':long(600,i=>i===570?'New value':'Value '+i,1),
+    'rewritten.json':long(600,i=>-1-i),
+    'rolling.json':rolling(1),
+    'guide.md':'\ufeff---\ntitle: Full guide\n---\n\n# Guide\n\n3. Third\n4. About 10<sup>6</sup> rows\n',
     'package-lock.json':'{"lockfileVersion":3,"packages":{"node_modules/pkg":{"version":"2.0.0"},"node_modules/added":{"version":"1.0.0"}}}',
     'image.svg':'<!-- identical pixels -->'+svg,
     'broken.png':'not an image',
@@ -107,7 +117,7 @@ test('edited move links reveal the counterpart and retain high heuristic scores'
   assert.equal(await link.count(),1);
   const score=await page.evaluate(()=>lens.files.find(f=>f.path==='to.kt').changed.find(l=>l.x.includes('retryLimit')).h);
   assert.ok(score>=55);
-  await link.click();assert.match(await page.locator('.r.cur, .r2.cur').textContent(),/200/);
+  await link.click();assert.match(await page.locator('.file :is(.r, .r2)[aria-current]').textContent(),/200/);
   await assertCardGeometry(page);
 });
 test('Markdown tables render offline without active HTML or network requests', async t=>{
@@ -157,6 +167,30 @@ test('JSON shows as a table, as a tree folded where nothing changed, or as its s
   f=await card(page,'readme.md');await f.getByRole('button',{name:'Raw'}).click();assert.equal(await f.locator('.markdown-body').count(),0);
   await f.getByRole('button',{name:'Rendered'}).click();await f.locator('[data-markdown="new"] table').waitFor();
   await assertCardGeometry(page);
+});
+test('a long object shows what changed in it, and a long array that moved up by one shows the two ends that changed', async t=>{
+  if(unavailable)return t.skip(unavailable);const page=await newPage(browser,report,t);
+  await page.evaluate(()=>lens.run({do:'set',jsonView:'tree'}));
+  let f=await card(page,'strings.json');
+  assert.deepEqual(await f.locator('.jt-r.mod').allTextContents(),['~text570:"Value 570"→"New value"']);
+  assert.deepEqual(await f.locator('.jt-more').allTextContents(),['74 more','26 more']);
+  assert.equal(await f.locator('.jt-r:not(.jt-more)').count(),500);
+  f=await card(page,'rewritten.json');assert.deepEqual(await f.locator('.jt-more').allTextContents(),['100 more, with 100 changes']);
+  f=await card(page,'rolling.json');
+  assert.deepEqual(await f.locator('.jt-r.add, .jt-r.del, .jt-r.mod').allTextContents(),['−0:"Entry 0"','+1099:"Entry 1100"']);
+  await assertCardGeometry(page);
+});
+test('the keyboard stays on the button that drew a preview again', async t=>{
+  if(unavailable)return t.skip(unavailable);const page=await newPage(browser,report,t);
+  const f=await card(page,'flags.json'),press=async name=>{ await f.getByRole('button',{name}).focus();await page.keyboard.press('Enter');return page.evaluate(()=>document.activeElement.textContent); };
+  assert.equal(await press('Tree'),'Tree');assert.equal(await press('Collapse all'),'Expand all');assert.equal(await press('Raw'),'Raw');
+});
+test('Markdown keeps its title, front matter, list numbers and superscripts', async t=>{
+  if(unavailable)return t.skip(unavailable);const page=await newPage(browser,report,t);
+  const f=await card(page,'guide.md'),body=f.locator('[data-markdown="new"]');await body.locator('li').first().waitFor();
+  assert.equal(await body.locator('pre').textContent(),'title: Full guide');
+  assert.deepEqual(await body.locator('h1, h2').allTextContents(),['Guide']);
+  assert.equal(await body.locator('ol').evaluate(list=>list.start),3);assert.equal(await body.locator('sup').textContent(),'6');
 });
 test('image native size, shared panning, backgrounds and zoom survive rerendering', async t=>{
   if(unavailable)return t.skip(unavailable);const page=await newPage(browser,report,t);let f=await imageCard(page);

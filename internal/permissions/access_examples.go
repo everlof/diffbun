@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -21,6 +22,9 @@ func concrete(pattern string) string {
 	}
 	return strings.ReplaceAll(strings.ReplaceAll(pattern, "*", fill), "?", "x")
 }
+
+// Any number of segments. A request needs a path of its own.
+var recursivePath = regexp.MustCompile(`\{\w+=\*\*\}`)
 
 func sampleActions(rule accessRule, platform string) []string {
 	var choices []string
@@ -62,7 +66,11 @@ func sampleContexts(guard filters) []map[string]string {
 		if len(vals) == 0 {
 			continue
 		}
-		v := concrete(vals[0])
+		v, other := concrete(vals[0]), "other-example"
+		if p, err := network(vals[0]); err == nil && strings.Contains(k.operator, "IpAddress") {
+			first := p.Masked().Addr()
+			v, other = first.String(), first.Prev().String()
+		}
 		if old, ok := ctx[k.key]; ok && old <= v {
 			continue
 		}
@@ -73,7 +81,7 @@ func sampleContexts(guard filters) []map[string]string {
 		case "false":
 			alternative[k.key] = "true"
 		default:
-			alternative[k.key] = "other-example"
+			alternative[k.key] = other
 		}
 	}
 	return []map[string]string{ctx, alternative}
@@ -118,6 +126,9 @@ func (s *Scope) examples(budget *int) {
 							break
 						}
 						target := concrete(pattern)
+						if s.Platform == firestore || s.Platform == storage {
+							target = recursivePath.ReplaceAllString(pattern, "example/item")
+						}
 						if pattern == "*" {
 							target = "example"
 							if s.Platform == iam && strings.HasPrefix(op, "s3:") {

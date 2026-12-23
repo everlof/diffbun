@@ -125,7 +125,7 @@ func (f Format) Read(data []byte) (Snapshot, bool) {
 
 func snapshot(platform string) Snapshot {
 	s := Snapshot{Platform: platform, Rules: make(map[string]Rule), Unknown: make(map[string]bool)}
-	if platform == iam {
+	if platform == iam || platform == kubernetes || platform == postgres {
 		s.Opaque = make(map[string][]string)
 	}
 	return s
@@ -161,10 +161,14 @@ func Compare(before, after Snapshot) []Change {
 	}
 	platform := cmp.Or(after.Platform, before.Platform)
 	switch platform {
-	case iam:
+	case iam, kubernetes:
 		before, after = matchStatements(before, after)
+	case firestore, storage:
+		before, after = splitOperations(before, after), splitOperations(after, before)
 	case actions:
 		before, after = withInheritedJobs(before, after), withInheritedJobs(after, before)
+	case postgres:
+		before, after = withUnreadSQL(before, after), withUnreadSQL(after, before)
 	}
 	var out []Change
 	add := func(a, b Rule) {
@@ -193,8 +197,12 @@ func Compare(before, after Snapshot) []Change {
 		add(before.Rules[key], b)
 	}
 	for key, a := range before.Rules {
-		// Deleting the entire identity does not leave an uncapped identity.
+		// Deleting the entire identity does not leave an uncapped identity, nor
+		// one that is free of the denies written inside it.
 		if a.IAM.Kind == "boundary" && !after.Identities[a.Label] {
+			continue
+		}
+		if owner, _, _ := strings.Cut(strings.TrimSuffix(a.IAM.Owner, " trust"), "/"); a.Level == "Deny" && before.Identities[owner] && !after.Identities[owner] {
 			continue
 		}
 		if _, exists := after.Rules[key]; !exists && !after.unavailable(key, a, before) {

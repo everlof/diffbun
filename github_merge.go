@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -30,7 +31,7 @@ const pullQuery = `query($owner: String!, $name: String!, $number: Int!) {
 
 // What the rules of the branch ask for besides reviews. GitHub tells who may read which of them differently, so this is
 // asked on its own, and an error leaves the reason out.
-const rulesQuery = `query($owner: String!, $name: String!, $number: Int!) {
+const rulesQuery = `query($owner: String!, $name: String!, $number: Int!, $threads: String, $checks: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       baseRef {
@@ -38,8 +39,8 @@ const rulesQuery = `query($owner: String!, $name: String!, $number: Int!) {
         refUpdateRule { requiresConversationResolution }
         rules(first: 100) { nodes { parameters { ... on PullRequestParameters { requiredReviewThreadResolution } } } }
       }
-      reviewThreads(first: 100) { nodes { isResolved } }
-      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+      reviewThreads(first: 100, after: $threads) { pageInfo { hasNextPage endCursor } nodes { isResolved } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100, after: $checks) { pageInfo { hasNextPage endCursor } nodes {
         ... on CheckRun { databaseId name state: conclusion isRequired(pullRequestNumber: $number) }
         ... on StatusContext { name: context state isRequired(pullRequestNumber: $number) }
       } } } } } }
@@ -161,23 +162,55 @@ func readPull(cwd string, vars map[string]any) *Pull {
 		}
 	}
 	if p.Status == "BLOCKED" || p.Status == "DIRTY" {
-		p.rules(missing)
+		p.rules(restOfRules(cwd, vars, missing))
 	}
 	return p
 }
 
+// restOfRules reads on from the first answer where there are more threads or checks than GitHub gives at once.
+func restOfRules(cwd string, vars, first map[string]any) []map[string]any {
+	pages, next := []map[string]any{first}, map[string]any{}
+	maps.Copy(next, vars)
+	for len(pages) < 10 {
+		last, more := pages[len(pages)-1], false
+		for name, list := range map[string]map[string]any{"threads": asMap(last["reviewThreads"]), "checks": checksOf(last)} {
+			if info := asMap(list["pageInfo"]); asBool(info["hasNextPage"]) {
+				next[name], more = asString(info["endCursor"]), true
+			}
+		}
+		if !more {
+			break
+		}
+		data, err := GitHubGraphQL(cwd, rulesQuery, next)
+		if err != nil {
+			break
+		}
+		pages = append(pages, asMap(asMap(data["repository"])["pullRequest"]))
+	}
+	return pages
+}
+
+// checksOf are those on the pull request's newest commit, as rulesQuery has them.
+func checksOf(pr map[string]any) map[string]any {
+	commits := asSlice(asMap(pr["commits"])["nodes"])
+	if len(commits) == 0 {
+		return nil
+	}
+	return asMap(asMap(asMap(asMap(commits[0])["commit"])["statusCheckRollup"])["contexts"])
+}
+
 // rules are what keeps the branch closed besides the reviews: threads that aren't resolved, and checks that haven't
 // passed. A check that ran again counts by its newest run.
-func (p *Pull) rules(pr map[string]any) {
-	base := asMap(pr["baseRef"])
+func (p *Pull) rules(pages []map[string]any) {
+	base := asMap(pages[0]["baseRef"])
 	resolve := asBool(asMap(base["branchProtectionRule"])["requiresConversationResolution"]) || asBool(asMap(base["refUpdateRule"])["requiresConversationResolution"])
 	for _, node := range asSlice(asMap(base["rules"])["nodes"]) {
 		resolve = resolve || asBool(asMap(asMap(node)["parameters"])["requiredReviewThreadResolution"])
 	}
-	p.Threads = resolve && slices.ContainsFunc(asSlice(asMap(pr["reviewThreads"])["nodes"]), func(node any) bool { return !asBool(asMap(node)["isResolved"]) })
 	newest, passed := map[string]float64{}, map[string]bool{}
-	for _, commit := range asSlice(asMap(pr["commits"])["nodes"]) {
-		for _, node := range asSlice(asMap(asMap(asMap(asMap(commit)["commit"])["statusCheckRollup"])["contexts"])["nodes"]) {
+	for _, pr := range pages {
+		p.Threads = p.Threads || resolve && slices.ContainsFunc(asSlice(asMap(pr["reviewThreads"])["nodes"]), func(node any) bool { return !asBool(asMap(node)["isResolved"]) })
+		for _, node := range asSlice(checksOf(pr)["nodes"]) {
 			n := asMap(node)
 			name, run := asString(n["name"]), asFloat(n["databaseId"])
 			if _, again := newest[name]; !asBool(n["isRequired"]) || again && run < newest[name] {
@@ -311,7 +344,11 @@ func (r *Repo) conflicts(base, head string) []string {
 }
 
 func (h *Hub) showPull() {
-	h.Publish(map[string]any{"type": "pull", "pull": h.Threads.Pull()})
+	p := h.Threads.Pull()
+	h.Publish(map[string]any{"type": "pull", "pull": p})
+	if p != nil {
+		h.noticeHead(p.head, h.Threads.source.Head)
+	}
 }
 
 // RefreshPull reads how the pull request stands and tells the pages.
@@ -379,7 +416,7 @@ func (p *Pull) refuses(m Merging) error {
 	case p.Status == "UNKNOWN":
 		return errors.New("GitHub is still working out whether it merges cleanly; try again in a moment")
 	case p.Queue:
-		return fmt.Errorf("%s takes changes through its merge queue, on GitHub", p.Base)
+		return fmt.Errorf("changes to %s go through its merge queue, on GitHub", p.Base)
 	case !slices.ContainsFunc(p.Ways, func(way MergeWay) bool { return way.Method == m.Method }):
 		return errors.New("GitHub doesn't let you merge it this way")
 	case (p.Status == "BLOCKED" || p.Status == "BEHIND") && !p.Anyway:

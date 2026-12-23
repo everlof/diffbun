@@ -147,7 +147,8 @@ unit does not specify those fields, check the build configuration yourself.
 a closed virtual filesystem built from that revision. It uses a limited set of
 C standards, target, CPU, ABI, include, define, optimization and language flags.
 It does not load project toolchains, plugins, scripts or host headers. The check
-has eight seconds and a 6 MiB output limit. The cache key includes Clang's
+has eight seconds and a 6 MiB output limit. It lists up to 1,000 notes, those on
+the unit's own file first, and 100 record layouts. The cache key includes Clang's
 identity, the complete command, the revision and the transitive source identities.
 The preview can differ from a vendor toolchain. Without an explicit target, it
 uses the local Clang target. Unavailable or unsupported checks leave syntax

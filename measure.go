@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,7 +87,7 @@ func (m *buildMeasurement) finish() error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0644); err == nil {
+	if err = tmp.Chmod(0644); err == nil {
 		_, err = tmp.Write(append(raw, '\n'))
 	}
 	if closeErr := tmp.Close(); err == nil {
@@ -117,10 +118,30 @@ func startCPUProfile(path string) (func(), error) {
 	return func() { pprof.StopCPUProfile(); f.Close() }, nil
 }
 
+// writeArtifact writes a report whole, in the place of the one before: a tab that loads it, or another run that saves
+// the same change, never leaves half of one. What isn't a plain file, such as a link or /dev/stdout, is written to.
 func writeArtifact(path string, data []byte) error {
 	path = expandHome(path)
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	mode := os.FileMode(0644)
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0200 == 0 { // one that is read-only stays, with an error
+			return os.WriteFile(path, data, mode)
+		}
+		mode = info.Mode().Perm()
+	}
+	name, err := randomToken(6, true)
+	if err != nil {
+		return err
+	}
+	temporary := filepath.Join(filepath.Dir(path), ".review-lens-"+name)
+	defer os.Remove(temporary)
+	if err := os.WriteFile(temporary, data, mode); errors.Is(err, os.ErrPermission) {
+		return os.WriteFile(path, data, mode) // a file one may write in a folder one may not
+	} else if err != nil {
+		return err
+	}
+	return os.Rename(temporary, path)
 }

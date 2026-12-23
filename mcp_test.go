@@ -252,3 +252,152 @@ func TestChannelDetectionUsesOnlyExplicitEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// Only an answer to a message no tool showed says that the session takes channel events. Taken wrongly for one, it would
+// lose every message it isn't sent another way.
+func TestMCPMessagesReadThroughToolsAreNoChannel(t *testing.T) {
+	m, _ := testMCP(t)
+	hub := openTestMCP(t, m)
+	call := func(name string, args map[string]any) string {
+		t.Helper()
+		got, err := m.Call(t.Context(), name, args)
+		if err != nil || asBool(got["isError"]) {
+			t.Fatal(name, got, err)
+		}
+		return toolText(got)
+	}
+	_, _ = hub.Chat("One", "agent", nil)
+	id := hub.Queued()[0]
+	if !strings.Contains(call("history", nil), "One") {
+		t.Fatal("history lacks the message")
+	}
+	call("say", map[string]any{"text": "Answering one", "reply_to": id})
+	th, ask, err := hub.Threads.Ask("", Anchor{Path: "app/Repo.kt", Line: 3}, "", "Why null?", "ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.AskAgent(th, ask, nil)
+	if !strings.Contains(call("threads", nil), "Why null?") {
+		t.Fatal("threads lacks the question")
+	}
+	call("reply", map[string]any{"thread": th.ID, "text": "The id can be empty."})
+	if hub.Channel() || len(hub.Queued()) != 0 {
+		t.Fatalf("channel %v, still queued %v", hub.Channel(), hub.Queued())
+	}
+	_, _ = hub.Chat("Two", "agent", nil)
+	call("say", map[string]any{"text": "One more thing about one"})
+	if got := call("wait", map[string]any{"timeout": .01}); !strings.Contains(got, "> Two") {
+		t.Fatal("a message was dropped unread:", got)
+	}
+}
+func TestMCPWaitWhenTheReviewClosesOrOpensAgain(t *testing.T) {
+	m, _ := testMCP(t)
+	hub := openTestMCP(t, m)
+	wait := func(h *Hub) <-chan map[string]any {
+		t.Helper()
+		result := make(chan map[string]any, 1)
+		go func() {
+			got, _ := m.Call(context.Background(), "wait", map[string]any{"timeout": 30})
+			result <- got
+		}()
+		for deadline := time.Now().Add(5 * time.Second); asString(h.Status()["agent"]) != "listening"; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("nobody waits")
+			}
+		}
+		return result
+	}
+	answer := func(result <-chan map[string]any) map[string]any {
+		t.Helper()
+		select {
+		case got := <-result:
+			return got
+		case <-time.After(20 * time.Second):
+			t.Fatal("wait didn't return")
+			return nil
+		}
+	}
+	// Update in the page opens the change again, and the agent goes on listening there.
+	result := wait(hub)
+	if err := hub.onUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	next := hub
+	for deadline := time.Now().Add(10 * time.Second); next == hub && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if h, err := m.NeedHub(); err == nil {
+			next = h
+		}
+	}
+	_, _ = next.Chat("After the update", "agent", nil)
+	if got := answer(result); next == hub || !strings.Contains(toolText(got), "> After the update") {
+		t.Fatal(got)
+	}
+	// Stopped from elsewhere, there is nothing to wait for, and an answer would reach nobody.
+	result = wait(next)
+	next.Close()
+	if got := answer(result); !asBool(got["isError"]) || !strings.Contains(toolText(got), "isn't served here any more") {
+		t.Fatal(got)
+	}
+	m.mu.Lock()
+	server := m.server
+	m.mu.Unlock()
+	server.Close()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, err := m.NeedHub(); err != nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatal("the closed review still takes answers")
+		}
+	}
+}
+func TestMCPOpenArguments(t *testing.T) {
+	dir := t.TempDir()
+	argv, err := mcpBuildArgs(map[string]any{"args": []any{"--pr", 717.0}, "cwd": dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := ParseArgs(argv); err != nil || a.PR != "717" || a.Repo != dir {
+		t.Fatalf("a pull request given as a number: %q %v", argv, err)
+	}
+	for _, bad := range []any{"--pr 717", []any{map[string]any{"pr": 717.0}}} {
+		if argv, err := mcpBuildArgs(map[string]any{"args": bad, "cwd": dir}); err == nil {
+			t.Fatalf("%v would open %q", bad, argv)
+		}
+	}
+	argv, err = mcpBuildArgs(map[string]any{"args": []any{"--", "main"}, "cwd": dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := ParseArgs(argv); err != nil || a.Repo != dir || len(a.Sources) != 1 {
+		t.Fatalf("what follows -- is a source: %q %v", argv, err)
+	}
+}
+
+func TestMCPAnswersWhatIsNoRequest(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		ids  []any // of the errors; nil when the line gives none
+	}{
+		{`[]`, []any{nil}},
+		{`1`, []any{nil}},
+		{`[1, 2]`, []any{nil, nil}},
+		{`{"jsonrpc":"2.0","id":5}`, []any{5.0}},
+		{`{"jsonrpc":"2.0","id":5,"result":{}}`, nil}, // an answer to a request of ours asks for nothing
+		{`{"jsonrpc":"2.0","method":"notifications/initialized"}`, nil},
+	} {
+		m, wire := testMCP(t)
+		if err := m.Run(context.Background(), strings.NewReader(tc.line+"\n")); err != nil {
+			t.Fatal(err)
+		}
+		m.Finish()
+		got := wire.Messages()
+		if len(got) != len(tc.ids) {
+			t.Fatalf("%s: %v", tc.line, got)
+		}
+		for i, msg := range got {
+			if asInt(asMap(msg["error"])["code"]) != -32600 || msg["id"] != tc.ids[i] {
+				t.Fatalf("%s: %v", tc.line, msg)
+			}
+		}
+	}
+}

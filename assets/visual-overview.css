@@ -55,6 +55,8 @@
   font-size: var(--fs-md);
 }
 .vis-head > span, .vis-head > code { font-weight: 400; font-size: var(--fs-sm); color: var(--fg2); white-space: nowrap; }
+/* The heads of columns, as the tables have them. */
+.vis-cols, .vis-cols > span { color: var(--fg2); font: 600 var(--fs-sm) var(--sans); }
 .vis-crumbs { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vis-scroll { overflow: auto; overscroll-behavior: contain; flex: 1; min-height: 0; }
 .vis-pages { flex: none; padding: 6px 12px; justify-content: flex-end; color: var(--fg2); border-top: 1px solid var(--line2); }
@@ -245,10 +247,11 @@ a.vis-strip:hover svg { box-shadow: 0 0 0 1px var(--bg), 0 0 0 2px var(--accent)
   #vis-tree, #vis-flow { margin: 6px; }
   #vis-flow { min-height: calc(var(--routes) * 28px); }
   .vis-rank, .vis-summary, .vis-match, .vis-decl { padding: 9px 12px; }
-  .vis-strip-row { grid-template-columns: 1fr auto; gap: 6px; padding: 8px 12px; }
+  .vis-strip-row { grid-template-columns: minmax(0, 1fr) minmax(3ch, auto); align-items: last baseline; gap: 6px; padding: 8px 12px; }
   .vis-strip-row > div { grid-area: 2 / 1 / 3 / -1; }
   .vis-strip-row.vis-head > span:first-child { display: none; }
-  .vis-strip-row > a { display: flex; align-items: end; gap: 10px; }
+  .vis-strip-row > a { display: flex; align-items: last baseline; justify-content: space-between; gap: 10px; }
+  .vis-strip-row > a > :first-child { min-width: 0; }
   .vis-strip-row > a > span + span { white-space: nowrap; }
   .vis-code { padding: 0 8px 8px; }
   .vis-code .file-group { margin-top: 8px; }

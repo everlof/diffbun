@@ -22,6 +22,35 @@ func TestDiagramFenceExtraction(t *testing.T) {
 	if got := diagramBlocks("markdown", []byte(many)); len(got) != 12 {
 		t.Fatalf("fence count cap: %d", len(got))
 	}
+	inline := "```npm install```\n\n```mermaid\nflowchart LR\n A --> B\n```\n"
+	if got := diagramBlocks("markdown", []byte(inline)); len(got) != 1 || got[0].source != "flowchart LR\n A --> B\n" {
+		t.Fatalf("code within a line opens no block: %+v", got)
+	}
+}
+
+// Only the first graph of a DOT source is drawn, so a change to the second one rendered identically.
+func TestDOTGraphsAreDiagramsOfTheirOwn(t *testing.T) {
+	first := "// { not a graph }\n# 1 \"{\"\ndigraph a { x [label=\"}\\\"}\"]; /* } */ y [label=<<b>}</b>>]; x -> y; subgraph s { z } }"
+	second := "\n\nstrict graph \"b {\" { p -- q }\n// the end }\n"
+	if got := dotGraphs(first + second); len(got) != 2 || got[0] != first || got[1] != second {
+		t.Fatalf("%q", got)
+	}
+	for _, one := range []string{first, second, "digraph { a -> ", "digraph { a } }", "// nothing\n", ""} {
+		if got := dotGraphs(one); strings.Join(got, "") != one || (len(got) != 1) != (one == "digraph { a } }") {
+			t.Errorf("%q became %q", one, got)
+		}
+	}
+	if got := dotGraphs(first + "\ndigraph { a -> "); len(got) != 2 {
+		t.Errorf("an unfinished graph has no error to show: %q", got)
+	}
+	if got := diagramBlocks("dot", []byte(strings.Repeat("digraph { A -> B }\n", 100))); len(got) != 12 {
+		t.Errorf("graph count cap: %d", len(got))
+	}
+	f, budget := &FileDiff{Ext: "gv"}, 10000
+	loadDiagramPreviews(f, []byte(first+second), []byte(first+strings.Replace(second, "q", "r", 1)), &budget)
+	if len(f.Diagrams) != 2 || f.Diagrams[0].Old != f.Diagrams[0].New || f.Diagrams[1].Old == f.Diagrams[1].New {
+		t.Fatalf("%+v", f.Diagrams)
+	}
 }
 
 func TestDiagramPreviewsUseGitSidesAndKeepSource(t *testing.T) {

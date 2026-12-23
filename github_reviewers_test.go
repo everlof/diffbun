@@ -150,15 +150,21 @@ func TestStagedPageOpensWithTheConversation(t *testing.T) {
 				s.Hub.mu.Lock()
 				checks := s.Hub.checks
 				s.Hub.mu.Unlock()
-				return checks != nil && s.Hub.Threads.GitHubInfo() != nil
+				mu.Lock()
+				defer mu.Unlock()
+				return checks != nil && s.Hub.Threads.GitHubInfo() != nil && len(asked) >= len(tc.want)
 			}
 			for deadline := time.Now().Add(5 * time.Second); !tc.noGH && !read(); time.Sleep(5 * time.Millisecond) {
 				if time.Now().After(deadline) {
 					t.Fatal("GitHub wasn't read")
 				}
 			}
-			if !slices.Equal(asked, tc.want) {
-				t.Fatalf("asked %v, not %v", asked, tc.want)
+			// Either question can reach GitHub first. Below, the page shows the answer about the right repository.
+			mu.Lock()
+			got := slices.Sorted(slices.Values(asked))
+			mu.Unlock()
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("asked %v, not %v", got, tc.want)
 			}
 			if tc.noGH {
 				return

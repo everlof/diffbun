@@ -108,7 +108,7 @@ func firmwareRepoAPI(ctx context.Context, repo, endpoint string, limit int) ([]b
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "gh", "api", "repos/"+repo+strings.TrimSuffix("/"+endpoint, "/"))
-	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1")
+	cmd.Env = append(ghEnv(), "GH_PROMPT_DISABLED=1")
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -196,7 +196,7 @@ func summarySlot(r fw.Record) string {
 	if b.Origin == "build-folder" && b.Adapter == "build-folder/2" {
 		b.Adapter = "build-folder/1"
 	}
-	if b.Origin == "build-folder" && b.Analyzer == fw.ELFAnalyzer {
+	if b.Origin == "build-folder" && strings.HasPrefix(b.Analyzer, "elf/") {
 		b.Analyzer = "elf/1"
 	}
 	return fw.Identity([]any{b.Target, b.Workflow, b.Run, b.Attempt, b.Artifact, b.Adapter, b.Analyzer, r.ArtifactID}) + ".json"

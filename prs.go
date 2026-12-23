@@ -109,7 +109,7 @@ func PRSource(repo *Repo, ref string, a *Args, slug []string) (*Source, error) {
 			if len(fallback) == 0 {
 				fallback = repo.Github()
 			}
-			return GitPRSource(repo, ref, repo.RemoteFor(fallback), err.Error())
+			return GitPRSource(repo, ref, fallback, err.Error())
 		}
 		return nil, err
 	}
@@ -125,16 +125,18 @@ func PRSource(repo *Repo, ref string, a *Args, slug []string) (*Source, error) {
 	head, baseTip := prCommits(repo, pr, number, slug, a.measure)
 	s := sourceFromPR(pr, slug)
 	s.Repo = repo
-	if head == "" || baseTip == "" {
+	base := ""
+	if head != "" && baseTip != "" {
+		if base, err = repo.MergeBase(baseTip, head); err != nil {
+			fmt.Fprintf(os.Stderr, "review-lens: %v. Until then the patch and the files come from GitHub, and Analysis and running code don't work.\n", err)
+		}
+	}
+	if base == "" {
 		s.HeadMode = "patch"
 		if err := AddPRPatches(s, ref, where, repo.Root); err != nil {
 			return nil, err
 		}
 		return s, nil
-	}
-	base, err := repo.MergeBase(baseTip, head)
-	if err != nil {
-		return nil, err
 	}
 	s.Base = base
 	s.Head = head
@@ -178,7 +180,7 @@ func RemotePRSource(owner, name, number string) (*Source, error) {
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(os.Stderr, "review-lens: %s#%s from GitHub; no clone of %s found, so its files can't be read around the changes. Run review-lens once in a clone and it's remembered.\n", slug, number, slug)
+	fmt.Fprintf(os.Stderr, "review-lens: %s#%s from GitHub; no clone of %s found. The page has the files that changed; Analysis and running code need a clone. Run review-lens once in one and it's remembered.\n", slug, number, slug)
 	s := sourceFromPR(pr, []string{owner, name})
 	s.HeadMode = "patch"
 	if err := AddPRPatches(s, number, where, ""); err != nil {
@@ -187,18 +189,43 @@ func RemotePRSource(owner, name, number string) (*Source, error) {
 	return s, nil
 }
 func AddPRPatches(s *Source, ref string, where []string, cwd string) error {
-	args := append([]string{"pr", "diff", ref}, where...)
-	patchArgs := append(append([]string(nil), args...), "--patch")
-	raw, err := GH(cwd, patchArgs...)
-	if err != nil {
-		return err
+	// Two answers of GitHub's, asked for at once: the patch of each commit, and the change as a whole.
+	var raw [2]string
+	var errs [2]error
+	runFileJobs(2, func(i int) {
+		args := append([]string{"pr", "diff", ref}, where...)
+		if i == 0 {
+			args = append(args, "--patch")
+		}
+		raw[i], errs[i] = GH(cwd, args...)
+	})
+	for i, err := range errs {
+		if !refusedAsTooLarge(err) || len(s.Github) != 2 {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if i == 0 {
+			err = addListedCommits(s, cwd)
+		} else {
+			fmt.Fprintln(os.Stderr, "review-lens: GitHub gives no diff of a change this large, so the page is made from its list of the files.")
+			raw[i], err = listedDiff(s, cwd)
+		}
+		if err != nil {
+			return err
+		}
 	}
-	series := &Source{}
-	AddSeries(series, raw)
-	s.Commits = series.Commits
+	s.Patches = append(s.Patches, Patch{Text: raw[1]})
 	if s.FileCommits == nil {
 		s.FileCommits = map[string][]int{}
 	}
+	if errs[0] != nil {
+		return nil
+	}
+	series := &Source{}
+	AddSeries(series, raw[0])
+	s.Commits = series.Commits
 	for _, p := range series.Patches {
 		if p.Commit == nil {
 			continue
@@ -213,15 +240,11 @@ func AddPRPatches(s *Source, ref string, where []string, cwd string) error {
 			}
 		}
 	}
-	raw, err = GH(cwd, args...)
-	if err != nil {
-		return err
-	}
-	s.Patches = append(s.Patches, Patch{Text: raw})
 	return nil
 }
-func GitPRSource(repo *Repo, number, remote, why string) (*Source, error) {
-	baseLabel, err := repo.DefaultBase()
+func GitPRSource(repo *Repo, number string, slug []string, why string) (*Source, error) {
+	remote := repo.RemoteFor(slug)
+	baseLabel, err := repo.defaultBaseOf(remote)
 	if err != nil {
 		return nil, err
 	}
@@ -248,7 +271,6 @@ func GitPRSource(repo *Repo, number, remote, why string) (*Source, error) {
 	if err != nil {
 		return nil, err
 	}
-	slug := repo.Github()
 	n, _ := strconv.Atoi(number)
 	pr := map[string]any{"number": n, "url": nil}
 	if len(slug) == 2 {
@@ -388,11 +410,15 @@ func PickPR(argv []string) ([]string, error) {
 	for _, r := range rows {
 		slugs[r.Slug] = true
 	}
+	// Where nobody can type a number, an agent's shell or a script, each one has its whole title, and the name it opens by.
+	terminal := sourceTerminal(os.Stdout)
 	var refs []string
 	refWidth := 0
 	for _, r := range rows {
 		ref := "#" + strconv.Itoa(r.Number)
-		if len(slugs) > 1 {
+		if !terminal {
+			ref = r.Slug + ref
+		} else if len(slugs) > 1 {
 			_, name, ok := strings.Cut(r.Slug, "/")
 			if !ok {
 				name = r.Slug
@@ -404,14 +430,14 @@ func PickPR(argv []string) ([]string, error) {
 			refWidth = n
 		}
 	}
-	if refWidth > 16 {
+	if terminal && refWidth > 16 {
 		refWidth = 16
 	}
 	width := 100
 	if n, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && n > 0 {
 		width = n
 	}
-	color := sourceTerminal(os.Stdout) && os.Getenv("NO_COLOR") == ""
+	color := terminal && os.Getenv("NO_COLOR") == ""
 	dim := func(s string) string {
 		if color {
 			return "\033[2m" + s + "\033[0m"
@@ -441,13 +467,17 @@ func PickPR(argv []string) ([]string, error) {
 				room = 12
 			}
 			title := []rune(r.Title)
-			if len(title) > room {
+			if terminal && len(title) > room {
 				title = append(title[:room-1], '…')
 			}
 			fmt.Printf("  %3d  %-*s  %s%s  %s\n", n, refWidth, ref, draft, string(title), dim(meta))
 		}
 	}
-	if !sourceTerminal(os.Stdin) || !sourceTerminal(os.Stdout) {
+	if !terminal {
+		fmt.Printf("\nOpen one by its name, as in: review-lens %s\n", refs[0])
+		return nil, nil
+	}
+	if !sourceTerminal(os.Stdin) {
 		return nil, nil
 	}
 	fmt.Printf("\nOpen which? [1-%d, Enter for 1]: ", len(rows))

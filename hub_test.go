@@ -194,6 +194,69 @@ func TestHubConcurrentPublishingAndChannelStatus(t *testing.T) {
 		}
 	}
 }
+func TestAnAgentThatWritesIsInTheChat(t *testing.T) {
+	h := testHub(t)
+	agent := func(want string) {
+		t.Helper()
+		if got := h.Status()["agent"]; got != want {
+			t.Fatalf("the page says %q, not %q", got, want)
+		}
+	}
+	later := func(d time.Duration) { h.mu.Lock(); h.agentAt = h.agentAt.Add(-d); h.mu.Unlock() }
+	agent("none")
+	q, _ := h.Subscribe()
+	defer h.Unsubscribe(q)
+	told := func(want string) {
+		t.Helper()
+		for eventOfType(t, q, "status")["agent"] != want {
+		}
+	}
+	h.AgentJoins()
+	agent("joining")
+	told("joining")
+	// What the reader writes meanwhile waits for it, and nothing says that nobody is there.
+	if _, err := h.Chat("Hello?", "agent", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range h.History(10) {
+		if msg["from"] == "lens" {
+			t.Fatal(msg["text"])
+		}
+	}
+	later(agentJoins)
+	agent("none") // it never came, so the page asks for one
+	h.AgentActs()
+	agent("working") // it came after all, and hasn't listened yet
+	told("working")
+	h.AgentJoins()
+	agent("working")
+	later(time.Hour)
+	agent("away")
+	if h.AgentThere() {
+		t.Fatal("an hour later it's gone")
+	}
+}
+
+func TestAnAgentThatWaitsStaysListeningAsItWrites(t *testing.T) {
+	h := testHub(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { h.Take(ctx, time.Hour); close(done) }()
+	for deadline := time.Now().Add(5 * time.Second); h.Status()["agent"] != "listening"; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("it doesn't listen")
+		}
+	}
+	h.AgentActs()
+	if got := h.Status()["agent"]; got != "listening" {
+		t.Fatal(got)
+	}
+	cancel()
+	<-done
+	if got := h.Status()["agent"]; got != "listening" {
+		t.Fatal("it gets a moment to listen again:", got)
+	}
+}
 func TestHubDropsSlowConsumersWithoutBlocking(t *testing.T) {
 	h := testHub(t)
 	q, _ := h.Subscribe()
@@ -204,5 +267,26 @@ func TestHubDropsSlowConsumersWithoutBlocking(t *testing.T) {
 		t.Fatal("slow stream kept growing")
 	}
 	for range q {
+	}
+}
+
+// Jev can read one message while a later one goes straight to the agent, which acknowledges only what it took.
+func TestHubAcknowledgesInTheOrderMessagesCame(t *testing.T) {
+	h := testHub(t)
+	early := h.Post("you", "Show me the null checks, and why they're there", nil)
+	late := h.Post("you", "Is this safe?", nil)
+	h.ToAgent(late, nil, "")
+	if got := h.Take(context.Background(), 0); len(got) != 1 {
+		t.Fatal(got)
+	}
+	h.ToAgent(early, nil, "")
+	h.Ack(asInt(late["id"]))
+	if got := h.Queued(); len(got) != 1 || got[0] != asInt(early["id"]) {
+		t.Fatalf("the message that came after is gone too: %v", got)
+	}
+	h.ToAgent(late, nil, "")
+	h.Ack(asInt(late["id"]))
+	if got := h.Queued(); len(got) != 0 {
+		t.Fatalf("both came before it was acknowledged: %v", got)
 	}
 }

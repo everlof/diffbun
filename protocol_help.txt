@@ -44,8 +44,9 @@ Move
   {"do": "collapse", "paths": ["B.kt"], "on": true}    "paths": "all", or none, for every file shown
 
 Write
-  {"do": "note", "path": "B.kt", "line": 12, "text": "Ask why this retries"}
-                       a note among the reader's own, marked as yours; "text": "" removes it
+  {"do": "note", "path": "B.kt", "line": 12, "to": 14, "text": "Ask why this retries"}
+                       a note among the reader's own, marked as yours, on one line or, with "to", up to that one;
+                       "text": "" removes it
   {"do": "viewed", "paths": ["B.kt"], "on": true}
   {"do": "toast", "text": "Done"}
 

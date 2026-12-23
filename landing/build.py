@@ -163,16 +163,11 @@ def detach(page, name):
 
 
 def head_tags(example, front):
-    """What a shared link and a search result show, and the page's icon. They go first in the head, before the report's
-    style: Slack reads only the first 32 KB of a page, and the style alone is bigger than that."""
+    """What a shared link and a search result show. They go first in the head, before the report's style: Slack reads only
+    the first 32 KB of a page, and the style alone is bigger than that."""
     title = f"diffbun: {SLOGAN[0].lower()}{SLOGAN[1:-1]}" if front else f'diffbun · {example["name"]} #{example["number"]}'
     about = ABOUT if front else example["description"]
     address = PAGE if front or example["id"] == "vite" else f'{PAGE}{example["id"]}.html'
-    mark = re.search(r'<span class="demo-brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true">(.*?)</svg>',
-                     (SOURCE / "welcome.html").read_text(), re.S)[1]
-    icon = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>.old{stroke:#cf222e}.new{stroke:#1a7f37}</style>'
-            '<rect width="24" height="24" rx="5.5" fill="#fff"/><g fill="none" stroke="#1f2328" stroke-width="1.8" '
-            f'stroke-linecap="round" stroke-linejoin="round">{mark}</g></svg>')
     # The picture's address changes with the picture, so an app that keeps what it fetched once shows the new one.
     picture = f'{PAGE}og.png?v={hashlib.sha256((SOURCE / "og.png").read_bytes()).hexdigest()[:12]}'
     alt = f"diffbun: {SLOGAN} Beside the words, a pull request open in diffbun."
@@ -183,9 +178,8 @@ def head_tags(example, front):
             ("name", "twitter:card", "summary_large_image"), ("name", "twitter:image:alt", alt)]
     return title, "\n".join(
         [f'<meta {kind}="{name}" content="{html.escape(value)}">' for kind, name, value in tags] +
-        # The apps that show a site's icon beside a shared link take a picture; browsers take the SVG.
+        # The apps that show a site's icon beside a shared link take a picture; browsers take the report's own.
         [f'<link rel="canonical" href="{address}">', '<link rel="icon" href="icon.png" sizes="32x32">',
-         f'<link rel="icon" href="data:image/svg+xml,{urllib.parse.quote(icon)}" type="image/svg+xml">',
          '<link rel="apple-touch-icon" href="apple-touch-icon.png">'])
 
 
@@ -221,10 +215,9 @@ def picker_item(example):
     snippet = [row[:4] for row in rows[start:start + 6]]
     while snippet and not snippet[-1][3].strip():
         snippet.pop()
-    keys = ("id", "name", "language", "repo", "number", "files", "label", "question", "description")
+    keys = ("id", "name", "language", "number", "files", "label", "description")
     return {**{key: example[key] for key in keys},
             "showcase": example.get("showcase"),
-            "added": sum(f["add"] for f in files), "removed": sum(f["del"] for f in files),
             "location": f'{Path(core["path"]).name}:{line}', "snippet": snippet}
 
 
@@ -323,7 +316,7 @@ window.lensDemo = {
         if page.count(image_hook) != 1:
             raise ValueError("Image defaults changed; inspect the renderer before rebuilding")
         page = page.replace(image_hook, "const preferred = { mode: 'sideBySide', background: 'white' };")
-    payload = {"example": example, "repository": REPOSITORY, "examples": picker}
+    payload = {"example": example, "examples": picker}
     if example.get("showcase") == "firmware":
         payload["firmware"] = firmware_snapshot(example, data["files"])
     if example.get("analysis"):

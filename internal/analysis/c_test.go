@@ -1,9 +1,15 @@
 package analysis
 
 import (
+	"context"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf16"
+
+	ts "github.com/dcosson/treesitter-go"
 )
 
 func TestCDeclarationsAndReferences(t *testing.T) {
@@ -105,6 +111,56 @@ func TestCIncompleteSourceAndPhysicalPositions(t *testing.T) {
 	}
 	if ParseC([]byte(strings.Repeat(" ", (512<<10)+1))) != nil {
 		t.Fatal("oversized C source should not be parsed")
+	}
+}
+
+// The deadline can pass while the parser recovers from a syntax error.
+func TestParserStopsDuringRecovery(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	before := runtime.NumGoroutine()
+	for name, grammar := range map[string]*ts.Language{"C": cGrammar(), "TSX": webGrammar()} {
+		if tree := parseSyntax(ctx, grammar, []byte("int f( { ] ) x = = 1 }")); tree != nil {
+			t.Error(name, "returned a tree after its deadline")
+		}
+	}
+	for wait := 0; runtime.NumGoroutine() > before; wait++ {
+		if wait == 200 {
+			t.Fatal("a parser still runs after its deadline")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestLateParserIsLeftBehind(t *testing.T) {
+	source := []byte("int f(void) { return " + strings.Repeat("(", 60000))
+	start := time.Now()
+	if ParseC(source) != nil {
+		t.Error("accepted an unfinished file")
+	}
+	if took := time.Since(start); took > 4*time.Second {
+		t.Error("the deadline is 350 ms, the parser took", took)
+	}
+}
+
+func TestCColumnsOnALongLine(t *testing.T) {
+	source := "/* 🌱 */ enum e { A, B }; " + strings.Repeat("static item_t é = {.go = run}; ", 40) + "\n#define X(a) a + \\\n é /* ö */ + run\n"
+	lines := strings.Split(source, "\n")
+	check := func(p CPoint) {
+		units := utf16.Encode([]rune(lines[p.Line-1]))
+		if text := utf16.Encode([]rune(p.Name)); p.Column+len(text) > len(units) || !slices.Equal(units[p.Column:p.Column+len(text)], text) || source[p.Offset:p.Offset+len(p.Name)] != p.Name {
+			t.Errorf("%+v isn't in its place", p)
+		}
+	}
+	doc := ParseC([]byte(source))
+	if doc == nil || len(doc.Definitions) < 40 || len(doc.Uses) < 80 {
+		t.Fatalf("%+v", doc)
+	}
+	for _, d := range doc.Definitions {
+		check(d.CPoint)
+	}
+	for _, u := range doc.Uses {
+		check(u.CPoint)
 	}
 }
 

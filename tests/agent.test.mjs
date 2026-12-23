@@ -66,7 +66,7 @@ describe('review-lens run by an agent', { concurrency: false }, () => {
     assert.match(out, new RegExp(`review-lens wait --session ${port}`));
     assert.match(out, /stops by itself/);
     const status = JSON.parse(await runLens(['--session', port, 'status'], { env, timeout: 5_000 }));
-    assert.equal(status.agent, 'none');
+    assert.equal(status.agent, 'joining', 'the page expects the agent that had it served, and asks for no other');
     await runLens(['--session', port, 'stop'], { env, timeout: 5_000 });
     await waitFor(async () => (await sessionFiles(cache)).length === 0, { message: 'the server did not stop' });
     await waitFor(async () => !(await readdir(path.join(cache, 'serve'))).some(n => n.endsWith('.log')),

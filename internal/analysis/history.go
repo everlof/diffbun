@@ -49,12 +49,10 @@ func (e Engine) Evolution(base, saved, head Snapshot, test bool) []Evolution {
 		if v.line == 0 {
 			continue
 		}
-		if k.kind == "guard" && retainedGuard(original, current, k, v) {
-			restored[callOwner(k.owner)+"\x00"+k.kind+"\x00"+k.subject] = "The check is present in a different form."
-			continue
-		}
 		if got, ok := current.edits[k]; ok && got.line > 0 && got.fact == v.fact {
 			restored[callOwner(k.owner)+"\x00"+k.kind+"\x00"+k.subject] = ""
+		} else if k.kind == "guard" && retainedGuard(original, current, k, v) {
+			restored[callOwner(k.owner)+"\x00"+k.kind+"\x00"+k.subject] = "The check is present in a different form."
 		}
 	}
 	// Additions have no corresponding fact in the base revision.

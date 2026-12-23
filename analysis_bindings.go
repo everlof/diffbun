@@ -26,8 +26,11 @@ func (t callTarget) group(r *analysis.Resolver) string {
 	return t.lang + "\x00" + path.Dir(t.decl.Path)
 }
 
+// How long the compiler may take to check a folder and name its types, before the page does without.
+var typeCheckWait = 8 * time.Second
+
 func (s *LensServer) typeCheckContext() (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), typeCheckWait)
 	go func() {
 		select {
 		case <-s.Hub.done:

@@ -1,26 +1,22 @@
-/* The report's own colours, so opening one doesn't flash. */
-:root {
-  color-scheme: light dark; font: 14px system-ui, sans-serif;
-  --bg: light-dark(#ffffff, #0d1117); --bg2: light-dark(#f6f8fa, #151b23); --line: light-dark(#d1d9e0, #3d444d);
-  --fg: light-dark(#1f2328, #e6edf3); --fg2: light-dark(#59636e, #9198a1); --accent: light-dark(#0969da, #4493f8);
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--fg); }
-#bar { height: 38px; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: var(--bg2); border-bottom: 1px solid var(--line); }
-#bar[hidden] { display: none; }
-#bar strong { font-size: 13px; }
-#pr { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); }
-.grow { flex: 1; }
-#github { color: var(--accent); text-decoration: none; }
-/* A review that opens at once goes straight to the report. */
-#bar, #status { animation: late .4s step-end; }
-@keyframes late { from { opacity: 0; } }
+/* The bar stands as the page's own does, with the title and the link where they will be. */
+#bar { display: flex; flex-direction: column; justify-content: center; height: 56px; padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--bg2); }
+#pr { margin: 0; overflow: hidden; font-size: 16px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+#pr span { color: var(--fg2); font-weight: 400; }
+#github { align-self: flex-start; color: var(--fg2); font-size: 12px; text-decoration: none; }
 #github:hover { text-decoration: underline; }
-#status { max-width: 560px; margin: 16vh auto 0; padding: 0 24px; }
-#status h1 { font-size: 22px; font-weight: 600; }
-#status p { line-height: 1.5; color: var(--fg2); }
-#retry { margin-top: 12px; padding: 8px 14px; background: var(--accent); color: light-dark(#ffffff, #0d1117); border: 0; border-radius: 6px; cursor: pointer; font: inherit; }
-#report { position: absolute; top: 38px; left: 0; width: 100%; height: calc(100vh - 38px); border: 0; }
+#status { max-width: 656px; margin: 12vh auto 0; padding: 16px 24px; }
+#status-title { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
+/* What went wrong stands in a box, as on the page. */
+#status-detail.why { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg2); color: var(--fg); overflow-wrap: anywhere; white-space: pre-wrap; }
+#start { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg2); }
+#command { flex: 1; min-width: 0; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; user-select: all; }
+#copy { min-width: 64px; }
+#retry { margin-top: 16px; }
+#bar[hidden], #github[hidden], #status[hidden], #status-detail[hidden], #start[hidden] { display: none; }
+/* A review that opens at once goes straight to the report. */
+#bar, #status { animation: late 0.4s step-end; }
+@keyframes late { from { opacity: 0; } }
+#report { position: absolute; top: 56px; left: 0; width: 100%; height: calc(100vh - 56px); border: 0; }
 #bar[hidden] ~ #report { top: 0; height: 100vh; }
 /* The report measures its toolbar before the frame fires load. */
 #report[hidden] { display: block; visibility: hidden; }

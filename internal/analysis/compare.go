@@ -82,11 +82,13 @@ func collect(s Snapshot, changed map[int]int) scopeFacts {
 			}
 			// Include unchanged occurrences so that moving or duplicating a
 			// statement within the function cannot look like its removal.
-			k := factKey{key, f.Kind, f.Subject}
-			if _, found := out.edits[k]; found {
-				out.edits[k] = occurrence{}
-			} else {
-				out.edits[k] = occurrence{line, f}
+			keys := [2]factKey{{key, f.Kind, f.Subject}, tested(key, f)}
+			for _, k := range keys {
+				if _, found := out.edits[k]; found {
+					out.edits[k] = occurrence{}
+				} else if k.kind != "" {
+					out.edits[k] = occurrence{line, f}
+				}
 			}
 		}
 	}

@@ -6,18 +6,13 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright';
-import { newPage, runLens, settled, startServer, testEnvironment } from './helpers.mjs';
+import { crowded, launchBrowser, newPage, NO_BROWSER, runLens, settled, startServer, testEnvironment } from './helpers.mjs';
 
 const exec = promisify(execFile);
-let browser, dir, repo, report, patchReport;
+let browser, dir, repo, report, patchReport, linkReport;
 before(async () => {
-  try {
-    browser = await chromium.launch({ channel: 'chrome' });
-  } catch (e) {
-    if (!/Chromium distribution 'chrome' is not found|Executable doesn't exist/.test(e.message)) throw e;
-    return;
-  }
+  browser = await launchBrowser();
+  if (!browser) return;
   dir = await mkdtemp(path.join(os.tmpdir(), 'lens-visuals-'));
   repo = path.join(dir, 'repo');
   const git = (...args) => exec('git', ['-C', repo, '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args]);
@@ -61,9 +56,29 @@ before(async () => {
   };
   report = await generate('main...feature', 'review');
   const patch = path.join(dir, 'review.patch');
-  await writeFile(patch, (await git('diff', 'main...feature')).stdout + Array.from({ length: 240 }, (_, n) =>
-    `diff --git a/lib/f${n}.ts b/lib/f${n}.ts\nnew file mode 100644\n--- /dev/null\n+++ b/lib/f${n}.ts\n@@ -0,0 +1 @@\n+export const name${n} = ${n}\n`).join(''));
+  const added = (name, lines) => `diff --git a/${name} b/${name}\nnew file mode 100644\n--- /dev/null\n+++ b/${name}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(line => `+${line}\n`).join('')}`;
+  // One of them has a path that no phone has room for.
+  await writeFile(patch, (await git('diff', 'main...feature')).stdout + Array.from({ length: 240 }, (_, n) => added(`lib/f${n}.ts`, [`export const name${n} = ${n}`])).join('') +
+    added('services/checkout/src/main/java/com/example/checkout/payments/retrying-payment-client.ts',
+      Array.from({ length: 120 }, (_, n) => `export async function pay${n}() { try { return await fetch("/pay/${n}"); } catch (error) { throw new Error("payment ${n} failed"); } }`)));
   patchReport = await generate(patch, 'patch');
+  // A link in a file's place is two entries for one path.
+  await writeFile(patch, `diff --git a/lib/app.ts b/lib/app.ts
+deleted file mode 100644
+--- a/lib/app.ts
++++ /dev/null
+@@ -1,3 +0,0 @@
+-one
+-two
+-three
+diff --git a/lib/app.ts b/lib/app.ts
+new file mode 120000
+--- /dev/null
++++ b/lib/app.ts
+@@ -0,0 +1 @@
++main.ts
+`);
+  linkReport = await generate(patch, 'link');
 });
 
 after(async () => {
@@ -72,10 +87,10 @@ after(async () => {
 });
 const view = (page, name) => page.locator(`#visual-views [data-view="${name}"]`);
 const current = page => page.locator('.file.cur .fh .path').getAttribute('title');
-const cursor = page => page.locator('.file .cur .im[data-k]').first().getAttribute('data-k');
+const cursor = page => page.locator('.file [aria-current] .im[data-k]').first().getAttribute('data-k');
 
 test('visual overviews are lazy, drill down and share local path search with the map', async t => {
-  if (!browser) return t.skip('Chrome is required');
+  if (!browser) return t.skip(NO_BROWSER);
   const page = await newPage(browser, report, t);
   assert.equal(await page.locator('#visual-body *').count(), 0);
   const requests = [];
@@ -102,8 +117,16 @@ test('visual overviews are lazy, drill down and share local path search with the
   assert.deepEqual(requests, []);
 });
 
+test('a file that a link replaced has a tile for each of its entries', { timeout: 20_000 }, async t => {
+  if (!browser) return t.skip(NO_BROWSER);
+  const page = await newPage(browser, linkReport, t);
+  await page.keyboard.press('Shift+V');
+  const tiles = await page.locator('.vis-tile').evaluateAll(tiles => tiles.map(tile => tile.getAttribute('aria-label')));
+  assert.deepEqual(tiles.map(label => label.split(' · ').slice(0, 3)), [['lib/app.ts', '1 file', '3 changed'], ['lib/app.ts', '1 file', '1 changed']]);
+});
+
 test('move endpoints and strips navigate to a precise diff row', async t => {
-  if (!browser) return t.skip('Chrome is required');
+  if (!browser) return t.skip(NO_BROWSER);
   const page = await newPage(browser, report, t);
   await page.locator('[data-visuals]').click();
   await view(page, 'moves').click();
@@ -135,7 +158,7 @@ test('move endpoints and strips navigate to a precise diff row', async t => {
 });
 
 test('timeline uses the selected commit and public signatures compare both sides in a served review', async t => {
-  if (!browser) return t.skip('Chrome is required');
+  if (!browser) return t.skip(NO_BROWSER);
   const server = await startServer(repo, dir);
   t.after(() => server.stop());
   const page = await newPage(browser, server.url, t);
@@ -159,7 +182,7 @@ test('timeline uses the selected commit and public signatures compare both sides
 });
 
 test('wide patches keep charts bounded and all files reachable on a phone', async t => {
-  if (!browser) return t.skip('Chrome is required');
+  if (!browser) return t.skip(NO_BROWSER);
   const page = await newPage(browser, patchReport, t);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.keyboard.press('Shift+V');
@@ -170,8 +193,10 @@ test('wide patches keep charts bounded and all files reachable on a phone', asyn
     await settled(page);
     assert.ok(await page.locator('#visual-body *').count() < 1300);
     assert.ok(await page.locator('#map-dialog').evaluate(el => el.scrollWidth <= el.clientWidth + 1), name);
+    assert.deepEqual(await crowded(page, '#map-dialog', [390, 320]), [], name);
   }
   await view(page, 'strips').click();
+  assert.equal(await page.locator('.vis-strip-row', { hasText: 'retrying-payment-client.ts' }).count(), 1, 'the long path is among those');
   assert.equal(await page.locator('.vis-scroll .vis-strip-row').count(), 32);
   await page.locator('[data-page="1"]').click();
   assert.equal(await page.locator('[data-page="0"]').count(), 1);

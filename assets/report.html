@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <meta name="generator" content="review-lens">
 <title>__TITLE__</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='.3' y='.3' width='23.4' height='23.4' rx='5.7' fill='%23fff' stroke='%23d1d9e0' stroke-width='.6'/%3E%3Cg transform='translate(2.6 2.2) scale(.78)' fill='none' stroke='%231f2328' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath stroke='%23cf222e' d='M7 11C3 3 6 1 8 4l3 6'/%3E%3Cpath stroke='%231a7f37' d='M14 10c0-7 4-9 5-6 1 2-1 5-3 7'/%3E%3Cpath d='M20 16c0 4-3 6-8 6s-8-2-8-6 4-6 8-6 8 2 8 6ZM9 15v.1M15 15v.1m-5 3 2 1 2-1'/%3E%3C/g%3E%3C/svg%3E">
 <style>
 __CSS__
 </style>
@@ -27,7 +28,7 @@ __CSS__
       <span class="lbl">Permissions</span><span class="count"></span>
     </button>
     <div class="tog-group" role="group" aria-label="Panels">
-      <button class="tog" id="chat-btn" title="Chat with the agent and Jev (c)" hidden><span class="dot"></span> Chat</button>
+      <button class="tog" id="chat-btn" title="Chat with the agent and Jev (c)" hidden><span class="dot"></span> Chat<span class="count" id="chat-count"></span></button>
       <button class="tog" id="threads-btn" title="Threads: what you, the agent and reviewers said at lines, and what waits for an answer" hidden><svg class="top-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2.5h12v8H7L3 14v-3.5H2zM5 5.5h6M5 8h3"/></svg><span class="top-label">Threads</span><span class="count" id="threads-count"></span></button>
       <button class="tog" id="notes-btn" title="Your notes on this change"><svg class="top-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 1.5h10v9l-4 4H3zM9 14v-4h4M5.5 5h5M5.5 7.5h3"/></svg><span class="top-label">Notes</span><span class="count" id="notes-count"></span></button>
     </div>
@@ -39,7 +40,7 @@ __CSS__
   <aside class="side" id="side">
     <div class="side-head">
       <div class="search-wrap">
-        <input id="path-filter" type="search" placeholder="Filter files: onboarding  *.kt  !test" spellcheck="false" autocomplete="off">
+        <input id="path-filter" type="search" placeholder="Filter files" spellcheck="false" autocomplete="off">
       </div>
       <div class="side-row">
         <span class="field">Group <lens-select id="group-by" aria-label="Group files by">
@@ -121,7 +122,7 @@ __CSS__
           <button class="tog" id="nums-btn" title="Show the score beside each line (#)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 2.5 5 13.5M11 2.5l-1.5 11M3 6h10.5M2.5 10H13"/></svg><span class="lbl">Scores</span></button>
         </div>
         <button class="btn" id="display-btn" popovertarget="display-menu" title="Display settings">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h4m3 0h5M2 11h7m3 0h2M6 3.5h3v3H6zM9 9.5h3v3H9z"/></svg><span class="lbl">Display</span>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h4m3 0h5M2 11h7m3 0h2M6 3.5h3v3H6zM9 9.5h3v3H9z"/></svg><span class="lbl">Display</span><svg class="drop" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>
         </button>
         <div popover id="display-menu" aria-label="Display settings">
           <div class="tb-group" id="source-group" title="Where line importance comes from (a)">
@@ -129,7 +130,10 @@ __CSS__
             <div class="seg" id="source-seg"></div>
           </div>
           <button class="tog" id="imports-btn" title="Fold each run of import lines into one row, and leave out hunks that only change imports (i)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.75 13.5 4.5v7L8 14.25 2.5 11.5v-7Z"/><path d="M2.5 4.5 8 7.25l5.5-2.75M8 7.25v7"/></svg><span class="lbl">Hide imports</span></button>
-          <button class="tog" id="heat-btn" title="Importance colours: strip, full lines or off (h)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14.5c2.9 0 4.75-2 4.75-4.6 0-3.15-2.8-4.65-3.4-7.9-1.45 1.1-2.2 2.55-2.2 4-.95-.55-1.6-1.4-1.8-2.4-1.45 1.35-2.1 3-2.1 5.15 0 3.75 1.95 5.75 4.75 5.75Z"/></svg><span class="lbl">Heat</span></button>
+          <div class="tb-group" id="heat-group" title="How the lines' importance shows in colour (h)">
+            <span class="tb-label"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14.5c2.9 0 4.75-2 4.75-4.6 0-3.15-2.8-4.65-3.4-7.9-1.45 1.1-2.2 2.55-2.2 4-.95-.55-1.6-1.4-1.8-2.4-1.45 1.35-2.1 3-2.1 5.15 0 3.75 1.95 5.75 4.75 5.75Z"/></svg><span class="lbl">Heat</span></span>
+            <div class="seg" id="heat-seg"><button data-v="strip">Strip</button><button data-v="full">Lines</button><button data-v="off">Off</button></div>
+          </div>
           <div class="tb-group" id="theme-group" title="Light, dark, or as the system has it (t)">
             <span class="tb-label"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.75"/><path d="M8 2.25v11.5a5.75 5.75 0 0 0 0-11.5Z" fill="currentColor"/></svg><span class="lbl">Theme</span></span>
             <div class="seg" id="theme-seg"><button data-v="auto">Auto</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div>
@@ -145,17 +149,17 @@ __CSS__
       </div>
       <div class="tb-group nav">
         <span class="focus-pos" id="focus-pos" aria-live="polite"></span>
-        <button class="btn" id="prev-focus" title="Previous focus line (N, Shift+n)" aria-label="Previous focus line"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4"/></svg></button>
+        <button class="btn" id="prev-focus" title="Previous focus line (N)" aria-label="Previous focus line"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4"/></svg></button>
         <button class="btn primary" id="next-focus" title="Next focus line (n)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4"/></svg><span class="lbl">Next focus</span></button>
       </div>
       <div class="lens-bar" id="lens-bar" hidden></div>
-      <div class="update-bar" id="update-bar" hidden></div>
+      <div class="update-bar" id="update-bar" role="status" hidden></div>
     </div>
+    <div class="empty" id="empty" hidden>No files match the filters. <button class="link" id="clear-filters" title="Clear all filters and the code search (X)">Clear filters</button></div>
     <section class="overview" id="overview"></section>
     <section class="conversation" id="reviewers" hidden></section>
     <section class="conversation" id="conversation" hidden></section>
     <div class="files" id="files"></div>
-    <div class="empty" id="empty" hidden>No files match the filters. <button class="link" id="clear-filters" title="Clear all filters and the code search (X)">Clear filters</button></div>
     <section class="completion" id="completion" hidden></section>
     <footer class="foot" id="foot"></footer>
   </main>
@@ -183,7 +187,7 @@ __CSS__
     <div class="chat-head">
       <h2>Chat</h2>
       <span class="chat-status" id="chat-status"></span>
-      <button class="icon-btn" id="chat-close" aria-label="Close the chat"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+      <button class="icon-btn" id="chat-close" title="Close the chat" aria-label="Close the chat"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
       <div class="seg" id="chat-to" title="Who gets what you write">
         <button data-v="auto" title="Jev changes the page when that's what you ask for; anything else goes to the agent">Auto</button>
         <button data-v="agent" title="Everything goes to the agent">Agent</button>
@@ -210,7 +214,7 @@ __CSS__
     <div class="chat-log" id="chat-log" aria-live="polite"></div>
     <div class="chat-busy" id="chat-busy" hidden></div>
     <form class="chat-form" id="chat-form">
-      <textarea id="chat-input" rows="1" spellcheck="true" aria-label="Message"></textarea>
+      <textarea id="chat-input" rows="1" spellcheck="true" aria-label="Message" placeholder="Message the agent"></textarea>
       <button class="btn primary" type="submit">Send</button>
     </form>
   </aside>
@@ -221,7 +225,7 @@ __CSS__
     <div class="drawer-actions">
       <button class="btn" id="notes-copy">Copy Markdown</button>
       <button class="btn" id="notes-save">Save .md</button>
-      <button class="icon-btn" id="notes-close" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+      <button class="icon-btn" id="notes-close" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
     </div>
   </div>
   <div class="drawer-body" id="notes-list"></div>
@@ -231,7 +235,7 @@ __CSS__
     <h2>Threads</h2>
     <div class="drawer-actions">
       <button class="tog" id="threads-show" title="Hide the files without threads and fold the other rows; n and N step from thread to thread">Only threads in the diff</button>
-      <button class="icon-btn" id="threads-close" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+      <button class="icon-btn" id="threads-close" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
     </div>
   </div>
   <div class="threads-filter" id="threads-filter"></div>
@@ -247,7 +251,7 @@ __CSS__
       <button class="btn" id="map-fit" title="Fit map to window" aria-label="Fit map to window">Fit</button>
       <button class="icon-btn" id="map-in" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8 3v10"/></svg></button>
     </div>
-    <button class="icon-btn" id="map-close" aria-label="Close change map" title="Close change map (Esc)" autofocus><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+    <button class="icon-btn" id="map-close" aria-label="Close change map" title="Close change map (Esc)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
   </div>
   <div id="visual-controls">
     <div id="visual-views" class="seg" role="group" aria-label="Change views"></div>
@@ -257,8 +261,8 @@ __CSS__
       <div class="seg" role="group" aria-label="Show boundaries"></div>
     </div>
   </div>
-  <div id="visual-body" hidden></div>
-  <div id="map-viewport">
+  <div id="visual-body" tabindex="-1" autofocus hidden></div>
+  <div id="map-viewport" tabindex="-1" autofocus>
     <div id="map-frame"><div id="map-graph"></div></div>
   </div>
   <div class="map-foot"><span id="map-detail" role="status"></span><span id="map-key"></span></div>
@@ -266,24 +270,24 @@ __CSS__
 <dialog id="firmware-dialog" class="modal-card" aria-labelledby="firmware-title">
   <div class="drawer-head">
     <h2 id="firmware-title">C &amp; firmware</h2>
-    <button class="icon-btn" id="firmware-close" aria-label="Close firmware"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+    <button class="icon-btn" id="firmware-close" title="Close (Esc)" aria-label="Close firmware"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
   </div>
-  <div id="firmware-body" class="drawer-body"></div>
+  <div id="firmware-body" class="drawer-body" tabindex="-1" autofocus></div>
 </dialog>
 <dialog id="analysis-dialog" class="modal-card" aria-labelledby="analysis-title">
   <div class="drawer-head">
     <h2 id="analysis-title">Static analysis</h2>
-    <button class="icon-btn" id="analysis-close" aria-label="Close analysis"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+    <button class="icon-btn" id="analysis-close" title="Close (Esc)" aria-label="Close analysis"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
   </div>
-  <div class="drawer-body" id="analysis-body"></div>
+  <div class="drawer-body" id="analysis-body" tabindex="-1" autofocus></div>
   <div class="analysis-footer" hidden><button class="btn primary" id="analysis-show">Show in diff</button></div>
 </dialog>
 <dialog id="summary-dialog" class="modal-card" aria-labelledby="summary-title">
   <div class="drawer-head">
     <h2 id="summary-title">Review summary</h2>
-    <button class="icon-btn" id="summary-close" aria-label="Close summary"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+    <button class="icon-btn" id="summary-close" title="Close (Esc)" aria-label="Close summary"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
   </div>
-  <div id="summary-body" class="drawer-body"></div>
+  <div id="summary-body" class="drawer-body" tabindex="-1" autofocus></div>
 </dialog>
 <dialog id="since-dialog" aria-labelledby="since-title">
   <div class="drawer-head">
@@ -293,18 +297,16 @@ __CSS__
   <div id="since-content"></div>
 </dialog>
 <dialog id="merge-dialog" class="modal-card" aria-labelledby="merge-title"></dialog>
-<div class="modal" id="review-modal" hidden>
-  <div class="modal-card review-card" role="dialog" aria-labelledby="review-title" id="review-card"></div>
-</div>
-<div class="modal" id="help" hidden>
-  <div class="modal-card" role="dialog" aria-labelledby="help-title">
-    <div class="drawer-head"><h2 id="help-title">Keyboard</h2><button class="icon-btn" id="help-close" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+<dialog id="review-dialog" class="modal-card" aria-labelledby="review-title"><div class="review-card" id="review-card"></div></dialog>
+<dialog id="help" class="modal-card" aria-labelledby="help-title">
+  <div class="drawer-head"><h2 id="help-title">Keyboard</h2><button class="icon-btn" id="help-close" title="Close (Esc)" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></div>
+  <div class="drawer-body" tabindex="-1" autofocus>
     <div class="help-grid" id="help-grid"></div>
-    <p class="help-foot" id="help-foot">Click a line number to write a note. In Filters, click a chip to include it and Shift-click to exclude it. Notes, flags, viewed files and settings stay in this browser.</p>
+    <p class="help-foot" id="help-foot">Click a line number to write a note. In Filters, click a chip to include it and Shift-click to exclude it. Notes, flags and viewed files are for you: they aren't posted.</p>
   </div>
-</div>
+</dialog>
 <div class="tip" id="tip" hidden></div>
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
 <script id="data" type="application/json">__DATA__</script>
 __CONTENTS__
 __PREVIEWS__

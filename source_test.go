@@ -139,6 +139,28 @@ func TestSourceLocalAndStaged(t *testing.T) {
 		t.Fatal("staged content mismatch")
 	}
 }
+func TestSourceStagedNamesFilesWithConflicts(t *testing.T) {
+	root := sourceFixture(t)
+	sourceGit(t, root, "checkout", "-qb", "ours", "main")
+	sourceWrite(t, root, "both.txt", "ours\n")
+	sourceGit(t, root, "add", "both.txt")
+	sourceGit(t, root, "commit", "-qm", "Ours")
+	sourceGit(t, root, "checkout", "-qb", "theirs", "main")
+	sourceWrite(t, root, "both.txt", "theirs\n")
+	sourceWrite(t, root, "one.txt", "theirs\n")
+	sourceGit(t, root, "add", "both.txt", "one.txt")
+	sourceGit(t, root, "commit", "-qm", "Theirs")
+	sourceGit(t, root, "checkout", "-q", "ours")
+	if _, err := RunProcess([]string{"git", "-C", root, "merge", "-q", "theirs"}, "", true, 0); err == nil {
+		t.Fatal("the merge has no conflict")
+	}
+	a := sourceArgs(root)
+	a.Staged = true
+	s, files := sourceLoad(t, a)
+	if len(files) != 1 || files["one.txt"] == nil || !strings.HasSuffix(s.Description, "leaves them out: `both.txt`.") {
+		t.Fatalf("%d files, %q", len(files), s.Description)
+	}
+}
 func TestSourceCommitAndPatchSeries(t *testing.T) {
 	root := sourceFixture(t)
 	a := sourceArgs(root)
@@ -162,6 +184,95 @@ func TestSourceCommitAndPatchSeries(t *testing.T) {
 	if _, err := ResolveSource(a); err == nil {
 		t.Fatal("mixed patch and worktree should fail")
 	}
+	for _, other := range []*Args{{Sources: []string{"main"}}, {Sources: []string{"515"}}, {PR: "515"}, {Base: "main"}} {
+		other.Repo, other.NoGH, other.Worktree = root, true, true
+		if _, err := ResolveSource(other); err == nil || !strings.Contains(err.Error(), "compare with HEAD") {
+			t.Fatalf("a revision, pull request or base with --worktree: %v", err)
+		}
+		if _, load := stagedPRIdentity(other); load != nil {
+			t.Fatal("--worktree should not open a pull request")
+		}
+	}
+}
+func TestSourceBranchNamedLikeAFile(t *testing.T) {
+	root := sourceFixture(t)
+	sourceWrite(t, root, "feature", "a file\n")
+	t.Chdir(root)
+	a := sourceArgs(root)
+	a.Sources = []string{"feature"}
+	if s, err := ResolveSource(a); err != nil || s.HeadMode != "commit" || s.HeadLabel != "feature" {
+		t.Fatalf("the branch is what's meant: %+v %v", s, err)
+	}
+	a.Sources = []string{"./feature"}
+	if s, err := ResolveSource(a); err != nil || s.HeadMode != "patch" {
+		t.Fatalf("the file: %+v %v", s, err)
+	}
+}
+func TestSourceMergeCommit(t *testing.T) {
+	root := sourceFixture(t)
+	t.Setenv("REVIEW_LENS_CACHE", t.TempDir())
+	sourceGit(t, root, "checkout", "-q", "main")
+	sourceWrite(t, root, "main.txt", "main\n")
+	sourceGit(t, root, "add", "main.txt")
+	sourceGit(t, root, "commit", "-qm", "Work on main")
+	sourceGit(t, root, "merge", "-q", "--no-ff", "-m", "Merge safer loading", "-m", "It never loads without an id.", "feature")
+	sha := sourceGit(t, root, "rev-parse", "HEAD")
+	a := sourceArgs(root)
+	a.Sources = []string{sha}
+	s, files := sourceLoad(t, a)
+	if s.Title != "Merge safer loading" || s.Description != "It never loads without an id." || s.Label != sha[:10] || len(s.Commits) != 3 || len(files) != 5 {
+		t.Fatalf("merge commit: %+v files=%d", s, len(files))
+	}
+}
+func TestSourceSaysWhichUntrackedFilesItLeavesOut(t *testing.T) {
+	root := sourceFixture(t)
+	for i := range 300 {
+		sourceWrite(t, root, fmt.Sprintf("build/%03d.o", i), "")
+	}
+	a := sourceArgs(root)
+	a.Worktree = true
+	s, err := ResolveSource(a)
+	if err != nil || len(s.Untracked) != 300 || s.Description != "" {
+		t.Fatalf("300 untracked files: %d, %q, %v", len(s.Untracked), s.Description, err)
+	}
+	sourceWrite(t, root, "src/new.txt", "")
+	s, err = ResolveSource(a)
+	if err != nil || len(s.Untracked) != 300 || !strings.Contains(s.Description, "first 300 of 301") {
+		t.Fatalf("301 untracked files: %d, %q, %v", len(s.Untracked), s.Description, err)
+	}
+}
+func TestSourceDefaultBaseAfterARename(t *testing.T) {
+	root := sourceFixture(t)
+	sourceGit(t, root, "update-ref", "refs/remotes/origin/main", "main")
+	sourceGit(t, root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
+	s, files := sourceLoad(t, sourceArgs(root))
+	if s.BaseLabel != "origin/main" || len(files) != 5 {
+		t.Fatalf("base %q, %d files", s.BaseLabel, len(files))
+	}
+}
+func TestSourceSignedCommits(t *testing.T) {
+	root := sourceFixture(t)
+	gpg := filepath.Join(t.TempDir(), "gpg")
+	script := "#!/bin/sh\ncat >/dev/null\ncase \"$*\" in\n*--verify*) echo '[GNUPG:] GOODSIG 1234567890ABCDEF Test'; echo 'gpg: Good signature from Test' >&2 ;;\n*) echo '[GNUPG:] SIG_CREATED ' >&2; printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nxx\\n-----END PGP SIGNATURE-----\\n' ;;\nesac\n"
+	if err := os.WriteFile(gpg, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	sourceGit(t, root, "config", "gpg.program", gpg)
+	sourceGit(t, root, "config", "log.showSignature", "true")
+	sourceWrite(t, root, "app/src/main/kotlin/a/Repo.kt", "package a\n\nclass Repo\n")
+	sourceGit(t, root, "commit", "-qaS", "-m", "Sign this one")
+	t.Setenv("REVIEW_LENS_CACHE", t.TempDir())
+	a := sourceArgs(root)
+	a.Sources = []string{"main...feature"}
+	s, files := sourceLoad(t, a)
+	if len(s.Commits) != 3 || !isObjectID(s.Commits[2].SHA) || s.Commits[2].Subject != "Sign this one" {
+		t.Fatalf("commits: %+v", s.Commits)
+	}
+	for _, line := range files["app/src/main/kotlin/a/Repo.kt"].Changed() {
+		if line.T == 1 && (line.Commit == nil || *line.Commit != 2) {
+			t.Fatalf("%q is attributed to %v", line.Text, line.Commit)
+		}
+	}
 }
 func TestSourceFilters(t *testing.T) {
 	root := sourceFixture(t)
@@ -180,6 +291,14 @@ func TestSourceFilters(t *testing.T) {
 	_, files = sourceLoad(t, a)
 	if len(files) != 1 || files["app/src/main/kotlin/a/Repo.kt"] == nil {
 		t.Fatalf("combined filters: %v", files)
+	}
+	a = sourceArgs(root)
+	a.Sources = []string{"main...feature"}
+	for folder, want := range map[string]int{"./app/src/main/": 2, "/app/src/main": 2, "app/src/main/kotlin/a/Repo.kt": 1, "app/src/ma": 0, ".": 5} {
+		a.Path = []string{folder}
+		if _, files = sourceLoad(t, a); len(files) != want {
+			t.Errorf("--path %s: %d files, want %d", folder, len(files), want)
+		}
 	}
 }
 func TestPRTargets(t *testing.T) {
@@ -292,6 +411,33 @@ func TestSourceRepoDiscoveryUnusualPathAndRemoteRewrite(t *testing.T) {
 	realRoot, _ := filepath.EvalSymlinks(root)
 	if repo.Root != realRoot || repo.Home != realRoot || !reflect.DeepEqual(repo.Github(), []string{"team", "repo"}) {
 		t.Fatalf("unusual checkout/remote rewrite mismatch: %+v, %v", repo, repo.Github())
+	}
+}
+
+func TestSourceGitHubRemotes(t *testing.T) {
+	for url, want := range map[string][]string{
+		"git@github.com:acme/app.git":               {"acme", "app"},
+		"git@github.com-app:acme/app.git":           {"acme", "app"},
+		"ssh://git@ssh.github.com:443/acme/app.git": {"acme", "app"},
+		"https://github.com/acme/app/":              {"acme", "app"},
+		"git@github.com:1234/app.git":               {"1234", "app"},
+		"https://github.example.com/acme/app.git":   nil,
+	} {
+		if got := githubSlug(url); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v want %v", url, got, want)
+		}
+	}
+	// A partial clone's remotes say what they leave out.
+	root := sourceFixture(t)
+	sourceGit(t, root, "remote", "add", "origin", "https://github.com/acme/app.git")
+	sourceGit(t, root, "config", "remote.origin.promisor", "true")
+	sourceGit(t, root, "config", "remote.origin.partialclonefilter", "blob:none")
+	repo, err := NewRepo(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sourceGit(t, root, "remote", "-v"), "[blob:none]") || !reflect.DeepEqual(repo.Github(), []string{"acme", "app"}) {
+		t.Fatalf("partial clone: %v", repo.Github())
 	}
 }
 

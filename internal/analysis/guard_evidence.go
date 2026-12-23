@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"cmp"
 	"go/ast"
 	"go/token"
 )
@@ -32,22 +33,27 @@ func goEnclosedGuard(out Facts, body *ast.BlockStmt, line func(token.Pos) int) {
 	}
 }
 
-// A binding and its check must be consecutive statements in the same
-// block. The comparison also requires a unique call, variable and guard.
+// A binding and its check must be consecutive statements in the same block,
+// or one if statement. The comparison also requires a unique call, variable
+// and guard.
 func goCheckedResults(out Facts, list []ast.Stmt, line func(token.Pos) int) {
 	for i, stmt := range list {
 		check, ok := stmt.(*ast.IfStmt)
-		if !ok || i == 0 || check.Init != nil || check.Else != nil || len(check.Body.List) == 0 {
+		if !ok || check.Else != nil || len(check.Body.List) == 0 {
 			continue
 		}
-		if _, returns := check.Body.List[len(check.Body.List)-1].(*ast.ReturnStmt); !returns {
+		binding := check.Init
+		if binding == nil && i > 0 {
+			binding = list[i-1]
+		}
+		if !goReturns(check.Body.List[len(check.Body.List)-1]) {
 			continue
 		}
 		cond, ok := check.Cond.(*ast.BinaryExpr)
 		if !ok || cond.Op != token.NEQ {
 			continue
 		}
-		assign, ok := list[i-1].(*ast.AssignStmt)
+		assign, ok := binding.(*ast.AssignStmt)
 		if !ok || len(assign.Rhs) != 1 || len(assign.Lhs) == 0 {
 			continue
 		}
@@ -83,9 +89,26 @@ func kotlinNullReturn(out Facts, ts []string, line int) {
 	}
 }
 
+// tested keys an early exit by what it tests, however that is written.
+func tested(owner ownerKey, f Fact) factKey {
+	if f.Subject == "" || f.Kind != "guard" && f.Kind != "joined" {
+		return factKey{}
+	}
+	return factKey{owner, "tested", f.Operator + " " + cmp.Or(f.Operand, f.Subject)}
+}
+
 func retainedGuard(a, b scopeFacts, k factKey, old occurrence) bool {
 	input := old.fact.Operand
+	test := tested(k.owner, old.fact)
+	if _, found := b.edits[test]; found && a.edits[test].line == old.line {
+		return true
+	}
 	switch old.fact.Operator {
+	case "error":
+		// Returning the call's own result passes its error on as well.
+		check := a.edits[factKey{k.owner, "checkedResult", input}]
+		result := factKey{k.owner, "returned", check.fact.Operator}
+		return check.line == old.line && a.edits[result].line == 0 && b.edits[result].line > 0
 	case "check", "authorization":
 		return a.edits[factKey{k.owner, "entryExit", input}].line == old.line &&
 			b.edits[factKey{k.owner, "enclosed", input}].line > 0

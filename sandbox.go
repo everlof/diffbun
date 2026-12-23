@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -50,6 +52,7 @@ type Run struct {
 	Seconds float64 `json:"seconds,omitempty"`
 	Sandbox string  `json:"sandbox,omitempty"`
 	Error   string  `json:"error,omitempty"` // why it couldn't run
+	Note    string  `json:"note,omitempty"`  // what its checkout lacks
 }
 
 // Case is one input a harness tried and what came of it, from the JSON it writes to $REVIEW_LENS_RESULT.
@@ -65,6 +68,12 @@ type Case struct {
 }
 
 func (r *Run) finished() bool { return r.State != "queued" && r.State != "running" }
+
+// ran says whether the command ran to an end, or until its time was up, so the run shows something.
+func (r *Run) ran() bool { return r.State == "passed" || r.State == "failed" || r.State == "timeout" }
+func (x *Experiment) running() bool {
+	return slices.ContainsFunc(x.Runs, func(r *Run) bool { return !r.finished() })
+}
 func (r *Run) failed() bool {
 	if r.State == "failed" || r.State == "timeout" {
 		return true
@@ -143,6 +152,7 @@ func lastLine(s string) string {
 const (
 	maxHarnessFiles = 40
 	maxHarnessBytes = 1 << 20
+	maxResultBytes  = 1 << 20
 	maxRunTimeout   = 30 * time.Minute
 	runHead         = 8 << 10
 	runTail         = 56 << 10
@@ -233,14 +243,16 @@ func (spec *RunSpec) check() error {
 // harnessPath keeps a file the agent writes inside the checkout, and out of its .git.
 func harnessPath(path string) (string, error) {
 	p := filepath.ToSlash(filepath.Clean(strings.TrimSpace(path)))
-	if p == "." || p == "" || strings.HasPrefix(p, "/") || filepath.IsAbs(path) || p == ".." || strings.HasPrefix(p, "../") || p == ".git" || strings.HasPrefix(p, ".git/") {
+	first, _, _ := strings.Cut(p, "/")
+	if p == "." || p == "" || filepath.IsAbs(path) || first == "" || first == ".." || strings.EqualFold(first, ".git") {
 		return "", fmt.Errorf("%q isn't a path inside the checkout", path)
 	}
 	return p, nil
 }
 
 // Run starts an experiment in a thread: an attempt with the spec's recipe, run at each commit in turn. Without an
-// experiment named, a new attempt goes to the thread's newest experiment if nothing was said after it.
+// experiment named, a new attempt goes to the thread's newest experiment if nothing was said after it and it isn't
+// running still.
 func (ts *ThreadStore) Run(threadID string, spec RunSpec) (*Entry, []*Run, <-chan struct{}, error) {
 	if err := spec.check(); err != nil {
 		return nil, nil, nil, err
@@ -264,7 +276,11 @@ func (ts *ThreadStore) Run(threadID string, spec RunSpec) (*Entry, []*Run, <-cha
 			ts.mu.Unlock()
 			return nil, nil, nil, fmt.Errorf("thread %s has no experiment %s", t.ID, spec.Experiment)
 		}
-	} else if n := len(t.Entries); !spec.New && n > 0 && t.Entries[n-1].Experiment != nil && t.Entries[n-1].Experiment.Probe == nil {
+		if e.Experiment.running() {
+			ts.mu.Unlock()
+			return nil, nil, nil, fmt.Errorf("experiment %s is running already; wait for it, or start another with new", e.ID)
+		}
+	} else if n := len(t.Entries); !spec.New && n > 0 && t.Entries[n-1].Experiment != nil && t.Entries[n-1].Experiment.Probe == nil && !t.Entries[n-1].Experiment.running() {
 		e = t.Entries[n-1]
 	}
 	if e == nil {
@@ -293,11 +309,9 @@ func (ts *ThreadStore) Run(threadID string, spec RunSpec) (*Entry, []*Run, <-cha
 		x.Runs = append(x.Runs, r)
 		runs = append(runs, r)
 	}
-	v, copies := ts.view(t).entry(e.ID), copyRuns(runs)
+	v, copies, done := ts.view(t).entry(e.ID), copyRuns(runs), ts.startLocked(t, x, runs, "")
 	ts.mu.Unlock()
 	ts.changed(t, false)
-	done := make(chan struct{})
-	go ts.execute(t, x, runs, done, "")
 	return v, copies, done, nil
 }
 
@@ -331,20 +345,16 @@ func (ts *ThreadStore) Rerun(threadID, entryID string) (*Entry, []*Run, <-chan s
 		return nil, nil, nil, fmt.Errorf("no experiment %s in thread %s", entryID, threadID)
 	}
 	x := e.Experiment
-	for _, r := range x.Runs {
-		if !r.finished() {
-			ts.mu.Unlock()
-			return nil, nil, nil, errors.New("it's running already")
-		}
+	if x.running() {
+		ts.mu.Unlock()
+		return nil, nil, nil, errors.New("it's running already")
 	}
 	head := ts.newestHeadLocked()
 	r := &Run{ID: ts.nextIDLocked("r"), At: "head", Attempt: x.Attempt, State: "queued"}
 	x.Runs = append(x.Runs, r)
-	v, copies := ts.view(t).entry(e.ID), copyRuns([]*Run{r})
+	v, copies, done := ts.view(t).entry(e.ID), copyRuns([]*Run{r}), ts.startLocked(t, x, []*Run{r}, head)
 	ts.mu.Unlock()
 	ts.changed(t, false)
-	done := make(chan struct{})
-	go ts.execute(t, x, []*Run{r}, done, head)
 	return v, copies, done, nil
 }
 
@@ -362,17 +372,26 @@ func (ts *ThreadStore) Stop(threadID string) error {
 	return nil
 }
 
-func (ts *ThreadStore) execute(t *Thread, x *Experiment, runs []*Run, done chan struct{}, head string) {
-	defer close(done)
+// startLocked has an experiment's runs go one after the other, until they are done or stopped.
+func (ts *ThreadStore) startLocked(t *Thread, x *Experiment, runs []*Run, head string) <-chan struct{} {
+	ctx, cancel := context.WithCancel(context.Background())
+	for _, r := range runs {
+		ts.running[r.ID] = cancel
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		ts.execute(ctx, t, x, runs, head)
+	}()
+	return done
+}
+
+func (ts *ThreadStore) execute(ctx context.Context, t *Thread, x *Experiment, runs []*Run, head string) {
 	ts.mu.Lock()
 	spec := RunSpec{Command: x.Command, Files: x.Files, Network: x.Network, Timeout: time.Duration(x.Timeout * float64(time.Second)), Probe: x.Probe}
 	if ts.source != nil && head != ts.source.Head {
 		spec.Head = head
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	for _, r := range runs {
-		ts.running[r.ID] = cancel
 	}
 	ts.mu.Unlock()
 	defer func() {
@@ -387,6 +406,7 @@ func (ts *ThreadStore) execute(t *Thread, x *Experiment, runs []*Run, done chan 
 			ts.mu.Lock()
 			r.State = "cancelled"
 			ts.mu.Unlock()
+			ts.changed(t, false)
 			continue
 		}
 		ts.mu.Lock()
@@ -422,11 +442,10 @@ func (ts *ThreadStore) execute(t *Thread, x *Experiment, runs []*Run, done chan 
 type Runner struct {
 	source   *Source
 	mu       sync.Mutex
-	locks    map[string]*sync.Mutex
 	snapshot string
 }
 
-func NewRunner(s *Source) *Runner { return &Runner{source: s, locks: map[string]*sync.Mutex{}} }
+func NewRunner(s *Source) *Runner { return &Runner{source: s} }
 
 func (r *Runner) canRun(at []string) error {
 	s := r.source
@@ -538,41 +557,146 @@ func gitWith(root string, env []string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-func (r *Runner) lock(dir string) *sync.Mutex {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.locks[dir] == nil {
-		r.locks[dir] = &sync.Mutex{}
-	}
-	return r.locks[dir]
-}
-
 func sandboxRoot(s *Source) string {
 	return filepath.Join(CacheDir(), "sandboxes", shortHash(s.Repo.Root))
 }
 
+// lock keeps every other run out of the checkout at a commit until unlock. Two changes with the same base share its
+// checkout, and their pages can have servers of their own, so the lock is on a file.
+func (r *Runner) lock(ctx context.Context, commit string) (unlock func(), err error) {
+	root := sandboxRoot(r.source)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(root, shortSHA(commit)+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			now := time.Now()
+			_ = os.Chtimes(f.Name(), now, now)
+			return func() { f.Close() }, nil
+		}
+		if err != syscall.EWOULDBLOCK && err != syscall.EINTR {
+			f.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // checkout readies the checkout at a commit: made the first time, then put back to the commit with the files of
-// earlier runs taken away. Ignored files stay, and with them the build's outputs.
-func (r *Runner) checkout(commit string) (string, error) {
-	dir := filepath.Join(sandboxRoot(r.source), shortSHA(commit))
-	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
-		_ = os.RemoveAll(dir)
-		if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
-			return "", err
+// earlier runs taken away. Ignored files stay, and with them the build's outputs. One that git can't put back, such as
+// after a run that was stopped while it used git, is made again.
+func (r *Runner) checkout(ctx context.Context, commit string) (dir, note string, _ error) {
+	dir = filepath.Join(sandboxRoot(r.source), shortSHA(commit))
+	// Git LFS fetches the files of the commits that somebody checks out. Those of another commit can be missing, and stay
+	// pointers. A file beside the checkout says so, where no run can write.
+	pointers := dir + ".pointers"
+	ready := func() error {
+		checkout := []string{"checkout", "--quiet", "--force", "--detach", commit}
+		_, err := gitInCheckout(ctx, dir, nil, checkout...)
+		if err != nil && strings.Contains(err.Error(), "smudge filter lfs failed") {
+			if _, err = gitInCheckout(ctx, dir, map[string]string{"GIT_LFS_SKIP_SMUDGE": "1"}, checkout...); err == nil {
+				err = os.WriteFile(pointers, nil, 0600)
+			}
 		}
+		if err != nil {
+			return err
+		}
+		if _, err := os.Lstat(pointers); err == nil {
+			if said, err := gitInCheckout(ctx, dir, nil, "lfs", "checkout"); err != nil || strings.Contains(said, "content not local") {
+				note = fmt.Sprintf("The clone lacks Git LFS files of this commit, so they are pointers in this run. `git lfs fetch origin %s` gets them.", shortSHA(commit))
+			} else {
+				_ = os.Remove(pointers)
+			}
+		}
+		_, err = gitInCheckout(ctx, dir, nil, "clean", "-fdq")
+		return err
+	}
+	// A link in its place would have git clean what it leads to.
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || ready() != nil {
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		if err := removeTree(dir); err != nil {
+			return "", "", err
+		}
+		go pruneCheckouts(time.Now().Add(-checkoutAge))
 		if _, err := gitWith(filepath.Dir(dir), nil, "clone", "--quiet", "--shared", "--no-checkout", r.source.Repo.Root, dir); err != nil {
-			return "", err
+			return "", "", err
 		}
-	}
-	if _, err := gitWith(dir, nil, "checkout", "--quiet", "--force", "--detach", commit); err != nil {
-		return "", err
-	}
-	if _, err := gitWith(dir, nil, "clean", "-fdq"); err != nil {
-		return "", err
+		if err := ready(); err != nil {
+			return "", "", err
+		}
 	}
 	now := time.Now()
 	_ = os.Chtimes(dir, now, now)
-	return dir, nil
+	_ = os.Chtimes(pointers, now, now) // it goes along with its checkout, and not before
+	return dir, note, nil
+}
+
+// gitInCheckout runs git where code of the change ran before. That code can have left a setting in .git which has git
+// start a program, so git runs in the sandbox as well.
+func gitInCheckout(ctx context.Context, dir string, env map[string]string, args ...string) (string, error) {
+	argv := append([]string{"git", "-C", dir, "-c", "core.hooksPath=/dev/null"}, args...)
+	if wrapped := sandboxCommand(argv, dir, dir, false); wrapped != nil {
+		argv = wrapped
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = sandboxEnv(env)
+	stopWithGroup(cmd)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return string(out), nil
+	}
+	if detail := strings.TrimSpace(string(out)); detail != "" {
+		return "", fmt.Errorf("git %s failed: %s", args[0], detail)
+	}
+	return "", fmt.Errorf("git %s failed: %w", args[0], err)
+}
+
+// stopWithGroup has a command stopped along with everything it started.
+func stopWithGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 3 * time.Second
+}
+
+// checkoutAge is how long a checkout stays that no run uses.
+const checkoutAge = 14 * 24 * time.Hour
+
+// pruneCheckouts removes the checkouts of every repository that no run used since then, with their build's outputs,
+// and what a run that was cut off left beside them.
+func pruneCheckouts(before time.Time) {
+	found, _ := filepath.Glob(filepath.Join(CacheDir(), "sandboxes", "*", "*"))
+	for _, path := range found {
+		if info, err := os.Lstat(path); err == nil && info.ModTime().Before(before) {
+			_ = removeTree(path)
+		}
+	}
+}
+
+// removeTree removes a folder and everything in it, also where a build took away the right to.
+func removeTree(path string) error {
+	if os.RemoveAll(path) == nil {
+		return nil
+	}
+	_ = filepath.WalkDir(path, func(p string, d os.DirEntry, _ error) error {
+		if d != nil && d.IsDir() {
+			_ = os.Chmod(p, 0700)
+		}
+		return nil
+	})
+	return os.RemoveAll(path)
 }
 
 // Execute runs the spec at a commit and says what happened. progress gets the output so far, now and then.
@@ -598,20 +722,18 @@ func (r *Runner) Execute(ctx context.Context, spec RunSpec, at string, progress 
 	if spec.Probe != nil {
 		return r.executeProbe(ctx, run, spec, progress)
 	}
-	r.lock(commit).Lock()
-	defer r.lock(commit).Unlock()
-	dir, err := r.checkout(commit)
+	unlock, err := r.lock(ctx, commit)
+	if err != nil {
+		return fail(err)
+	}
+	defer unlock()
+	dir, note, err := r.checkout(ctx, commit)
 	if err != nil {
 		return fail(fmt.Errorf("couldn't check out %s: %w", shortSHA(commit), err))
 	}
-	for path, text := range spec.Files {
-		full := filepath.Join(dir, filepath.FromSlash(path))
-		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
-			return fail(err)
-		}
-		if err := os.WriteFile(full, []byte(text), 0644); err != nil {
-			return fail(err)
-		}
+	run.Note = note
+	if err := writeHarness(dir, spec.Files); err != nil {
+		return fail(err)
 	}
 	if ctx.Err() != nil {
 		return fail(ctx.Err())
@@ -620,8 +742,29 @@ func (r *Runner) Execute(ctx context.Context, spec RunSpec, at string, progress 
 	if err != nil {
 		return fail(err)
 	}
-	defer os.RemoveAll(work)
+	defer removeTree(work)
 	return runCommand(ctx, spec, run, start, dir, work, []string{"/bin/sh", "-c", spec.Command}, progress)
+}
+
+// writeHarness puts the agent's files in the checkout. A folder there can be a link of the change's own, and one that
+// leads out of the checkout is refused.
+func writeHarness(dir string, files map[string]string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for path, text := range files {
+		name := filepath.FromSlash(path)
+		err := root.MkdirAll(filepath.Dir(name), 0755)
+		if err == nil {
+			err = root.WriteFile(name, []byte(text), 0644)
+		}
+		if err != nil {
+			return fmt.Errorf("couldn't write the harness's %s into the checkout: %w", path, err)
+		}
+	}
+	return nil
 }
 
 func runCommand(ctx context.Context, spec RunSpec, run *Run, start time.Time, dir, work string, argv []string, progress func(stdout, stderr string)) *Run {
@@ -650,10 +793,15 @@ func runCommand(ctx context.Context, spec RunSpec, run *Run, start time.Time, di
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = sandboxEnv(map[string]string{"REVIEW_LENS_RESULT": result, "REVIEW_LENS_AT": run.At, "REVIEW_LENS_COMMIT": run.Commit, "TMPDIR": tmp, "TERM": "dumb", "NO_COLOR": "1", "CLICOLOR": "0"})
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 3 * time.Second
+	env := map[string]string{"REVIEW_LENS_RESULT": result, "REVIEW_LENS_AT": run.At, "REVIEW_LENS_COMMIT": run.Commit, "TMPDIR": tmp, "TERM": "dumb", "NO_COLOR": "1", "CLICOLOR": "0"}
+	// Gradle would hand the build to a daemon that is there already, which works outside the sandbox, or leave one
+	// that your own builds then find, and which may write nothing of theirs.
+	// It reads both of these, and the command may set one itself.
+	for _, name := range []string{"JAVA_OPTS", "GRADLE_OPTS"} {
+		env[name] = strings.TrimSpace(os.Getenv(name) + " -Dorg.gradle.daemon=false " + shellQuote("-Dorg.gradle.daemon.registry.base="+filepath.Join(work, "gradle")))
+	}
+	cmd.Env = sandboxEnv(env)
+	stopWithGroup(cmd)
 	stdout, stderr := newCapture(), newCapture()
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.Stdin = nil
@@ -677,11 +825,17 @@ func runCommand(ctx context.Context, spec RunSpec, run *Run, start time.Time, di
 	}()
 	err := cmd.Wait()
 	close(finished)
+	// What the command left in the background ends with it: a server from the base would answer the head's run. It can
+	// also have held on to the command's output, which is no fault of a command that passed.
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
 	run.Seconds = time.Since(start).Seconds()
 	// Paths in the checkout read as the project's own: src/cart.js:5, not the checkout's place in the cache.
 	inCheckout := []string{dir + string(filepath.Separator)}
 	if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
-		inCheckout = append(inCheckout, real+string(filepath.Separator))
+		inCheckout = append([]string{real + string(filepath.Separator)}, inCheckout...) // first, as it can end in the other
 	}
 	relative := func(s string) string {
 		for _, p := range inCheckout {
@@ -753,12 +907,22 @@ var _ io.Writer = (*capture)(nil)
 // readCases reads what a harness wrote to $REVIEW_LENS_RESULT: {"cases": [...]}, a list, or one case. Fields that
 // aren't text are kept as JSON.
 func readCases(path string) []Case {
-	f, err := os.Open(path)
-	if err != nil {
+	broken := func(why string) []Case { return []Case{{Name: "result", Incomplete: true, Error: why}} }
+	// The change's code can have put a link to somebody's secrets there, or a pipe that nobody writes to.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	if err != nil {
+		return broken("the harness's result can't be read: it must be a file")
+	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return broken("the harness's result can't be read: it must be a file")
+	} else if info.Size() > maxResultBytes {
+		return broken("the harness wrote a result of more than 1 MB; write fewer or shorter cases")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxResultBytes))
 	if err != nil {
 		return nil
 	}
@@ -766,7 +930,7 @@ func readCases(path string) []Case {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if !json.Valid(raw) || decoder.Decode(&value) != nil {
-		return []Case{{Name: "result", Incomplete: true, Error: "the harness wrote a result that isn't JSON: " + chatClip(strings.TrimSpace(decodeBytes(raw)), 300)}}
+		return broken("the harness wrote a result that isn't JSON: " + chatClip(strings.TrimSpace(decodeBytes(raw)), 300))
 	}
 	items := asSlice(value)
 	if m := asMap(value); m != nil {
@@ -824,17 +988,29 @@ func readCases(path string) []Case {
 
 var secretEnvRE = regexp.MustCompile(`(?i)(token|secret|passw|credential|api_?key|private_?key|access_?key|_auth|auth_|cookie|^gh_|^github_|^anthropic_|^typesafe_|^openai_|^aws_|^azure_|^google_application|^review_lens_|^npm_config__auth)`)
 
+// sandboxGit are git's settings in a run, whatever yours are: no process that stays behind to watch the checkout, and
+// no signatures, whose keys are out of reach.
+var sandboxGit = []string{"core.fsmonitor=false", "commit.gpgSign=false", "tag.gpgSign=false"}
+
 // sandboxEnv is the environment of a run: this one, without its tokens and secrets.
 func sandboxEnv(extra map[string]string) []string {
+	set := map[string]string{"GIT_CONFIG_COUNT": strconv.Itoa(len(sandboxGit))}
+	for i, setting := range sandboxGit {
+		key, value, _ := strings.Cut(setting, "=")
+		set[fmt.Sprintf("GIT_CONFIG_KEY_%d", i)], set[fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)] = key, value
+	}
+	for k, v := range extra {
+		set[k] = v
+	}
 	out := []string{}
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if _, set := extra[name]; set || secretEnvRE.MatchString(name) {
+		if _, ok := set[name]; ok || secretEnvRE.MatchString(name) {
 			continue
 		}
 		out = append(out, kv)
 	}
-	for k, v := range extra {
+	for k, v := range set {
 		out = append(out, k+"="+v)
 	}
 	return out
@@ -859,42 +1035,91 @@ func sandboxName(network bool) string {
 }
 
 // sandboxCommand wraps a command in a macOS sandbox, where it may write only to the checkout, its own temporary
-// folder, the system's temporary folders and build tools' caches, can't read credentials, and, unless network is
-// on, reaches no other computer. Elsewhere it gives nil and the command runs as it is.
+// folder, the system's temporary folders and build tools' caches, can't read credentials or what review-lens keeps,
+// can't have another program act for it, and, unless network is on, reaches no other computer. Elsewhere it gives nil
+// and the command runs as it is.
 func sandboxCommand(argv []string, dir, work string, network bool) []string {
 	if !sandboxAvailable() {
 		return nil
 	}
-	home, _ := os.UserHomeDir()
-	quote := func(p string) string { return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(p) + `"` }
 	real := func(p string) string {
 		if r, err := filepath.EvalSymlinks(p); err == nil {
 			return r
 		}
 		return p
 	}
-	writable := []string{real(dir), real(work), "/dev", "/private/var/folders", "/private/tmp", "/private/var/tmp"}
-	for _, p := range []string{".gradle", ".m2", ".konan", ".kotlin", "Library/Application Support/kotlin", ".java", ".android", ".cache", "Library/Caches", "Library/Developer", ".npm", ".yarn", ".pnpm-store", ".bun", ".deno", ".cargo", ".rustup", "go", ".swiftpm", ".cocoapods", ".nuget", ".dotnet"} {
-		writable = append(writable, filepath.Join(home, p))
+	home, _ := os.UserHomeDir()
+	home = real(home)
+	inHome := func(names ...string) []string {
+		for i, name := range names {
+			names[i] = real(filepath.Join(home, name)) // a build's cache is often a link to another disk
+		}
+		return names
 	}
-	hidden := []string{filepath.Join(CacheDir(), "serve"), filepath.Join(CacheDir(), "mcp")}
-	for _, p := range []string{".ssh", ".aws", ".gnupg", ".config/gh", ".netrc", ".git-credentials", ".docker", ".kube", "Library/Keychains", ".claude.json", ".codex/auth.json", ".npmrc", ".pypirc"} {
-		hidden = append(hidden, filepath.Join(home, p))
+	dir, work, cache := real(dir), real(work), real(CacheDir())
+	writable := append(inHome(".gradle", ".m2", ".konan", ".kotlin", "Library/Application Support/kotlin", ".java", ".android", ".cache", "Library/Caches", "Library/Developer", ".npm", ".yarn", ".pnpm-store", "Library/pnpm/store", ".bun", ".deno", ".cargo", ".rustup", "go", ".swiftpm", ".cocoapods", ".nuget", ".dotnet"),
+		"/dev", "/private/var/folders", "/private/tmp", "/private/var/tmp")
+	hidden := inHome(".ssh", ".aws", ".gnupg", ".config/gh", ".config/gcloud", ".azure", ".netrc", ".git-credentials", ".config/git/credentials", ".docker", ".kube", "Library/Keychains", ".claude.json", ".codex/auth.json", ".npmrc", ".pypirc", ".cargo/credentials", ".cargo/credentials.toml", ".gradle/daemon")
+	// Programs outside the sandbox that do what they're asked through a socket: ssh's agent signs with your keys, and
+	// Docker and tmux run commands. Gradle's daemons, above, take whoever knows what is in their folder.
+	hidden = append(hidden, real("/private/var/run/docker.sock"), fmt.Sprintf("/private/tmp/tmux-%d", os.Getuid()))
+	for name, inside := range map[string]string{"SSH_AUTH_SOCK": "", "GRADLE_USER_HOME": "daemon"} {
+		if p := os.Getenv(name); p != "" {
+			hidden = append(hidden, filepath.Join(real(p), inside))
+		}
+	}
+	// What your own shell and builds start or act on, among the caches.
+	yours := inHome(".cargo/bin", ".cargo/env", ".cargo/config", ".cargo/config.toml", "go/bin", ".bun/bin", ".deno/bin", ".deno/env", ".gradle/init.d", ".gradle/init.gradle", ".gradle/init.gradle.kts", ".gradle/gradle.properties", ".m2/settings.xml")
+	// A folder with one of these in it could be moved to where the rules don't reach, and the checkout replaced.
+	above := []string{dir, work}
+	for _, p := range slices.Concat([]string{cache}, hidden, yours) {
+		for p = filepath.Dir(p); !slices.Contains(above, p); p = filepath.Dir(p) {
+			above = append(above, p)
+		}
 	}
 	var b strings.Builder
-	b.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*")
-	for _, p := range writable {
-		b.WriteString(" (subpath " + quote(p) + ")")
+	rule := func(what, filter string, values ...string) {
+		b.WriteString("(" + what)
+		for _, v := range values {
+			b.WriteString(" (" + filter + ` "` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v) + `")`)
+		}
+		b.WriteString(")\n")
 	}
-	b.WriteString(")\n(deny file-read*")
-	for _, p := range hidden {
-		b.WriteString(" (subpath " + quote(real(p)) + ")")
-	}
-	b.WriteString(")\n")
+	b.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n")
+	rule("allow file-write*", "subpath", writable...)
+	// The pages' tokens are in here, with what the reader wrote. Of the sandbox's rules the last one that fits counts.
+	rule("deny file-read-data file-write*", "subpath", cache)
+	rule("allow file-read-data file-write*", "subpath", dir, work)
+	rule("deny file-read* file-write* network-outbound", "subpath", hidden...)
+	rule("deny file-write*", "subpath", yours...)
+	b.WriteString("(deny network-outbound (regex #\"/com\\.apple\\.launchd\\.[^/]+/Listeners$\"))\n") // ssh's agent, whichever SSH_AUTH_SOCK names
+	rule("deny file-write-unlink", "literal", above...)
 	if !network {
-		b.WriteString("(deny network-outbound (remote ip \"*:*\"))\n(allow network-outbound (remote ip \"localhost:*\"))\n")
+		rule("deny network-outbound", "remote ip", "*:*")
+		rule("allow network-outbound", "remote ip", "localhost:*")
 	}
+	// Whoever asks a page's server for the page can act as its reader.
+	rule("deny network-outbound", "remote ip", pagePorts()...)
+	b.WriteString("(deny lsopen appleevent-send user-preference-write)\n")
 	return append([]string{"/usr/bin/sandbox-exec", "-p", b.String()}, argv...)
+}
+
+// pagePorts are the ports review-lens may answer at: the browser extension's, those a change's page gets, and the
+// others in use now.
+func pagePorts() []string {
+	ports := []string{}
+	for port := ExtensionPort; port < ServePort+100; port++ {
+		ports = append(ports, fmt.Sprintf("*:%d", port))
+	}
+	for _, folder := range []string{"serve", "browser"} {
+		sessions, _ := os.ReadDir(filepath.Join(CacheDir(), folder))
+		for _, s := range sessions {
+			if port, err := strconv.Atoi(strings.TrimSuffix(s.Name(), ".json")); err == nil && port > 0 && port < 1<<16 {
+				ports = append(ports, fmt.Sprintf("*:%d", port))
+			}
+		}
+	}
+	return ports
 }
 
 // runSummary is one run in a line, for the agent.
@@ -957,6 +1182,9 @@ func experimentSummary(x *Experiment) string {
 // runDetail is a finished run's output, cut to what the agent needs to read.
 func runDetail(r *Run) string {
 	out := []string{runSummary(r)}
+	if r.Note != "" {
+		out = append(out, "  "+r.Note)
+	}
 	if r.Stdout != "" {
 		out = append(out, "  stdout:", indent(tailText(r.Stdout, 6000), "    "))
 	}
@@ -967,6 +1195,9 @@ func runDetail(r *Run) string {
 		if c.Trace != "" {
 			out = append(out, fmt.Sprintf("  trace of %q:", c.Name), indent(chatClip(c.Trace, 3000), "    "))
 		}
+	}
+	if strings.Contains(r.Stdout+r.Stderr, "sandbox_apply: Operation not permitted") {
+		out = append(out, "  The command starts a sandbox of its own, which can't be done inside this one. For SwiftPM, --disable-sandbox leaves it out.")
 	}
 	return strings.Join(out, "\n")
 }

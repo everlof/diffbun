@@ -7,6 +7,9 @@ import (
 )
 
 var hunkPattern = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$`)
+
+// A merge's hunk names a range in each parent, with an @ more for each.
+var mergeHunkPattern = regexp.MustCompile(`^(@@@+) (-\d+(?:,\d+)?)(?: -\d+(?:,\d+)?)+ (\+\d+(?:,\d+)?) @@@+ ?(.*)$`)
 var quotedPathsPattern = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|\S+`)
 
 func unquotePath(path string) string {
@@ -51,12 +54,20 @@ func stripDiffPrefix(path string) string {
 	return path
 }
 
+// startsGitFile says whether git starts a file here: its diff with one version, or a merge's with each parent.
+func startsGitFile(line string) bool {
+	return strings.HasPrefix(line, "diff --git ") || strings.HasPrefix(line, "diff --cc ") || strings.HasPrefix(line, "diff --combined ")
+}
+
 func pathsOfGitLine(line string) (string, string) {
 	parts := strings.SplitN(line, " ", 3)
 	if len(parts) != 3 {
 		return "", ""
 	}
 	rest := parts[2]
+	if parts[1] != "--git" {
+		return unquotePath(rest), unquotePath(rest)
+	}
 	if strings.HasPrefix(rest, `"`) {
 		paths := quotedPathsPattern.FindAllString(rest, -1)
 		if len(paths) >= 2 {
@@ -119,7 +130,7 @@ func ParseDiff(text string, commit *int) []*FileDiff {
 	}
 	for i := 0; i < len(lines); {
 		line := lines[i]
-		isGit := strings.HasPrefix(line, "diff --git ")
+		isGit := startsGitFile(line)
 		isPlain := strings.HasPrefix(line, "--- ") && i+1 < len(lines) && strings.HasPrefix(lines[i+1], "+++ ") && (cur == nil || len(cur.Hunks) > 0 || sawMinus)
 		if isGit || isPlain {
 			finish()
@@ -137,7 +148,7 @@ func ParseDiff(text string, commit *int) []*FileDiff {
 			if isGit {
 				i++
 			}
-			for i < len(lines) && !strings.HasPrefix(lines[i], "diff --git ") && !strings.HasPrefix(lines[i], "@@ ") {
+			for i < len(lines) && !startsGitFile(lines[i]) && !strings.HasPrefix(lines[i], "@@ ") {
 				h := lines[i]
 				switch {
 				case strings.HasPrefix(h, "--- "):
@@ -193,6 +204,10 @@ func ParseDiff(text string, commit *int) []*FileDiff {
 			i = parseHunk(cur, m, lines, i+1)
 			continue
 		}
+		if m := mergeHunkPattern.FindStringSubmatch(line); m != nil && cur != nil {
+			i = parseMergeHunk(cur, m, lines, i+1)
+			continue
+		}
 		i++
 	}
 	finish()
@@ -206,6 +221,34 @@ func ParseDiff(text string, commit *int) []*FileDiff {
 		}
 	}
 	return result
+}
+
+// parseMergeHunk reads a hunk of a merge's combined diff as what the merge changed in its first parent. A line has a
+// column for each parent: only the first one's counts, and a line that was in another parent alone is left out.
+func parseMergeHunk(f *FileDiff, m, lines []string, i int) int {
+	parents := len(m[1]) - 1
+	var rows []string
+	kept := false
+	for ; i < len(lines); i++ {
+		line := lines[i]
+		if strings.HasPrefix(line, `\`) {
+			if kept {
+				rows = append(rows, line)
+			}
+			continue
+		}
+		if len(line) < parents || strings.Trim(line[:parents], " +-") != "" {
+			break
+		}
+		kept = line[0] != ' ' || !strings.Contains(line[:parents], "-")
+		if kept {
+			rows = append(rows, line[:1]+line[parents:])
+		}
+	}
+	if header := hunkPattern.FindStringSubmatch("@@ " + m[2] + " " + m[3] + " @@ " + m[4]); header != nil {
+		parseHunk(f, header, rows, 0)
+	}
+	return i
 }
 
 func parseHunk(f *FileDiff, m, lines []string, i int) int {

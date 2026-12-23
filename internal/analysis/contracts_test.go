@@ -18,6 +18,10 @@ func TestContractGuardEdits(t *testing.T) {
 		{"kotlin", "fun load(user: User?) {", "val current = user ?: return", "Null check removed"},
 		{"kotlin", "fun save() {", "if (!hasPermission(user)) return", "Authorization check removed"},
 		{"kotlin", "fun save() {", "require(hasPermission(user))", "Authorization check removed"},
+		{"kotlin", "fun save(user: User) {", "if (!user.canEdit) return", "Authorization check removed"},
+		{"kotlin", "fun save(user: User) {", "if (!access.rules.hasPermission(user)) return", "Authorization check removed"},
+		{"swift", "func save(user: User) {", "if !user.canEdit { return }", "Authorization check removed"},
+		{"swift", "func save(user: User) {", "guard user.canEdit else { return }", "Authorization check removed"},
 		{"kotlin", "fun load(user: User?) {", "if (user == null) {\n return\n}", "Null check removed"},
 		{"swift", "func load(user: User?) {", "if user == nil {\n return\n}", "Null check removed"},
 	} {
@@ -34,6 +38,63 @@ func TestContractGuardEdits(t *testing.T) {
 		moved := tc.signature + "\n submit()\n" + tc.guard + "\n}"
 		if changes, _ := engine.Compare(tc.lang, []byte(a), []byte(moved), []Pair{{Old: 2}, {New: 3}}); len(changes) != 0 {
 			t.Error("move", changes)
+		}
+	}
+}
+
+// An early exit that also logs, or leaves in another way, is still there.
+func TestRewrittenExitIsNotRemoved(t *testing.T) {
+	kotlin, swift := "fun load(user: User?) {", "func load(user: User?) {"
+	golang := "package p; func save(items []string) error {"
+	for _, tc := range []struct {
+		lang, signature, old, new string
+		kind                      string
+	}{
+		{"kotlin", kotlin, "if (user == null) return", "if (user == null) {\n log()\n return\n}", ""},
+		{"kotlin", kotlin, "if (user == null) { return }", "if (user == null) { log(); return }", ""},
+		{"kotlin", kotlin, "if (!hasPermission(user)) return", "if (!hasPermission(user))\n{\n log(user) { it }\n throw Denied()\n}", ""},
+		{"kotlin", kotlin, "if (user == null) return", "if (user == null) error(\"No user\")", ""},
+		{"kotlin", kotlin, "val current = user ?: return", "val current = user\n ?: return", ""},
+		{"kotlin", kotlin, "val current = user ?: return", "val current = user ?: run {\n log()\n return\n}", ""},
+		{"kotlin", kotlin, "if (user == null) return", "if (user == null) {\n log()\n}", "Null check removed"},
+		{"kotlin", kotlin, "if (user == null) {\n log()\n return\n}", "if (user == null) {\n log()\n users.any { return }\n}", "Null check removed"},
+		{"swift", swift, "if user == nil { return }", "if user == nil {\n log()\n return\n}", ""},
+		{"swift", swift, "if user == nil { return }", "if user == nil { fatalError() }", ""},
+		{"go", golang, "if err != nil { return err }", "if err != nil { return err } else { log() }", ""},
+		{"go", golang, "for range items { if err != nil { return err } }", "for range items { if err != nil { continue } }", ""},
+		{"go", golang, "if err != nil { return err }", "if err != nil { log.Fatalf(\"%v\", err) }", ""},
+		{"go", golang, "err := run()\nif err != nil { return err }", "return run()", ""},
+		{"go", golang, "if err := run(); err != nil { return err }", "return run()", ""},
+		{"go", golang, "if err := run(); err != nil { return err }", "return other()", "Error check removed"},
+		{"go", golang, "if err != nil { return err }", "if err != nil { log.Print(err) }", "Error check removed"},
+		{"js", "function load(user) {", "if (!user) return;", "if (!user) return; else log()", ""},
+		{"js", "function load(user) {", "for (;;) { if (!user) return; }", "for (;;) { if (!user) { log(); continue } }", ""},
+		{"js", "function load(user) {", "if (!user) return;", "if (!user) log()", "Guard removed"},
+		{"kotlin", kotlin, "if (user == null) return\nif (!ready) return", "if (user == null || !ready) return", ""},
+		{"kotlin", kotlin, "if (user == null) return\nif (!ready) return", "if (user == null || late(1, 2)) {\n return\n}", "Guard removed"},
+		{"swift", swift, "if user == nil { return }\nif !ready { return }", "if late(1, 2) || user == nil || !ready { return }", ""},
+		{"swift", swift, "if user == nil { return }\nif late { return }", "if late || user == nil, ready { return }", "Null check removed"},
+		{"swift", swift, "guard let user = user else { return }\nguard user.ready else { return }", "guard let user, user.ready else { return }", ""},
+		{"swift", swift, "guard let user else { return }\nif late { return }", "guard late || ready, let user else { return }", "Null check removed"},
+		{"go", golang, "if items == nil { return nil }\nif !ready { return err }", "if len(items) > 9 || (items == nil || !ready) { return err }", ""},
+		{"go", golang, "if items == nil { return nil }\nif late { return err }", "if items == nil && late { return err }", "Null check removed"},
+		{"js", "function load(user) {", "if (!user) return;\nif (user.name === null) return;", "if (!user || (user.name === null || late)) return;", ""},
+		{"js", "function load(user) {", "if (!user) return;\nif (late) return;", "if (!user && late) return;", "Guard removed"},
+	} {
+		source := func(body string) []byte { return []byte(tc.signature + "\n" + body + "\n submit()\n}") }
+		var pairs []Pair
+		for i := range max(strings.Count(tc.old, "\n"), strings.Count(tc.new, "\n")) + 1 {
+			pairs = append(pairs, Pair{Old: i + 2, New: i + 2})
+		}
+		e := New()
+		got, ok := e.Compare(tc.lang, source(tc.old), source(tc.new), pairs)
+		if !ok || len(got) > 1 || len(got) == 1 && got[0].Kind != tc.kind || len(got) == 0 && tc.kind != "" {
+			t.Errorf("%s => %s: ok=%v %+v", tc.old, tc.new, ok, got)
+		}
+		a, _ := e.Adapters[tc.lang].Index(source(tc.old))
+		b, _ := e.Adapters[tc.lang].Index(source(tc.new))
+		if got := e.Evolution(a, a, b, false); (len(got) > 0) != (tc.kind != "") {
+			t.Errorf("%s => %s since the last review: %+v", tc.old, tc.new, got)
 		}
 	}
 }

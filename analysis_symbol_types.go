@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"path"
+	"slices"
 
 	"review-lens/internal/analysis"
 )
@@ -49,8 +50,12 @@ func (s *LensServer) checkSymbols(src *Source, entry, side string, r *analysis.R
 	}
 	symbols := folder.bindings.Symbols
 	if format := typeCompilers[r.Compiler].format; format != nil && !folder.formatted {
+		// On a copy: when the time runs out, the next request finds the compiler's names as they were.
+		symbols = slices.Clone(symbols)
 		format(ctx, symbols)
-		folder.formatted = true
+		if ctx.Err() == nil {
+			folder.bindings.Symbols, folder.formatted = symbols, true
+		}
 	}
 	return symbolCheck{Files: len(folder.files), Symbols: symbols}
 }

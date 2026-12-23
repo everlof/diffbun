@@ -62,10 +62,10 @@ func newProgressiveServer(token string) (*progressiveServer, error) {
 	return s, nil
 }
 
-// newProgressiveStages serves the frame and the stages at a host whose server is another's: a change's own server
-// shows them while it makes the page.
+// newProgressiveStages serves the frame and the stages at a host. A change's own server shows them while it makes the
+// page; it has more than one host and checks them itself, so it gives none.
 func newProgressiveStages(token, host string) (*progressiveServer, error) {
-	shell, err := renderLoadingPage(token)
+	shell, err := renderLoadingPage(token, host == "")
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +89,8 @@ func (s *progressiveServer) SetFiles(files progressiveFiles) {
 	close(s.filesReady)
 }
 
-func renderLoadingPage(token string) ([]byte, error) {
+// renderLoadingPage makes the frame. A change's own server has a chat, and the frame keeps its place.
+func renderLoadingPage(token string, chat bool) ([]byte, error) {
 	assets, err := embeddedPage()
 	if err != nil {
 		return nil, err
@@ -102,8 +103,12 @@ func renderLoadingPage(token string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	template := bytes.Replace(assets["html"], []byte("<body>"), []byte(`<body class="loading" aria-busy="true">`), 1)
-	template = bytes.Replace(template, []byte("<style>"), []byte(`<script>try{const d=document.documentElement,own=JSON.parse(localStorage.getItem("review-lens:prefs")||"{}"),kept=JSON.parse(d.dataset.settings||"{}"),p=own.at>(kept.at||0)?own:{...own,...kept};if(p.theme==="light"||p.theme==="dark")d.dataset.theme=p.theme;if(p.sideW>0)d.style.setProperty("--side-w",p.sideW+"px")}catch(_){}</script><style>`), 1)
+	body := `<body class="loading" aria-busy="true">`
+	if chat {
+		body = `<body class="loading" aria-busy="true" data-chat>`
+	}
+	template := bytes.Replace(assets["html"], []byte("<body>"), []byte(body), 1)
+	template = bytes.Replace(template, []byte("<style>"), []byte(`<script>try{const d=document.documentElement,own=JSON.parse(localStorage.getItem("review-lens:prefs")||"{}"),kept=JSON.parse(d.dataset.settings||"{}"),p=own.at>(kept.at||0)?own:{...own,...kept};if(p.theme==="light"||p.theme==="dark")d.dataset.theme=p.theme;if(p.sideW>0)d.style.setProperty("--side-w",p.sideW+"px");if(p.chatOpen===false)d.dataset.chat="closed"}catch(_){}</script><style>`), 1)
 	template = bytes.Replace(template, []byte("<script>\n__JS__"), []byte("<script id=\"loading-script\">\n__JS__"), 1)
 	var page bytes.Buffer
 	page.Grow(len(template) + len(assets["css"]) + len(css) + len(js))
@@ -151,6 +156,9 @@ type progressiveFiles struct {
 	Adds  int                      `json:"adds"`
 	Dels  int                      `json:"dels"`
 	Files []progressiveFilePreview `json:"files"`
+	// Whether the page will offer these, so their rows are there before the list that stands under them.
+	Analysis bool `json:"analysis,omitempty"`
+	Firmware bool `json:"firmware,omitempty"`
 }
 
 func previewFiles(files []*FileDiff) progressiveFiles {
@@ -179,7 +187,7 @@ func (s *progressiveServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *progressiveServer) serve(w http.ResponseWriter, r *http.Request, extensionFrame bool, settings string) {
-	if r.Host != s.host {
+	if s.host != "" && r.Host != s.host {
 		http.Error(w, "unknown host", http.StatusMisdirectedRequest)
 		return
 	}
@@ -200,7 +208,7 @@ func (s *progressiveServer) serve(w http.ResponseWriter, r *http.Request, extens
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+s.host {
+	if origin := r.Header.Get("Origin"); s.host != "" && origin != "" && origin != "http://"+s.host {
 		http.Error(w, "invalid origin", http.StatusForbidden)
 		return
 	}

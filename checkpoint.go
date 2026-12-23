@@ -81,8 +81,12 @@ func (s *LensServer) comparisonPage(src *Source, args *Args, base string) ([]byt
 	if err != nil {
 		return nil, err
 	}
+	title := src.Title // the window around it says that these are the changes since the last review
+	if args.Title != "" {
+		title = args.Title
+	}
 	change := &Source{
-		Title: "Changes since last review", Key: "since:" + src.Key + ":" + base + ":" + src.Head,
+		Title: title, Key: "since:" + src.Key + ":" + base + ":" + src.Head,
 		Label: base + ".." + src.Head, BaseLabel: shortSHA(base), HeadLabel: shortSHA(src.Head),
 		Repo: src.Repo, Base: base, Head: src.Head, HeadMode: "commit", DiffArgs: []string{base, src.Head},
 		Commits: commits, Github: src.Github,

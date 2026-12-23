@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -57,6 +58,45 @@ func TestClangIntegerModel(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+// Clang leaves out the file of a location that is in the same one as the
+// location before, and that can be the spelling inside a macro.
+func TestClangFollowsMacroSpelling(t *testing.T) {
+	sources := map[string]string{
+		"a.h":    "int size(void);\n" + strings.Repeat("int more(void);\n", 9),
+		"main.c": "#include \"a.h\"\n#define COUNTER(name) int name;\nCOUNTER(ticks)\nint next(void) { return ticks + 1; }\n",
+	}
+	ast := `{
+  "id": "1", "kind": "TranslationUnitDecl", "loc": {}, "inner": [
+    {"id": "2", "kind": "FunctionDecl", "name": "size", "loc": {"offset": 4, "file": "/snapshot/a.h", "line": 1}},
+    {"id": "3", "kind": "VarDecl", "name": "ticks", "loc": {
+      "spellingLoc": {"offset": 55, "file": "/snapshot/main.c", "line": 3}, "expansionLoc": {"offset": 47, "isMacroArgExpansion": true}}},
+    {"id": "4", "kind": "FunctionDecl", "name": "next", "loc": {"offset": 66, "line": 4}}]}`
+	var r cCheck
+	if !readClang([]byte(ast), "main.c", sources, nil, &r) || len(r.Notes) != 3 {
+		t.Fatalf("%+v", r)
+	}
+	for i, want := range []cLocation{{"main.c", 3, "COUNTER(ticks)"}, {"main.c", 4, "int next(void) { return ticks + 1; }"}, {"a.h", 1, "int size(void);"}} {
+		if got := r.Notes[i].cLocation; got != want {
+			t.Errorf("%s is at %+v, not at %+v", r.Notes[i].Explanation, got, want)
+		}
+	}
+}
+
+func TestClangNotesBeginWithTheUnit(t *testing.T) {
+	var ast strings.Builder
+	ast.WriteString("{\n  \"id\": \"0\", \"kind\": \"TranslationUnitDecl\", \"loc\": {}, \"inner\": [")
+	for i := range 1200 {
+		fmt.Fprintf(&ast, `{"id": "h%d", "kind": "EnumConstantDecl", "name": "IRQ%d", "loc": {"offset": 0, "file": "/snapshot/device.h"}},`, i, i)
+	}
+	ast.WriteString(`{"id": "f", "kind": "FunctionDecl", "name": "next", "loc": {"offset": 0, "file": "/snapshot/main.c"}}]}`)
+	var r cCheck
+	sources := map[string]string{"device.h": "enum { IRQ };\n", "main.c": "int next(void);\n"}
+	if !readClang([]byte(ast.String()), "main.c", sources, nil, &r) || len(r.Notes) != 1000 || r.Notes[0].Path != "main.c" || r.Notes[1].Path != "device.h" {
+		t.Fatal(len(r.Notes), r.Notes[0])
+	}
+}
+
 func TestFirmwareCommandCoverage(t *testing.T) {
 	data := []byte(`[{"directory":"/build/out","file":"../src/lib.c","command":"clang -I'../board a' -DID=42 -c ../src/lib.c"},{"directory":".","file":"src/lib.c","arguments":["cc","src/lib.c","@args","-fplugin=test"]},{"file":"src/lib.c","command":"cc src/lib.c && program"}]`)
 	units, issues := fw.Commands(context.Background(), data, "rev", "compile_commands.json", map[string]int{"src/lib.c": 1})

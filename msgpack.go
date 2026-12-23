@@ -188,7 +188,8 @@ func (r *mpReader) array(n uint64, depth int) (any, error) {
 	if n > uint64(len(r.data)-r.at) {
 		return nil, fmt.Errorf("an array of %d %s doesn't fit in the %d bytes after byte %d", n, plural(int(min(n, 2)), "value"), len(r.data)-r.at, r.at)
 	}
-	values := make([]any, 0, n)
+	// Room for the length it claims, at every level of a file made for it, would be gigabytes.
+	values := make([]any, 0, min(n, 1024))
 	for range n {
 		v, err := r.value(depth + 1)
 		if err != nil {
@@ -203,7 +204,7 @@ func (r *mpReader) object(n uint64, depth int) (any, error) {
 	if n > uint64(len(r.data)-r.at)/2 {
 		return nil, fmt.Errorf("a map of %d %s doesn't fit in the %d bytes after byte %d", n, plural(int(min(n, 2)), "key"), len(r.data)-r.at, r.at)
 	}
-	values := make(map[string]any, n)
+	values := make(map[string]any, min(n, 1024))
 	for range n {
 		key, err := r.value(depth + 1)
 		if err != nil {

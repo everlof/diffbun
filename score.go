@@ -353,7 +353,13 @@ func isComment(s, lang string) bool {
 		return strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/*")
 	}
 	if slashComments[lang] && (strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/*") || strings.HasPrefix(s, "*")) {
-		return !strings.HasPrefix(s, "*=")
+		return !strings.HasPrefix(s, "*=") && !starCodePattern.MatchString(s)
+	}
+	if (lang == "js" || lang == "ts") && strings.HasPrefix(s, "{/*") {
+		return !strings.Contains(s, "*/") || strings.HasSuffix(s, "*/}")
+	}
+	if lang == "html" && (strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/*")) {
+		return true // in a component's script or styles
 	}
 	if hashComments[lang] && strings.HasPrefix(s, "#") {
 		return true
@@ -452,7 +458,7 @@ func signalsForText(s, kind, lang string) textSignal {
 		}
 		return fixed(4, 17)
 	}
-	if input.matches(importPattern) {
+	if input.matches(importPattern) && !(lang == "csharp" && usingResourcePattern.MatchString(s)) {
 		return fixed(3, 18)
 	}
 	if input.matches(closerPattern) {
@@ -913,12 +919,19 @@ var hashComments = stringSet("kconfig", "cmake", "dockerfile", "elixir", "julia"
 // Languages with a mark of their own.
 var lineComments = map[string]string{"sql": "--", "lua": "--", "haskell": "--", "clojure": ";", "erlang": "%", "ocaml": "(*"}
 
+// A comment's line has a space after its star. Right before a name or a bracket, a star is a pointer, a spread or a
+// generator.
+var starCodePattern = regexp.MustCompile(`^\*+[\w$(\[]`)
+
 var todoPattern = compileSignalPattern("\\b(TODO|FIXME|HACK|XXX|BUG)\\b")
 
 // A string resource's name says what its copy is about, not what the line does.
 var stringResourcePattern = regexp.MustCompile(`\b(M?R|Res)\.(strings?|plurals)\.\w+`)
 
-var importPattern = compileSignalPattern("^(import\\s|package\\s|from\\s+\\S+\\s+import\\s|using\\s|#include\\b|#import\\b|@import\\s|use\\s+[\\w:]+(::\\{.*\\})?;?$|const\\s+\\w+\\s*=\\s*require\\()")
+var importPattern = compileSignalPattern("^(import\\s|package\\s|from\\s+\\S+\\s+import\\s|using\\s|#include\\b|#import\\b|@import\\s|@use\\s|use\\s+(function\\s+|const\\s+)?[\\w:\\\\]+(\\{.*\\}|\\*)?(\\s+as\\s+\\w+)?;?$|require(_relative)?\\s+['\"]|(const|let|var)\\s+(\\w+|\\{[^}]*\\})\\s*=\\s*require\\()")
+
+// C#'s using also holds something until the end of a block, as "using var file = Open(path);" does.
+var usingResourcePattern = regexp.MustCompile(`^using\s*\(|^using\s+[^=;]*[\w>\]?]\s+\w+\s*=`)
 
 var closerPattern = compileSignalPattern("^[\\s)}\\]>;,]*$")
 

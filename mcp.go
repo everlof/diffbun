@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -44,16 +43,17 @@ type LensMCP struct {
 	mu        sync.Mutex
 	lifecycle sync.Mutex
 	server    *LensServer
+	review    string // the change opened last
 	channel   bool
-	pushed    int
-	waited    map[int]bool
+	pushed    map[int]bool // messages sent as channel events, until an answer settles them
+	shown     map[int]bool // messages a tool showed, or may have: an answer to one says nothing about channel events
 	calls     map[string]context.CancelFunc
 	wg        sync.WaitGroup
 	closing   bool
 }
 
 func NewLensMCP(out io.Writer) *LensMCP {
-	return &LensMCP{out: out, channel: ChannelLoaded(), waited: map[int]bool{}, calls: map[string]context.CancelFunc{}}
+	return &LensMCP{out: out, channel: ChannelLoaded(), pushed: map[int]bool{}, shown: map[int]bool{}, calls: map[string]context.CancelFunc{}}
 }
 func (m *LensMCP) Send(message map[string]any) {
 	raw, err := json.Marshal(message)
@@ -71,6 +71,27 @@ func (m *LensMCP) NeedHub() (*Hub, error) {
 		return nil, errors.New("no review is open; open one first")
 	}
 	return m.server.Hub, nil
+}
+
+// forget lets go of a review that stopped by itself, such as with `review-lens stop`, or when the change was served
+// again from elsewhere. An answer there would reach nobody.
+func (m *LensMCP) forget(server *LensServer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.server == server {
+		m.server = nil
+	}
+}
+
+// successor is the review that took the place of one that closed while the agent waited there: Update in the page
+// opens the change again here.
+func (m *LensMCP) successor(closed *Hub) *Hub {
+	m.lifecycle.Lock() // open holds it until the next review is there
+	defer m.lifecycle.Unlock()
+	if h, err := m.NeedHub(); err == nil && h != closed {
+		return h
+	}
+	return nil
 }
 func (m *LensMCP) CloseReview() {
 	m.lifecycle.Lock()
@@ -118,17 +139,30 @@ func (m *LensMCP) Run(ctx context.Context, in io.Reader) error {
 			m.Send(map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "not JSON"}})
 			continue
 		}
+		invalid := func(id any) {
+			m.Send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32600, "message": "not a request"}})
+		}
 		batch, ok := value.([]any)
 		if !ok {
 			batch = []any{value}
 		}
+		if len(batch) == 0 {
+			invalid(nil)
+		}
 		for _, one := range batch {
 			request, ok := one.(map[string]any)
 			if !ok {
+				invalid(nil)
 				continue
 			}
 			method := asString(request["method"])
 			id, hasID := request["id"]
+			_, answers := request["result"]
+			_, refuses := request["error"]
+			if method == "" && !answers && !refuses {
+				invalid(id)
+				continue
+			}
 			if method == "notifications/cancelled" {
 				key := rpcID(asMap(request["params"])["requestId"])
 				m.mu.Lock()
@@ -233,7 +267,11 @@ func (m *LensMCP) push(hub *Hub, entry map[string]any) {
 		return
 	}
 	id := asInt(entry["id"])
-	m.pushed = max(m.pushed, id)
+	if m.pushed[id] {
+		m.mu.Unlock()
+		return
+	}
+	m.pushed[id] = true
 	m.mu.Unlock()
 	content := asString(entry["text"])
 	if summary := asString(asMap(entry["state"])["summary"]); summary != "" {
@@ -241,24 +279,38 @@ func (m *LensMCP) push(hub *Hub, entry map[string]any) {
 	}
 	m.Send(map[string]any{"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": map[string]any{"content": content, "meta": map[string]any{"msg_id": strconv.Itoa(id)}}})
 }
-func (m *LensMCP) answered(h *Hub, replyTo any) {
-	replied := asInt(replyTo)
+
+// look notes the messages a tool has just shown the agent, or may have.
+func (m *LensMCP) look(h *Hub) {
+	queued := h.Queued()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, id := range queued {
+		m.shown[id] = true
+	}
+}
+
+// answered settles the messages the agent's answer names. When no tool showed it one of them, the session takes
+// channel events, and then an answer settles every message sent as one.
+func (m *LensMCP) answered(h *Hub, ids ...int) {
 	m.mu.Lock()
 	if m.server == nil || m.server.Hub != h {
 		m.mu.Unlock()
 		return
 	}
-	pushed, waited := m.pushed, m.waited[replied]
+	for _, id := range ids {
+		if m.pushed[id] && !m.shown[id] {
+			h.SetChannel(true)
+		}
+	}
+	if h.Channel() {
+		for id := range m.pushed {
+			ids = append(ids, id)
+		}
+		clear(m.pushed)
+	}
 	m.mu.Unlock()
-	if replied > 0 && replied <= pushed && !waited {
-		h.SetChannel(true)
-	}
-	if h.Channel() && pushed > 0 {
-		h.Ack(pushed)
-	} else if replied > 0 {
-		h.Ack(replied)
-	}
-	h.PublishStatus()
+	h.Settle(ids...)
 }
 func (m *LensMCP) page(ctx context.Context, cmd map[string]any) (map[string]any, error) {
 	h, err := m.NeedHub()
@@ -308,8 +360,18 @@ func mcpBuildArgs(args map[string]any) ([]string, error) {
 		return nil, fmt.Errorf("repository folder is unavailable: %s", cwd)
 	}
 	argv := []string{}
-	for _, arg := range asSlice(args["args"]) {
-		s := asString(arg)
+	given := asSlice(args["args"])
+	if given == nil && args["args"] != nil {
+		return nil, errors.New(`args is a list of review-lens's arguments, such as ["--pr", "717"]`)
+	}
+	for _, arg := range given {
+		s, ok := arg.(string)
+		if n, isNumber := arg.(float64); isNumber {
+			s, ok = strconv.FormatFloat(n, 'f', -1, 64), true // a pull request's number
+		}
+		if !ok {
+			return nil, fmt.Errorf("args takes text, not %v", arg)
+		}
 		if s != "--serve" && s != "--open" {
 			argv = append(argv, s)
 		}
@@ -360,7 +422,7 @@ func mcpBuildArgs(args map[string]any) ([]string, error) {
 		}
 	}
 	if !hasRepo {
-		argv = append(argv, "--repo", cwd)
+		argv = append([]string{"--repo", cwd}, argv...) // in front, since what follows a -- is a source
 	}
 	return argv, nil
 }
@@ -414,17 +476,28 @@ func (m *LensMCP) open(ctx context.Context, args map[string]any) (string, error)
 	reopen["open_browser"] = false
 	h.mu.Lock()
 	h.onUpdate = func() error {
-		go func() { _, _ = m.open(context.Background(), reopen) }()
+		there := h.AgentThere()
+		go func() {
+			if _, err := m.open(context.Background(), reopen); err != nil {
+				h.UpdateFailed(err)
+			} else if there {
+				m.joins()
+			}
+		}()
 		return nil
 	}
 	h.mu.Unlock()
 	h.SetOnAgentMessage(func(entry map[string]any) { m.push(h, entry) })
 	m.mu.Lock()
 	m.server = server
-	m.pushed = 0
-	m.waited = map[int]bool{}
+	if h.Review != m.review {
+		m.review, m.pushed, m.shown = h.Review, map[int]bool{}, map[int]bool{}
+	}
 	m.mu.Unlock()
-	go func() { _ = server.Run() }()
+	go func() { _ = server.Run(); m.forget(server) }()
+	for _, entry := range h.Messages() {
+		m.push(h, entry) // asked before this session had the change
+	}
 	openBrowser := asBool(args["open_browser"])
 	for _, a := range stringList(args["args"]) {
 		openBrowser = openBrowser || a == "--open"
@@ -455,9 +528,20 @@ func (m *LensMCP) open(ctx context.Context, args map[string]any) (string, error)
 	}
 	return "Serving " + h.URL + " ." + share + "\n\n" + summary + "\n\n" + how + jev, nil
 }
+
+// joins says in the open review's chat that this server's agent comes to it next.
+func (m *LensMCP) joins() {
+	if hub, err := m.NeedHub(); err == nil {
+		hub.AgentJoins()
+	}
+}
 func (m *LensMCP) tool(ctx context.Context, name string, args map[string]any) (string, error) {
 	if name == "open" {
-		return m.open(ctx, args)
+		text, err := m.open(ctx, args)
+		if err == nil {
+			m.joins()
+		}
+		return text, err
 	}
 	if name == "close" {
 		m.CloseReview()
@@ -472,8 +556,11 @@ func (m *LensMCP) tool(ctx context.Context, name string, args map[string]any) (s
 		if err != nil {
 			return "", err
 		}
-		for _, id := range msgs {
-			m.answered(hub, id)
+		if name == "threads" || name == "thread" {
+			m.look(hub)
+		}
+		if len(msgs) > 0 {
+			m.answered(hub, msgs...)
 		}
 		return text, nil
 	}
@@ -485,7 +572,7 @@ func (m *LensMCP) tool(ctx context.Context, name string, args map[string]any) (s
 		}
 		hub.AgentActs()
 		hub.Post("agent", chatTruncate(text, 20000), nil)
-		m.answered(hub, args["reply_to"])
+		m.answered(hub, asInt(args["reply_to"]))
 		if asInt(hub.Status()["pages"]) > 0 {
 			return "Said it.", nil
 		}
@@ -508,7 +595,7 @@ func (m *LensMCP) tool(ctx context.Context, name string, args map[string]any) (s
 		if err != nil {
 			return "", err
 		}
-		m.answered(hub, args["reply_to"])
+		m.answered(hub, asInt(args["reply_to"]))
 		if len(results) == 1 {
 			return prettyJSON(results[0]), nil
 		}
@@ -568,19 +655,25 @@ func (m *LensMCP) tool(ctx context.Context, name string, args map[string]any) (s
 		if err != nil {
 			return "", err
 		}
+		hub.SetChannel(m.channel) // a session that asks for its messages may not get them as events
+		deadline := time.Now().Add(timeout)
 		msgs := hub.Take(ctx, timeout)
+		for len(msgs) == 0 && ctx.Err() == nil && hub.Closed() {
+			next := m.successor(hub)
+			if next == nil {
+				return "", errors.New("this review isn't served here any more: it was closed or stopped, or the change was served again from elsewhere. Open it again to go on")
+			}
+			hub = next
+			msgs = hub.Take(ctx, time.Until(deadline))
+		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		if len(msgs) == 0 {
 			return "Nobody wrote in the chat before the timeout. Call wait again to keep listening.", nil
 		}
+		m.look(hub)
 		hub.Ack(asInt(msgs[len(msgs)-1]["id"]))
-		m.mu.Lock()
-		for _, msg := range msgs {
-			m.waited[asInt(msg["id"])] = true
-		}
-		m.mu.Unlock()
 		out := []string{}
 		for _, msg := range msgs {
 			out = append(out, fmt.Sprintf("The reader wrote (msg_id %d):", asInt(msg["id"])))
@@ -608,6 +701,7 @@ func (m *LensMCP) tool(ctx context.Context, name string, args map[string]any) (s
 		for _, msg := range hub.History(n) {
 			out = append(out, fmt.Sprintf("[%d] %s: %s", asInt(msg["id"]), asString(msg["from"]), asString(msg["text"])))
 		}
+		m.look(hub)
 		if len(out) == 0 {
 			return "The chat is empty.", nil
 		}
@@ -625,18 +719,16 @@ func RunMCP(argv []string) error {
 	} else {
 		fmt.Fprintln(os.Stderr, "review-lens mcp: reviews that review-lens commands open won't come here:", err)
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer cancel()
-	finished := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = os.Stdin.Close()
-		case <-finished:
-		}
-	}()
-	err := server.Run(ctx, os.Stdin)
-	close(finished)
+	// Asked to stop, it doesn't wait for its input: nothing interrupts a read that has begun.
+	finished := make(chan error, 1)
+	go func() { finished <- server.Run(ctx, os.Stdin) }()
+	var err error
+	select {
+	case err = <-finished:
+	case <-ctx.Done():
+	}
 	server.Finish()
 	if ctx.Err() != nil {
 		return nil

@@ -124,6 +124,31 @@ test('a report with a bar of its own gets the whole tab and names it, and an err
   await page.close();
 });
 
+test('without its companion it gives the command that starts it, and opens the review once that runs', {timeout: 30_000}, async t => {
+  if (unavailable) return t.skip(unavailable);
+  const page = await context.newPage();
+  t.after(() => page.close());
+  let running = false;
+  await page.route('https://github.com/**', route => route.fulfill({contentType: 'text/html', body: '<!doctype html><title>GitHub</title>'}));
+  await page.route('http://127.0.0.1:7716/open', route => running ? route.fallback() : route.abort());
+  await page.goto('https://github.com/example/project/pull/42', {waitUntil: 'commit'});
+  await page.locator('#start').waitFor();
+  assert.match(await page.locator('#status').innerText(), /isn’t running on this computer\s+Paste this in a terminal, and the review opens here:\s+~\/\.local\/bin\/review-lens extension-server\s+Copy$/);
+  assert.match(await page.locator('#bar').innerText(), /^example\/project #42\s+GitHub$/);
+  running = true;
+  assert.equal(await page.frameLocator('#report').locator('#proof').textContent(), 'Review Lens report');
+  await page.locator('#status').waitFor({state: 'hidden'});
+});
+
+test('what comes before the page has the page\'s colours, in both themes', async () => {
+  const [page, look] = await Promise.all(['../assets/report.css', '../extension/look.css'].map(name => readFile(new URL(name, import.meta.url), 'utf8')));
+  const colours = [...look.matchAll(/(--[\w-]+): light-dark\((#\w+), (#\w+)\)/g)];
+  assert.ok(colours.length > 8);
+  for (const [, name, ...both] of colours) {
+    assert.deepEqual([...page.matchAll(new RegExp(`^  ${name}: (#\\w+);`, 'gm'))].map(found => found[1]).slice(0, 2), both, name);
+  }
+});
+
 for (const navigation of ['link', 'direct', 'pushState']) {
   test(`one Back returns to the filtered PR list after a GitHub ${navigation} navigation`, {timeout: 20_000}, async t => {
     if (unavailable) return t.skip(unavailable);
@@ -154,11 +179,41 @@ for (const navigation of ['link', 'direct', 'pushState']) {
   });
 }
 
+test('a PR kept on GitHub stays there through its pages, until the tab leaves it', {timeout: 30_000}, async t => {
+  if (unavailable) return t.skip(unavailable);
+  const page = await context.newPage();
+  const pull = 'https://github.com/example/project/pull/42';
+  await page.route('https://github.com/**', route => route.fulfill({contentType: 'text/html', body: `<!doctype html><title>GitHub</title>
+    <a id="files" href="/example/project/pull/42/files">Files</a>
+    <button id="commits" onclick="history.pushState({}, '', '/example/project/pull/42/commits')">Commits</button>
+    <button id="list" onclick="history.pushState({}, '', '/example/project/pulls')">Pull requests</button>
+    <a id="pr" href="/example/project/pull/42">PR</a>`}));
+  await page.goto(`${pull}?review-lens=off`);
+  const stays = async address => {
+    await page.waitForTimeout(700);  // Time for the worker, which sees each navigation too
+    assert.equal(page.url(), address);
+  };
+  await stays(`${pull}?review-lens=off`);
+  await page.locator('#files').click();
+  await stays(`${pull}/files`);
+  await page.locator('#commits').click();
+  await stays(`${pull}/commits`);
+  await page.reload();
+  await stays(`${pull}/commits`);
+  await page.locator('#list').click();
+  await page.locator('#pr').click({noWaitAfter: true});
+  await page.waitForURL(`${extensionOrigin}/viewer.html?**`);
+  await page.close();
+});
+
 test('turning off the extension leaves normal GitHub navigation alone', {timeout: 20_000}, async t => {
   if (unavailable) return t.skip(unavailable);
   const popup = await context.newPage();
   await popup.goto(`${extensionOrigin}/popup.html`);
   await popup.evaluate(() => chrome.storage.local.set({enabled: false}));
+  await popup.reload();
+  await popup.locator('label:visible').waitFor();
+  assert.equal(await popup.locator('#enabled').isChecked(), false);
   const page = await context.newPage();
   t.after(async () => {
     await popup.evaluate(() => chrome.storage.local.set({enabled: true}));

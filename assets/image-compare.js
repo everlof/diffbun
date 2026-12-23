@@ -2,9 +2,12 @@
 // persistent scrub fraction, and no captions over pixels.
 const ImageCompare = (() => {
   const states = new Map(), mounted = new WeakMap(), containers = new WeakMap(), live = new Set();
+  const icon = d => `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${d}"/></svg>`;
+  // What each way is called, what it does, and what its button shows. On a phone the arrow says it without the word.
+  const WIPE = '<span class="ic-word">Wipe</span>';
   const modes = [
-    ['wipeHorizontal', 'Wipe ↔', 'Drag the divider: Before on its left, After on its right'],
-    ['wipeVertical', 'Wipe ↕', 'Drag the divider: Before above it, After below it'],
+    ['wipeHorizontal', 'Wipe across', 'Drag the divider: Before on its left, After on its right', icon('M5 5 2 8l3 3M11 5l3 3-3 3M2 8h12') + WIPE],
+    ['wipeVertical', 'Wipe down', 'Drag the divider: Before above it, After below it', icon('M5 5l3-3 3 3M5 11l3 3 3-3M8 2v12') + WIPE],
     ['fade', 'Fade', 'Fade from Before to After with the slider'],
     ['difference', 'Difference', 'Changed pixels in magenta, over a faded After'],
     ['sideBySide', 'Side by side', 'Before and After next to each other'],
@@ -24,8 +27,7 @@ const ImageCompare = (() => {
   }
   // The slider's thumb width, the gap between side-by-side panes, and the size tiny images are enlarged towards.
   const THUMB = 14, GAP = 16, MAGNIFY = 128;
-  const EXPAND = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg>';
-  const CLOSE = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m4 4 8 8M12 4l-8 8"/></svg>';
+  const EXPAND = icon('M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9'), CLOSE = icon('m4 4 8 8M12 4l-8 8');
   const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const scrubMode = mode => ['wipeHorizontal', 'wipeVertical', 'fade'].includes(mode);
   const clamp = value => Math.max(0, Math.min(1, value));
@@ -102,6 +104,7 @@ const ImageCompare = (() => {
     }
     // PDF pages and rendered diagrams lie on white paper; an image's background is the reader's choice.
     get paper() { return this.spec.kind !== 'image'; }
+    get vector() { return this.paper || /^svg$/i.test(this.file.ext || ''); }
     start() {
       if (this.started || this.dead) return;
       this.started = true;
@@ -111,12 +114,12 @@ const ImageCompare = (() => {
       const on = (target, type, handler, options = {}) => target.addEventListener(type, handler, { ...options, signal: this.events.signal });
       this.root.classList.add('ic-pending');
       this.root.innerHTML = `<div class="ic-toolbar">${this.titled ? `<span class="ic-title">${esc(this.spec.title)}</span>` : ''}` +
-        `<div class="seg ic-modes" role="group" aria-label="Comparison mode">${modes.map(([value, name, tip]) => `<button type="button" data-mode="${value}" title="${esc(tip)}">${name}</button>`).join('')}</div>` +
-        `<div class="ic-tools"><div class="ic-pages" hidden><button type="button" class="btn ic-icon" data-page-step="-1" aria-label="Previous PDF page" title="Previous page">‹</button>` +
+        `<div class="seg ic-modes" role="group" aria-label="Comparison mode">${modes.map(([value, name, tip, shown = name]) => `<button type="button" data-mode="${value}" title="${esc(tip)}" aria-label="${name}">${shown}</button>`).join('')}</div>` +
+        `<div class="ic-tools"><div class="ic-pages" hidden><button type="button" class="btn ic-icon" data-page-step="-1" aria-label="Previous PDF page" title="Previous page">${icon('m10 3-5 5 5 5')}</button>` +
         `<input type="number" min="1" value="1" aria-label="PDF page"><span class="ic-page-count"></span>` +
-        `<button type="button" class="btn ic-icon" data-page-step="1" aria-label="Next PDF page" title="Next page">›</button></div>` +
-        `<div class="seg ic-zoom" role="group" aria-label="Zoom"><button type="button" data-zoom="out" aria-label="Zoom out" title="Zoom out (−)">−</button>` +
-        `<button type="button" data-zoom="fit" class="ic-zoom-level"></button><button type="button" data-zoom="in" aria-label="Zoom in" title="Zoom in (+)">+</button></div>` +
+        `<button type="button" class="btn ic-icon" data-page-step="1" aria-label="Next PDF page" title="Next page">${icon('m6 3 5 5-5 5')}</button></div>` +
+        `<div class="seg ic-zoom" role="group" aria-label="Zoom"><button type="button" data-zoom="out" aria-label="Zoom out" title="Zoom out (−)">${icon('M3.5 8h9')}</button>` +
+        `<button type="button" data-zoom="fit" class="ic-zoom-level"></button><button type="button" data-zoom="in" aria-label="Zoom in" title="Zoom in (+)">${icon('M3.5 8h9M8 3.5v9')}</button></div>` +
         (this.paper ? '' : `<div class="seg ic-backgrounds" role="group" aria-label="Background">${backgrounds.map(([value, name]) =>
           `<button type="button" data-background="${value}" aria-label="${name} background" title="${name} background"><i class="ic-swatch ${value}"></i></button>`).join('')}</div>`) +
         `<button type="button" class="btn ic-icon ic-expand" aria-label="Expand image comparison" title="Expand">${EXPAND}</button></div></div>` +
@@ -378,8 +381,7 @@ const ImageCompare = (() => {
         ? Math.max(200, innerHeight * 0.94 - this.dialog.querySelector('.ic-dialog-head').offsetHeight - (this.root.offsetHeight - this.stage.offsetHeight) - 12)
         : Math.round(Math.max(240, Math.min(560, innerHeight * 0.6)));
       const room = Math.min(pane / W, height / H), enlarge = this.dialog ? room : MAGNIFY / Math.max(W, H);
-      const vector = this.paper || /^svg$/i.test(this.file.ext || '');
-      const fit = Math.min(room, Math.max(1, vector && this.dialog ? enlarge : Math.floor(enlarge)));
+      const fit = Math.min(room, Math.max(1, this.vector && this.dialog ? enlarge : Math.floor(enlarge)));
       const scale = this.state.zoom === 'fit' ? fit : +this.state.zoom;
       const w = Math.max(1, Math.min(W * scale, pane)), h = Math.max(1, Math.min(H * scale, height));
       return { W, H, mode, panes, w, h, scale, fit, total: w * panes + gap, pannable: W * scale > w + 0.5 || H * scale > h + 0.5 };
@@ -423,14 +425,15 @@ const ImageCompare = (() => {
       if (this.canvas.width !== pixelWidth || this.canvas.height !== pixelHeight) { this.canvas.width = pixelWidth; this.canvas.height = pixelHeight; }
       const ctx = this.canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, total, h);
       // From 200% on, raster pixels show as sharp squares.
-      ctx.imageSmoothingEnabled = this.paper || /^svg$/i.test(this.file.ext || '') || scale < 2;
+      ctx.imageSmoothingEnabled = this.vector || scale < 2;
       const maxX = Math.max(0, (g.W * scale - w) / 2 / scale), maxY = Math.max(0, (g.H * scale - h) / 2 / scale);
       this.state.panX = Math.max(-maxX, Math.min(maxX, this.state.panX));
       this.state.panY = Math.max(-maxY, Math.min(maxY, this.state.panY));
       const place = (source, width, height, offset = 0) => {
         if (!source) return;
+        const x = this.margin(g.W, width) - g.W / 2, y = this.margin(g.H, height) - g.H / 2;
         ctx.save(); ctx.beginPath(); ctx.rect(offset, 0, w, h); ctx.clip();
-        ctx.drawImage(source, offset + w / 2 + (this.state.panX - width / 2) * scale, h / 2 + (this.state.panY - height / 2) * scale, width * scale, height * scale);
+        ctx.drawImage(source, offset + w / 2 + (this.state.panX + x) * scale, h / 2 + (this.state.panY + y) * scale, width * scale, height * scale);
         ctx.restore();
       };
       const draw = (asset, offset) => place(asset?.image, asset?.width, asset?.height, offset);
@@ -442,8 +445,11 @@ const ImageCompare = (() => {
         ctx.save(); ctx.beginPath(); ctx.rect(vertical ? 0 : seam, vertical ? seam : 0, vertical ? w : w - seam, vertical ? h - seam : h); ctx.clip(); draw(current, 0); ctx.restore();
         this.handle(ctx, g, seam);
       } else if (g.mode === 'fade') {
-        draw(old, 0);
-        ctx.globalAlpha = this.state.fraction; draw(current, 0); ctx.globalAlpha = 1;
+        // Each version by its share, added up: at either end nothing of the other is left where this one is clear or smaller.
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = 1 - this.state.fraction; draw(old, 0);
+        ctx.globalAlpha = this.state.fraction; draw(current, 0);
+        ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
       } else draw(old?.image ? old : current, 0);
     }
     // The divider and a knob on it to grab, in the accent colour.
@@ -463,6 +469,12 @@ const ImageCompare = (() => {
       for (const s of [-1, 1]) { ctx.beginPath(); ctx.moveTo(s * 7, 0); ctx.lineTo(s * 2.5, -4); ctx.lineTo(s * 2.5, 4); ctx.closePath(); ctx.fill(); }
       ctx.restore();
     }
+    // The space before a centred version. For an image made of pixels it is a whole number of them: half a pixel, where
+    // the sizes differ by an odd number, would blend every pixel with the next and count all of them as changed.
+    margin(room, size) {
+      const space = (room - size) / 2;
+      return this.vector ? space : Math.floor(space);
+    }
     // Compared once per page at the sources' own resolution, so zooming and panning only redraw it.
     // Changed pixels are magenta; the rest is a faded, grey After for context.
     difference() {
@@ -477,7 +489,7 @@ const ImageCompare = (() => {
         const layer = document.createElement('canvas'); layer.width = width; layer.height = height;
         const context = layer.getContext('2d', { willReadFrequently: true });
         if (this.paper) { context.fillStyle = '#fff'; context.fillRect(0, 0, width, height); }
-        context.drawImage(asset.image, (W - asset.width) / 2 * k, (H - asset.height) / 2 * k, asset.width * k, asset.height * k);
+        context.drawImage(asset.image, this.margin(W, asset.width) * k, this.margin(H, asset.height) * k, asset.width * k, asset.height * k);
         return context.getImageData(0, 0, width, height).data;
       });
       const output = new ImageData(width, height), o = output.data;
@@ -514,7 +526,10 @@ const ImageCompare = (() => {
       dialog.querySelector('.ic-close').addEventListener('click', () => this.close());
       dialog.addEventListener('keydown', event => event.stopPropagation());
       dialog.addEventListener('cancel', event => { event.preventDefault(); this.close(); });
-      dialog.addEventListener('click', event => { if (event.target === dialog) this.close(); });
+      // A click beside the dialog closes it. Selecting its text and letting go beside it is a click on the dialog too.
+      let beside = false;
+      dialog.addEventListener('pointerdown', event => { beside = event.target === dialog; });
+      dialog.addEventListener('click', event => { if (beside && event.target === dialog) this.close(); });
       dialog.showModal(); this.canvas.focus(); this.paint();
     }
     close() {

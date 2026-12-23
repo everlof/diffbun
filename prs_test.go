@@ -163,3 +163,139 @@ func TestAddSeriesFoldedSubjectAndBodies(t *testing.T) {
 		t.Fatalf("series: %+v", s)
 	}
 }
+func TestAddSeriesMailHeadersAndMissingBody(t *testing.T) {
+	series := "From " + strings.Repeat("a", 40) + " Mon Sep 17 00:00:00 2001\nFrom: =?UTF-8?q?=C3=85sa=20Test?= <asa@example.invalid>\nDate: Tue, 1 Jan 2030 00:00:00 +0000\nSubject: [PATCH] =?UTF-8?q?R=C3=A4tta?=\n =?UTF-8?q?=20fr=C3=A5gan?=\n\n---\n q.sql | 1 -\n\ndiff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,2 @@\n select 1;\n---\n select 2;\n-- \n2.50.0\n"
+	for name, text := range map[string]string{"lf": series, "crlf": strings.ReplaceAll(series, "\n", "\r\n")} {
+		path := filepath.Join(t.TempDir(), name+".patch")
+		if err := os.WriteFile(path, []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+		s, err := PatchSource([]string{path}, &Args{Repo: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Commits) != 1 || s.Commits[0].Subject != "Rätta frågan" || s.Commits[0].Author != "Åsa Test <asa@example.invalid>" || s.Commits[0].Body != "" {
+			t.Fatalf("%s: %+v", name, s.Commits)
+		}
+		files := ParseDiff(s.Patches[0].Text, s.Patches[0].Commit)
+		if len(files) != 1 || files[0].Path != "q.sql" || files[0].Count(2) != 1 || files[0].Changed()[0].Text != "--" {
+			t.Fatalf("%s: %+v", name, files)
+		}
+	}
+}
+func TestPRInAShallowCloneUsesGitHubsPatch(t *testing.T) {
+	t.Setenv("REVIEW_LENS_CACHE", t.TempDir())
+	remote := sourceFixture(t)
+	sourceGit(t, remote, "update-ref", "refs/pull/1/head", "feature")
+	sourceGit(t, remote, "checkout", "-q", "main")
+	sourceGit(t, remote, "commit", "-q", "--allow-empty", "-m", "New base")
+	sourceGHFixture(t, remote)
+	clone := filepath.Join(t.TempDir(), "clone")
+	sourceGit(t, remote, "clone", "-q", "--depth", "1", "file://"+remote, clone)
+	repo, err := NewRepo(clone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := PRSource(repo, "1", sourceArgs(clone), []string{"acme", "mobile-app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := LoadFiles(s, sourceArgs(clone))
+	if err != nil || s.HeadMode != "patch" || len(s.Commits) != 2 || len(files) != 5 {
+		t.Fatalf("shallow clone: %+v files=%d %v", s, len(files), err)
+	}
+	if _, err := repo.MergeBase(repo.Commit("HEAD"), sourceGit(t, remote, "rev-parse", "feature")); err == nil || !strings.Contains(err.Error(), "--unshallow") {
+		t.Fatalf("a shallow clone's error should say so: %v", err)
+	}
+}
+func TestGitPRFallbackReadsTheRepositoryAskedFor(t *testing.T) {
+	t.Setenv("REVIEW_LENS_CACHE", t.TempDir())
+	root := sourceFixture(t)
+	bare := func(slug string) string {
+		path := filepath.Join(t.TempDir(), "github.com", slug+".git")
+		sourceGit(t, root, "clone", "-q", "--bare", root, path)
+		return path
+	}
+	sourceGit(t, root, "checkout", "-q", "main")
+	fork := bare("someone/app")
+	sourceWrite(t, root, "later.txt", "not in the fork yet\n")
+	sourceGit(t, root, "add", "later.txt")
+	sourceGit(t, root, "commit", "-qm", "Move on")
+	sourceGit(t, root, "checkout", "-qb", "change")
+	sourceWrite(t, root, "change.txt", "the change\n")
+	sourceGit(t, root, "add", "change.txt")
+	sourceGit(t, root, "commit", "-qm", "Change it")
+	sourceGit(t, root, "checkout", "-q", "main")
+	upstream := bare("acme/app")
+	sourceGit(t, upstream, "update-ref", "refs/pull/1/head", "change")
+	clone := filepath.Join(t.TempDir(), "clone")
+	sourceGit(t, root, "clone", "-q", fork, clone)
+	sourceGit(t, clone, "remote", "add", "upstream", upstream)
+	sourceGit(t, clone, "fetch", "-q", "upstream")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\nprintf 'gh auth login required' >&2\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	repo, err := NewRepo(clone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := PRSource(repo, "1", sourceArgs(clone), []string{"acme", "app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.BaseLabel != "upstream/main" || len(s.Commits) != 1 || asString(s.PR["url"]) != "https://github.com/acme/app/pull/1" || !reflect.DeepEqual(s.Github, []string{"acme", "app"}) {
+		t.Fatalf("the fork's branch or address was used: %s %v %v %d commits", s.BaseLabel, s.PR["url"], s.Github, len(s.Commits))
+	}
+}
+func TestGHAnswersWithoutColours(t *testing.T) {
+	bin := t.TempDir()
+	// What gh does when a colour is forced on it.
+	script := "#!/bin/sh\n[ \"$CLICOLOR_FORCE\" = 0 ] && [ -z \"$GH_FORCE_TTY\" ] || printf '\\033[1;37m'\ncase \"$1\" in pr) echo '{\"number\":7}' ;; *) echo '{\"data\":{\"viewer\":{\"login\":\"carol\"}}}' ;; esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CLICOLOR_FORCE", "1")
+	t.Setenv("GH_FORCE_TTY", "100%")
+	if pr, err := ghPR("", "7", nil); err != nil || asInt(pr["number"]) != 7 {
+		t.Fatalf("pull request: %v %v", pr, err)
+	}
+	if data, err := GitHubGraphQL("", "query { viewer { login } }", nil); err != nil || asString(asMap(data["viewer"])["login"]) != "carol" {
+		t.Fatalf("GraphQL: %v %v", data, err)
+	}
+}
+
+// An agent that lists the pull requests can open the one its user picks: the names are whole there.
+func TestPRListOutsideATerminalNamesWhatOpens(t *testing.T) {
+	bin := t.TempDir()
+	row := func(slug, number, title string) string {
+		return `{"number":` + number + `,"title":"` + title + `","author":{"login":"alice"},"updatedAt":"2026-01-02T03:04:05Z","url":"https://github.com/` + slug + `/pull/` + number + `","isDraft":false,"repository":{"nameWithOwner":"` + slug + `"}}`
+	}
+	long := "Keep the reader's place when the list is sorted again and the rows above it change their height while it loads"
+	script := "#!/bin/sh\ncase \"$*\" in\n *--review-requested=@me*) cat <<'EOF'\n[" + row("acme/mobile-app", "717", long) + "]\nEOF\n ;;\n *--author=@me*) echo '[" + row("acme/server", "12", "Retry once") + "]' ;;\n *) exit 2 ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	path := filepath.Join(t.TempDir(), "out.txt")
+	out, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = out
+	picked, err := PickPR(nil)
+	os.Stdout = old
+	out.Close()
+	if err != nil || picked != nil {
+		t.Fatalf("nobody can pick one here: %v %v", picked, err)
+	}
+	raw, _ := os.ReadFile(path)
+	for _, want := range []string{"Waiting for your review", "acme/mobile-app#717  " + long, "Yours", "acme/server#12", "review-lens acme/mobile-app#717\n"} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("missing %q in:\n%s", want, raw)
+		}
+	}
+}

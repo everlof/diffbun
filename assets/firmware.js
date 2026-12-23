@@ -1,6 +1,6 @@
 // Source and artifact work start independently. The selected record and
 // baseline are immutable IDs. Opening a view never resolves a branch again.
-function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural, fmt, BY_PATH, BY_OLD_PATH, rowsAt, pathHTML, byPath, changeRowsHTML, goFile, revealLine }) {
+function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural, fmt, signed, BY_PATH, BY_OLD_PATH, rowsAt, pathHTML, byPath, changeRowsHTML, goFile, revealLine }) {
   const button = $("#firmware-btn"), dialog = $("#firmware-dialog"), body = $("#firmware-body");
   const count = $("#firmware-count");
   const checks = new Map(), details = new Map();
@@ -90,7 +90,7 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
         const code=esc(String(p.Line).padStart(4)+"  "+p.Text);
         return p.Line===+line ? "<strong>"+code+"</strong>" : code;
       }).join("\n");
-    } catch (e) { pre.textContent=e.message; }
+    } catch (e) { pre.textContent=sentence(e); }
   }
   // Only group observations by their actual diff hunk. A similarly named
   // check elsewhere is not evidence that a removed check was replaced.
@@ -128,8 +128,8 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     if (!sides) return muted("Reading revision snapshots…");
     const s = sides[side], units = list(s.Units);
     const u = units.find(x => x.Key === unit[side]) || units[0];
-    let html = row([0,1].map((x) => `<button class="chip${x===side?" inc":""}" aria-pressed="${x===side}" data-side="${x}">${x?"After":"Before"}</button>`).join("")+
-      `<code>${esc(s.Revision || "Source unavailable")}</code>`);
+    let html = row('<div class="seg" role="group" aria-label="Side of the change">'+[0,1].map(x => `<button class="${x===side?"on":""}" aria-pressed="${x===side}" data-side="${x}">${x?"After":"Before"}</button>`).join("")+
+      `</div><code>${esc(s.Revision || "Source unavailable")}</code>`);
     html += limits(s.Limits);
     if (u) {
       unit[side] = u.Key;
@@ -232,9 +232,9 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     if (report.IDs?.length) html+=row(pick("build","Current build",[...(!selected?[["","Select a build"]]:[]),...report.IDs.map(key=>[key,label(build(key))])],selected));
     if (selected) {
       const b=build(selected);
-      html+=box(`<strong>${esc(label(b))}</strong>`+muted([b.Toolchain,b.Optimization,b.Config,b.Workflow,b.Artifact].join(" · "))+
+      html+=box(`<strong>${esc(label(b))}</strong>`+muted([b.Toolchain,b.Optimization,b.Config,b.Workflow,b.Artifact].filter(Boolean).join(" · "))+
         (!b.Run || b.Repository.startsWith("local/") ? "" : `<a target="_blank" rel="noreferrer" href="https://github.com/${esc(b.Repository)}/actions/runs/${b.Run}/attempts/${b.Attempt}">Open workflow attempt</a>`)+
-        disclosure("Build provenance",revisionEvidence(b)+muted("Image SHA-256 · "+b.Digest)+muted([b.Time,b.Analyzer,b.Adapter].join(" · "))));
+        disclosure("Build provenance",revisionEvidence(b)+muted("Image SHA-256 · "+b.Digest)+muted([b.Time,b.Analyzer,b.Adapter].filter(Boolean).join(" · "))));
       const pinned=saved()?.slice(6)||"";
       const save=b.Kind==="merge" || pinned===selected ? "" : btn("save",selected,pinned?"Replace saved baseline":"Save as baseline");
       // A button comes before its note, as with the other actions here. Clear sits in the saved baseline's own box.
@@ -261,8 +261,8 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     }
     const trends=[...groups.values()].filter(g=>g.n>1).sort((a,b)=>b.n-a.n);
     if (trends.length) html+="<h3>Available trends</h3>"+trends.map(g=>row(
-      `<span>${esc(g.fields.join(" · "))}</span>`+btn("history",g.key,"View "+plural(g.n,"build")))).join("");
-    if (choices.length) html+="<h3>Discovered artifacts</h3>"+choices.map(c=>row(`<span>${esc(c.Name)} · ${esc(c.Commit.slice(0,10))} · ${fmt(c.Bytes)} B</span>`+
+      `<span>${esc(g.fields.filter(Boolean).join(" · "))}</span>`+btn("history",g.key,"View "+plural(g.n,"build")))).join("");
+    if (choices.length) html+="<h3>Discovered artifacts</h3>"+choices.map(c=>row(`<span>${esc([c.Name,c.Commit.slice(0,10),fmt(c.Bytes)+" B"].filter(Boolean).join(" · "))}</span>`+
       (loaded.has(c.ID) ? "Loaded" : c.Expired ? "Expired" : c.Bytes>32*1024*1024 ? "Too large" : btn("import",c.ID,"Load")))).join("");
     if (report.Older) html+=row(btn("older",1,"Find older artifacts"));
     return html;
@@ -279,7 +279,7 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
       const x=p.Metrics[metric], y=previous?.Metrics[metric];
       if (x==null || y==null || p.Partial?.includes(metric) || previous.Partial?.includes(metric)) return "";
       const d=x-y;
-      return (d>0?"+":"")+fmt(d)+" B"+(y>0?" ("+(d>0?"+":"")+(100*d/y).toFixed(1)+"%)":"");
+      return !d?"No change":signed(d)+" B"+(y>0?" ("+(d>0?"+":"−")+(100*Math.abs(d)/y).toFixed(1)+"%)":"");
     };
     const growth=points.map((p,i)=>({p,prev:points[i-1],change:p.Metrics[metric]-points[i-1]?.Metrics[metric]}))
       .filter(x=>x.change>0&&!x.p.Partial?.includes(metric)&&!x.prev.Partial?.includes(metric)).sort((a,b)=>b.change-a.change)[0];
@@ -289,7 +289,7 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
         `<button class="btn" data-pair="${esc(growth.p.ID)}" data-from="${esc(growth.prev.ID)}">Inspect change</button>`)+muted(name(growth.prev)+" → "+name(growth.p))):"")+
       muted("Recorded builds, oldest first. Stripes indicate partial stack estimates. Select a build to compare it.")+
       '<div class="fw-plot">'+points.map(p=>`<button class="fw-bar${p.Partial?.includes(metric)?" partial":""}" title="${esc(name(p))}" aria-label="${esc(name(p))}" aria-pressed="${base===p.ID}" data-compare="${p.ID}">${p.Kind==="release"?"R":p.Kind==="main"?"M":""}${p.Metrics[metric]==null?"–":`<i style="height:${Math.max(1,90*p.Metrics[metric]/max)}%"></i>`}</button>`).join("")+
-      "</div>"+history.map((p,i)=>row(btn("compare",p.ID,name(p))+muted(delta(p,history[i+1]))+(!p.URL || build(p.ID).Repository.startsWith("local/") ? "" : `<a href="${esc(p.URL)}" target="_blank" rel="noreferrer">Run</a>`)+muted(p.Toolchain+" "+p.Optimization))).join("");
+      "</div>"+history.map((p,i)=>row(btn("compare",p.ID,name(p))+(delta(p,history[i+1])?muted(delta(p,history[i+1])):"")+(!p.URL || build(p.ID).Repository.startsWith("local/") ? "" : `<a href="${esc(p.URL)}" target="_blank" rel="noreferrer">Run</a>`)+muted([p.Toolchain,p.Optimization].filter(Boolean).join(" · ")))).join("");
   }
 
 
@@ -299,7 +299,6 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     const scale=Math.max(up[0]?.Change||0, -(down[0]?.Change||0));
     const sizes=n=>n==null?"absent":fmt(n)+" B";
     const render=(x)=>{
-      const diff=(x.Change>0?"+":"")+fmt(x.Change)+" B";
       const detail=[x.Section,sizes(x.Before)+" → "+sizes(x.After)].join(" · ");
       const key=["symbol",x.Path,x.Scope,x.Name].join("/");
       const title="History for "+x.Name+" · "+detail;
@@ -307,7 +306,7 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
         <button class="fw-symbol" data-series="${esc(key)}" title="${esc(title)}">
           <code>${esc(x.Name)}</code>
           <span class="fw-track"><i class="${x.Change<0?"shrink":""}" style="width:${100*Math.abs(x.Change)/scale}%"></i></span>
-          <strong>${esc(diff)}</strong>
+          <strong>${signed(x.Change)} B</strong>
         </button>${muted(detail)}${link(x,x.After==null?d.Baseline?.Build:d.Current.Build)}</div>`;
     };
     return "<h3>Largest symbol changes</h3>"+muted("Select a bar for its history. Symbols can share space, so their changes may differ from region totals.")+
@@ -325,7 +324,7 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     if (d.Baseline) {
       const a=d.Baseline.Build;
       html+=disclosure("Baseline evidence",revisionEvidence(a)+
-        muted([a.Time,a.Config,a.Toolchain,a.Optimization,a.Workflow,a.Artifact].join(" · "))+
+        muted([a.Time,a.Config,a.Toolchain,a.Optimization,a.Workflow,a.Artifact].filter(Boolean).join(" · "))+
         muted("Image SHA-256 · "+a.Digest)+limits(d.Baseline.Limits));
     }
     // Regressions and Other changes list the findings that changed. Findings keeps the rest.
@@ -380,7 +379,7 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     if (symbols.length) {
       const tiles=[...files].sort((a,b)=>b[1]-a[1]).slice(0,32);
       html+="<h3>Attributed symbols</h3>"+muted("Select a file to see its symbols. Aliases can overlap. Equal sizes alone do not establish equal code.")+
-        '<div class="fw-map">'+tiles.map(([path,n])=>`<button class="fw-tile" style="flex:${n} 1 5%" data-filter="${esc(path)}" title="${esc(path||"Unknown source")} · ${fmt(n)} B">${esc(path||"Unknown")} · ${fmt(n)}</button>`).join("")+"</div>"+
+        '<div class="fw-map">'+tiles.map(([path,n])=>`<button class="fw-tile" style="flex:${n} 1 5%" data-filter="${esc(path)}" title="${esc(path||"Unknown source")} · ${fmt(n)} B">${esc(path||"Unknown")} · ${fmt(n)} B</button>`).join("")+"</div>"+
         row(pick("filter","Filter symbols",[["*","All files"],...[...files.keys()].map(p=>[p,p||"Unknown source"])],filter))+(filter&&filter!=="*"?btn("series","file/"+filter,"File history"):"")+
         disclosure("Source and symbol sizes", symbols.filter(x=>filter==="*"||filter===x.Path).sort((a,b)=>b.Bytes-a.Bytes).slice(0,200).map(x=>row(`<code>${esc(x.Name)}</code> ${fmt(x.Bytes)} B · ${esc(x.Scope)} · ${esc(x.Section)}`+link(x,b)+btn("series",["symbol",x.Path,x.Scope,x.Name].join("/"),"Trend"))).join(""));
     }
@@ -422,6 +421,17 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
   }
   body.addEventListener("toggle",e=>{if(e.target.id==="fw-calls" && e.target.open) showCalls();},true);
   body.addEventListener("input",e=>{if(e.target.id==="fw-function") showCalls();});
+  // The elements that a redraw replaces, each named by what it says and its number among those that say the same.
+  function named(selector, says) {
+    const seen=new Map();
+    return [...body.querySelectorAll(selector)].map(x=>{
+      const text=says(x), n=seen.get(text)||0;
+      seen.set(text,n+1);
+      return [text+"\n"+n,x];
+    });
+  }
+  const summaries=()=>named("details > summary",s=>s.textContent);
+  const controls=()=>named("a,button,input,summary",x=>x.closest("lens-select")?.id || x.id || Object.keys(x.dataset)+x.textContent);
   function draw() {
     countSummary();
     if (!dialog.open) return;
@@ -429,10 +439,14 @@ function firmwarePanel(host, { setFirmwareEvidence, functionHit, $, esc, plural,
     const tabs=["Source",...(hasTests?["Tests"]:[]),"Builds",...(selected?["Changes","History"]:[])];
     if (!tabs.includes(tab)) tab="Builds";
     const scroll=body.scrollTop;
-    const open = new Set([...body.querySelectorAll("details[open] > summary")].map(s=>s.textContent));
-    body.innerHTML='<div class="analysis-filters">'+tabs.map(t=>`<button class="chip${t===tab?" inc":""}" aria-pressed="${t===tab}" data-tab="${t}">${t}</button>`).join("")+"</div>"+
-      (pending.size?muted("Working…"):"")+(message?muted(message):"")+({Source:source,Tests:tests,Builds:builds,Changes:changes,History:trend})[tab]();
-    for (const summary of body.querySelectorAll("details > summary")) if (open.has(summary.textContent)) summary.parentElement.open=true;
+    const open = new Set(summaries().filter(([,s])=>s.parentElement.open).map(([name])=>name));
+    // What the reader typed stays, and the keyboard keeps its place: on the same control, or else on the view it led to.
+    const typed=$("#fw-function")?.value, focused=controls().find(([,x])=>x===document.activeElement)?.[0];
+    body.innerHTML='<div class="seg fw-tabs" role="group" aria-label="C and firmware: view">'+tabs.map(t=>`<button class="${t===tab?"on":""}" aria-pressed="${t===tab}" data-tab="${t}">${t}</button>`).join("")+"</div>"+
+      (pending.size?muted("Working…"):"")+(message?muted(sentence(message)):"")+({Source:source,Tests:tests,Builds:builds,Changes:changes,History:trend})[tab]();
+    if (typed && $("#fw-function")) $("#fw-function").value=typed;
+    for (const [name,summary] of summaries()) if (open.has(name)) summary.parentElement.open=true;
+    if (focused) (new Map(controls()).get(focused) || body.querySelector("[data-tab][aria-pressed=true]")).focus({preventScroll:true});
     body.scrollTop=scroll;
   }
   async function load(part, params = {}, {compareFrom, showHistory} = {}) {

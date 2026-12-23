@@ -1,4 +1,5 @@
-// The pictures of the page: the README's (docs/img), the one a shared link shows (landing/og.png) and the icons.
+// The pictures of the page: the README's (docs/img), the one a shared link shows (landing/og.png) and the icons, also
+// the extension's.
 //
 //   ./build.sh && python3 landing/build.py && node landing/pictures.mjs
 //
@@ -86,17 +87,18 @@ try {
   await card.waitForFunction(() => document.images[0].complete);
   await writeFile(path.join(root, 'landing', 'og.png'), await card.screenshot());
 
-  // The icon an app shows beside a shared link takes a picture, not an SVG. It's the README's logo; Apple's has it on
-  // white to the edges, since Apple rounds the corners itself.
+  // The icon an app shows beside a shared link takes a picture, not an SVG, as does a browser's for an extension. It's
+  // the README's logo; Apple's has it on white to the edges, since Apple rounds the corners itself.
   const logo = await readFile(path.join(root, 'docs', 'img', 'diffbun.svg'), 'utf8');
-  for (const [name, size, svg, clear] of [['icon.png', 32, logo, true],
-    ['apple-touch-icon.png', 180, logo.replace(/<rect [^>]*\/>/, '<rect width="24" height="24" fill="#fff"/>'), false]]) {
+  for (const [name, size, svg, clear] of [['landing/icon.png', 32, logo, true],
+    ...[16, 32, 48, 128].map(size => [`extension/icon-${size}.png`, size, logo, true]),
+    ['landing/apple-touch-icon.png', 180, logo.replace(/<rect [^>]*\/>/, '<rect width="24" height="24" fill="#fff"/>'), false]]) {
     const icon = await browser.newPage({ viewport: { width: size, height: size } });
     await icon.setContent(`<body style="margin:0"><img style="display:block;width:${size}px" src="data:image/svg+xml,${encodeURIComponent(svg)}">`);
     await icon.waitForFunction(() => document.images[0].complete);
-    await writeFile(path.join(root, 'landing', name), await icon.screenshot({ omitBackground: clear }));
+    await writeFile(path.join(root, name), await icon.screenshot({ omitBackground: clear }));
   }
-  console.log('docs/img/page-light.webp, docs/img/page-dark.webp, landing/og.png, landing/icon.png, landing/apple-touch-icon.png');
+  console.log('docs/img/page-light.webp, docs/img/page-dark.webp, landing/og.png, landing/icon.png, landing/apple-touch-icon.png, extension/icon-*.png');
 } finally {
   await browser.close();
   server.kill();

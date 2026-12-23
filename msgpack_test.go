@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"math"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -78,6 +80,23 @@ func TestMsgpackThatDoesNotDecodeSaysWhere(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: got %v, want %q", data, err, want)
 		}
+	}
+}
+
+func TestMsgpackNestedLengthsTakeLittleMemory(t *testing.T) {
+	// Arrays in arrays, each as long as the bytes after it allow.
+	data := make([]byte, 0, 500000)
+	for range 99 {
+		data = append(data, 0xdd)
+		data = binary.BigEndian.AppendUint32(data, uint32(cap(data)-len(data)-4))
+	}
+	data = data[:cap(data)]
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := decodeMsgpack(data)
+	runtime.ReadMemStats(&after)
+	if used := (after.TotalAlloc - before.TotalAlloc) >> 20; err == nil || used > 200 {
+		t.Fatalf("a file of 0.5 MB took %d MB: %v", used, err)
 	}
 }
 

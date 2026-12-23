@@ -19,6 +19,26 @@ func TestGlobMatchGitignoreSemantics(t *testing.T) {
 			t.Errorf("%q: %v want %v", pattern, got, want)
 		}
 	}
+	for _, tc := range []struct {
+		path, pattern string
+		want          bool
+	}{
+		{"main.go", "**/main.go", true},
+		{"cmd/app/main.go", "**/main.go", true},
+		{"a/b", "a/**/b", true},
+		{"a/x/y/b", "a/**/b", true},
+		{"ab", "a/**/b", false},
+		{"docs/a.md", "**/docs/**", true},
+		{"docs/a.md", "./docs", true},
+		{"site/docs/a.md", "./docs", false},
+		{"docs/svärd.md", "svärd*", true},
+		{"docs/svärd.md", "docs/sv?rd.md", true},
+		{"docs/svärd.md", "docs/sv[åä]rd.md", true},
+	} {
+		if got := GlobMatch(tc.path, tc.pattern); got != tc.want {
+			t.Errorf("%q in %q: %v want %v", tc.pattern, tc.path, got, tc.want)
+		}
+	}
 }
 func TestBlobsBatchAndProcessFailure(t *testing.T) {
 	root := sourceFixture(t)
@@ -37,6 +57,9 @@ func TestBlobsBatchAndProcessFailure(t *testing.T) {
 	}
 	if b.Read(&main, "docs/svärd.md") != nil || b.Read(&main, "app") != nil {
 		t.Fatal("missing/tree object should not be embedded")
+	}
+	if b.Read(&main, "docs/old notes.md") != nil || string(b.Read(nil, "docs/svärd.md")) != "# Svärd\n\nÅ, ä och ö.\n" {
+		t.Fatal("a missing file with a space in its name should not end the batch")
 	}
 	if err := b.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -140,11 +163,11 @@ func TestUntrackedDiffKeepsOrderAndSizeLimits(t *testing.T) {
 	}
 	var want strings.Builder
 	for _, path := range s.Untracked {
-		info, err := os.Stat(filepath.Join(root, path))
-		if err != nil || info.Size() > 1500000 {
+		want.WriteByte('\n')
+		if path == "untracked/large.txt" {
+			want.WriteString("diff --git a/untracked/large.txt b/untracked/large.txt\nnew file mode 100644\nBinary files /dev/null and b/untracked/large.txt differ\n")
 			continue
 		}
-		want.WriteByte('\n')
 		want.Write(s.Repo.GitUnchecked("diff", "--no-index", "--no-color", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "-U3", "--", "/dev/null", path))
 	}
 	if got != want.String() {
@@ -484,6 +507,137 @@ func TestLoadContentsPipelinedBudgetAndImageOrder(t *testing.T) {
 		// Seven encoded 1 MB images fit; an eighth must not overspend the 10 MB budget.
 		if (len(file.Images) == 1) != (i < 7) {
 			t.Errorf("file %d image budget was applied out of order", i)
+		}
+	}
+}
+
+func TestUntrackedLinksAndUnreadableFiles(t *testing.T) {
+	root := sourceFixture(t)
+	outside := t.TempDir()
+	sourceWrite(t, outside, "secret.txt", "not part of the change\n")
+	link := func(target, name string) {
+		t.Helper()
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link("docs", "current")
+	sourceGit(t, root, "add", "current")
+	sourceGit(t, root, "commit", "-qm", "Link the docs")
+	if err := os.Remove(filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	link(filepath.Join(outside, "secret.txt"), "current")
+	link("docs", "to a folder")
+	link("nowhere", "dangling \"link\"")
+	sourceWrite(t, root, "locked.txt", "text\n")
+	if err := os.Chmod(filepath.Join(root, "locked.txt"), 0); err != nil {
+		t.Fatal(err)
+	}
+	sourceGit(t, root, "init", "-q", "nested")
+	sourceWrite(t, root, "nested/file.txt", "another repository's\n")
+	a := sourceArgs(root)
+	a.Worktree = true
+	_, files := sourceLoad(t, a)
+	if len(files) != 4 {
+		t.Fatalf("untracked links and files: %v", files)
+	}
+	for name, target := range map[string]string{"to a folder": "docs", "dangling \"link\"": "nowhere"} {
+		f := files[name]
+		if f == nil || f.Status != "A" || f.Count(1) != 1 || f.Changed()[0].Text != target || !f.Changed()[0].Detail.NoNewline {
+			t.Fatalf("%s should show the path it holds: %+v", name, f)
+		}
+	}
+	if f := files["current"]; f.Content == nil || *f.Content != filepath.Join(outside, "secret.txt") {
+		t.Fatalf("a link's content is the path it holds: %+v", f)
+	}
+	if os.Geteuid() == 0 {
+		return // root reads it all the same
+	}
+	if f := files["locked.txt"]; f == nil || f.Status != "A" || !f.Binary || f.PreviewIssues["new"] == "" {
+		t.Fatalf("a file that can't be read should be listed: %+v", f)
+	}
+}
+
+func TestDiffIgnoresReadersGitSettings(t *testing.T) {
+	root := sourceFixture(t)
+	sourceWrite(t, root, ".gitattributes", "*.up diff=upper\n")
+	sourceWrite(t, root, "a.up", "one\ntwo\n")
+	sourceGit(t, root, "add", "-A")
+	sourceGit(t, root, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("a", 40)+",lib")
+	sourceGit(t, root, "commit", "-qm", "Add a submodule")
+	sourceWrite(t, root, "a.up", "one\nsecond\n")
+	sourceWrite(t, root, "new.up", "fresh\n")
+	script := filepath.Join(t.TempDir(), "upper")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntr a-z A-Z < \"$1\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	sourceGit(t, root, "update-index", "--cacheinfo", "160000,"+strings.Repeat("b", 40)+",lib")
+	for _, setting := range [][2]string{{"diff.external", script}, {"diff.upper.textconv", script}, {"diff.submodule", "log"}, {"diff.submodule", "diff"}} {
+		sourceGit(t, root, "config", setting[0], setting[1])
+		a := sourceArgs(root)
+		a.Worktree = true
+		s, err := ResolveSource(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Compare with the index, where the submodule has moved without being checked out.
+		s.DiffArgs = []string{"--cached", s.Base}
+		staged, err := GitDiff(s, 3, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lib := ParseDiff(staged, nil)
+		if len(lib) != 2 || lib[0].Path != "lib" || lib[0].Changed()[1].Text != "Subproject commit "+strings.Repeat("b", 40) || lib[1].Changed()[0].Text != "fresh" {
+			t.Fatalf("%s: %q", setting[0], staged)
+		}
+		_, files := sourceLoad(t, a)
+		if f := files["a.up"]; f == nil || f.Changed()[1].Text != "second" {
+			t.Fatalf("%s changed the diff: %+v", setting[0], f)
+		}
+		sourceGit(t, root, "config", "--unset", setting[0])
+	}
+}
+
+func TestAttributionWithIgnoredRevisions(t *testing.T) {
+	root := sourceFixture(t)
+	path := "app/src/main/kotlin/a/Repo.kt"
+	sourceWrite(t, root, path, "package a\n\nclass Repo {\n    fun load(id: String): Item? {\n        if (id.isBlank()) return null\n        return cache[id]\n    }\n}\n")
+	sourceGit(t, root, "commit", "-qam", "Skip blank ids too")
+	settings := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(settings, []byte("[blame]\n\tignoreRevsFile = .git-blame-ignore-revs\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", settings)
+	a := sourceArgs(root)
+	a.Sources = []string{"main...feature"}
+	for _, state := range []string{"missing", "naming the commit"} {
+		if state != "missing" {
+			sourceWrite(t, root, ".git-blame-ignore-revs", sourceGit(t, root, "rev-parse", "feature")+"\n")
+		}
+		t.Setenv("REVIEW_LENS_CACHE", t.TempDir())
+		_, files := sourceLoad(t, a)
+		for _, line := range files[path].Changed() {
+			if line.T == 1 && (line.Commit == nil || *line.Commit != 2) {
+				t.Fatalf("with the file %s, %q is attributed to %v", state, line.Text, line.Commit)
+			}
+		}
+	}
+}
+
+func TestAttributionOfQuotedNames(t *testing.T) {
+	root := sourceFixture(t)
+	sourceWrite(t, root, "say \"hi\".txt", "hi\n")
+	sourceWrite(t, root, "tab\there.txt", "here\n")
+	sourceGit(t, root, "add", "-A")
+	sourceGit(t, root, "commit", "-qm", "Add odd names")
+	t.Setenv("REVIEW_LENS_CACHE", t.TempDir())
+	a := sourceArgs(root)
+	a.Sources = []string{"main...feature"}
+	_, files := sourceLoad(t, a)
+	for _, name := range []string{"say \"hi\".txt", "tab\there.txt"} {
+		if f := files[name]; f == nil || !f.Commits[2] {
+			t.Fatalf("%q lost its commit: %+v", name, f)
 		}
 	}
 }

@@ -206,19 +206,41 @@ func systemBlocks(context, prompt string) []any {
 }
 func requestParams(a *Args, system []any, user string, schema any, maxTokens int) map[string]any {
 	params := map[string]any{"model": a.AIModel, "max_tokens": maxTokens, "system": system, "messages": []any{map[string]any{"role": "user", "content": user}}, "output_config": map[string]any{"effort": a.AIEffort, "format": map[string]any{"type": "json_schema", "schema": schema}}}
-	if a.AIThinking == "off" && a.AIEffort != "xhigh" && a.AIEffort != "max" {
-		if strings.HasPrefix(a.AIModel, "claude-haiku-5") {
-			params["thinking"] = map[string]any{"type": "disabled"}
-		} else if a.AIModel == "claude-sonnet-5-5" {
-			params["thinking"] = map[string]any{"type": "between_tools"}
-		}
+	if off := thinkingOff(a); off != "" {
+		params["thinking"] = map[string]any{"type": off}
 	}
 	return params
 }
+
+// thinkingOff is the setting for --ai-thinking off, or empty when there is none to send. The Opus and Sonnet models
+// before 5 don't think unless a request asks, and the rest of the newer ones always do.
+func thinkingOff(a *Args) string {
+	if a.AIThinking != "off" || a.AIEffort == "xhigh" || a.AIEffort == "max" {
+		return ""
+	}
+	switch {
+	case strings.HasPrefix(a.AIModel, "claude-haiku-5"), a.AIModel == "claude-opus-5", a.AIModel == "claude-sonnet-5":
+		return "disabled"
+	case a.AIModel == "claude-sonnet-5-5":
+		return "between_tools"
+	}
+	return ""
+}
+func thinksUnasked(model string) bool {
+	return !strings.HasPrefix(model, "claude-opus-4") && !strings.HasPrefix(model, "claude-sonnet-4")
+}
+
+// The models whose refused request the API can hand to another model.
+var fallbackModels = map[string]bool{
+	"claude-fable-5-2": true, "claude-fable-5-1": true, "claude-fable-5": true,
+	"claude-mythos-5-2": true, "claude-mythos-5-1": true,
+	"claude-opus-5-6": true, "claude-opus-5-5": true, "claude-opus-5": true,
+	"claude-sonnet-5-6": true, "claude-sonnet-5-5": true,
+}
+
 func callModel(params map[string]any, fallback bool) (map[string]any, error) {
 	body := cloneMap(params)
-	model := asString(body["model"])
-	beta := fallback && (model == "claude-opus-5-5" || model == "claude-sonnet-5-5")
+	beta := fallback && fallbackModels[asString(body["model"])]
 	if beta {
 		body["fallbacks"] = "default"
 	}
@@ -232,7 +254,11 @@ func callModel(params map[string]any, fallback bool) (map[string]any, error) {
 	}
 	return message, nil
 }
+
+// readAIReply gives the reply and what it cost in tokens, which an unusable reply did too.
 func readAIReply(message map[string]any) (map[string]any, map[string]any, error) {
+	u := asMap(message["usage"])
+	spent := map[string]any{"input": asInt(u["input_tokens"]), "output": asInt(u["output_tokens"]), "cache_read": asInt(u["cache_read_input_tokens"]), "cache_write": asInt(u["cache_creation_input_tokens"])}
 	switch asString(message["stop_reason"]) {
 	case "refusal":
 		category := asString(asMap(message["stop_details"])["category"])
@@ -241,8 +267,11 @@ func readAIReply(message map[string]any) (map[string]any, map[string]any, error)
 		}
 		return nil, nil, fmt.Errorf("the model declined (%s)", category)
 	case "max_tokens":
-		return nil, nil, fmt.Errorf("the reply was cut off at max_tokens")
+		return nil, spent, fmt.Errorf("the reply was cut off at max_tokens")
+	case "schema_enforcement_failed":
+		return nil, spent, fmt.Errorf("the reply didn't have the form that was asked for; running it again can help")
 	}
+	// The last text is the answer: what a model wrote before it refused, and another took over, comes first.
 	text := ""
 	found := false
 	for _, v := range asSlice(message["content"]) {
@@ -250,18 +279,15 @@ func readAIReply(message map[string]any) (map[string]any, map[string]any, error)
 		if asString(b["type"]) == "text" {
 			text = asString(b["text"])
 			found = true
-			break
 		}
 	}
 	if !found {
-		return nil, nil, fmt.Errorf("the reply had no text")
+		return nil, spent, fmt.Errorf("the reply had no text")
 	}
 	var reply map[string]any
 	if e := json.Unmarshal([]byte(text), &reply); e != nil || reply == nil {
-		return nil, nil, fmt.Errorf("the reply was not a JSON object")
+		return nil, spent, fmt.Errorf("the reply was not a JSON object")
 	}
-	u := asMap(message["usage"])
-	spent := map[string]any{"input": asInt(u["input_tokens"]), "output": asInt(u["output_tokens"]), "cache_read": asInt(u["cache_read_input_tokens"]), "cache_write": asInt(u["cache_creation_input_tokens"])}
 	return reply, spent, nil
 }
 func applyAIReply(j *AIJob) {
@@ -316,9 +342,9 @@ func estimateAI(jobs []*AIJob, systemChars int, a *Args) aiEstimate {
 	e := aiEstimate{Requests: len(jobs), Shared: tokens(systemChars) + 350, Output: 600, Cost: map[string]float64{}}
 	files := map[*FileDiff]bool{}
 	thinking := 0
-	if a.AIThinking == "auto" {
+	if thinksUnasked(a.AIModel) && thinkingOff(a) == "" {
 		thinking = 300
-		if strings.HasPrefix(a.AIModel, "claude-opus") {
+		if strings.HasPrefix(a.AIModel, "claude-opus") || strings.HasPrefix(a.AIModel, "claude-fable") {
 			thinking = 500
 		}
 	}
@@ -338,21 +364,34 @@ func estimateAI(jobs []*AIJob, systemChars int, a *Args) aiEstimate {
 func printAIEstimate(e aiEstimate, a *Args, cached int, exact *int) {
 	fmt.Fprintf(aiLog(a), "AI scoring: %d requests for %d files (%d changed lines), ~%d input + ~%d shared tokens, ~%d output tokens; %d cached\n", e.Requests, e.Files, e.Changed, e.Input, e.Shared, e.Output, cached)
 	if exact != nil {
-		fmt.Fprintf(aiLog(a), "  %d input tokens counted by the API\n", *exact)
+		of := ""
+		if e.Requests > countedRequests {
+			of = fmt.Sprintf(", for the first %d requests", countedRequests)
+		}
+		fmt.Fprintf(aiLog(a), "  %d input tokens counted by the API%s\n", *exact, of)
 	}
 	fmt.Fprintf(aiLog(a), "  %-20s %9s %8s\n", "model", "standard", "batch")
-	for _, model := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"} {
-		cost := e.Cost[model]
-		mark := ""
-		if model == a.AIModel {
-			mark = "  <- --ai-model"
+	if cost, known := e.Cost[a.AIModel]; known {
+		fmt.Fprintf(aiLog(a), "  %-20s $%8.2f $%7.2f  <- --ai-model\n", a.AIModel, cost, cost/2)
+	} else {
+		fmt.Fprintf(aiLog(a), "  %-20s %18s  <- --ai-model\n", a.AIModel, "price not known")
+	}
+	for _, model := range []string{"claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"} {
+		if cost := e.Cost[model]; model != a.AIModel {
+			fmt.Fprintf(aiLog(a), "  %-20s $%8.2f $%7.2f\n", model, cost, cost/2)
 		}
-		fmt.Fprintf(aiLog(a), "  %-20s $%8.2f $%7.2f%s\n", model, cost, cost/2, mark)
+	}
+	if a.AIThinking == "off" && thinksUnasked(a.AIModel) && thinkingOff(a) == "" {
+		fmt.Fprintf(aiLog(a), "  --ai-thinking off changes nothing: %s always thinks at this effort\n", a.AIModel)
 	}
 }
+
+// Counting takes a call for each request.
+const countedRequests = 400
+
 func countInputTokens(jobs []*AIJob, system []any, a *Args) *int {
 	total := 0
-	for _, j := range jobs[:min(400, len(jobs))] {
+	for _, j := range jobs[:min(countedRequests, len(jobs))] {
 		body := map[string]any{"model": a.AIModel, "system": system, "messages": []any{map[string]any{"role": "user", "content": j.Prompt}}}
 		raw, e := anthropicRequest("POST", "/v1/messages/count_tokens", body, false)
 		var reply map[string]any
@@ -415,11 +454,17 @@ func ScoreWithAI(s *Source, files []*FileDiff, a *Args) (map[string]any, error) 
 	if len(pending) > 0 {
 		printAIEstimate(est, a, len(jobs)-len(pending), nil)
 		expected, known := est.Cost[a.AIModel]
-		if a.AIBatch || a.AIBatchID != "" {
+		if a.AIBatch {
 			expected /= 2
 		}
-		if known && expected > a.AIMaxCost && !a.Yes {
-			return nil, fmt.Errorf("AI scoring would cost about $%.2f, over --ai-max-cost $%.2f; pass --yes or raise the limit", expected, a.AIMaxCost)
+		// A batch to collect was paid for when it started.
+		if a.AIBatchID == "" && !a.Yes {
+			if !known {
+				return nil, fmt.Errorf("the price of %s isn't known, so --ai-max-cost can't limit what it costs; pass --yes to go ahead", a.AIModel)
+			}
+			if expected > a.AIMaxCost {
+				return nil, fmt.Errorf("AI scoring would cost about $%.2f, over --ai-max-cost $%.2f; pass --yes or raise the limit", expected, a.AIMaxCost)
+			}
 		}
 		if os.Getenv("ANTHROPIC_API_KEY") == "" && os.Getenv("ANTHROPIC_AUTH_TOKEN") == "" {
 			return nil, fmt.Errorf("--ai needs ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN")
@@ -502,11 +547,13 @@ func reviewPlan(s *Source, files []*FileDiff, usage *AIUsage, a *Args) map[strin
 	if e == nil {
 		reply, spent, e = readAIReply(m)
 	}
+	if spent != nil {
+		usage.Add(spent)
+	}
 	if e != nil {
 		fmt.Fprintf(aiLog(a), "AI scoring: the review plan failed: %v\n", e)
 		return nil
 	}
-	usage.Add(spent)
 	WriteCache(key, reply, spent)
 	return reply
 }

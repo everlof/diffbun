@@ -23,6 +23,70 @@ func diagramKind(ext string) string {
 
 type diagramBlock struct{ kind, source string }
 
+// Diagrams of one side of a file.
+const maxDiagrams = 12
+
+// The renderer draws only the first graph of a DOT source, so each graph is a
+// diagram of its own. What is left over is one too, for its error to show.
+func dotGraphs(source string) []string {
+	var graphs []string
+	start, depth, pending := 0, 0, false
+	for i := 0; i < len(source); i++ {
+		skip := func(from int, end string) {
+			if n := strings.Index(source[from:], end); n >= 0 {
+				i = from + n + len(end) - 1
+			} else {
+				i = len(source)
+			}
+		}
+		c := source[i]
+		switch {
+		case strings.HasPrefix(source[i:], "/*"):
+			skip(i+2, "*/")
+			continue
+		case strings.HasPrefix(source[i:], "//"), c == '#' && (i == 0 || source[i-1] == '\n'):
+			skip(i, "\n")
+			continue
+		case strings.IndexByte(" \t\r\n;", c) >= 0:
+			continue
+		case c == '"':
+			for i++; i < len(source) && source[i] != '"'; i++ {
+				if source[i] == '\\' {
+					i++
+				}
+			}
+		case c == '<': // an HTML-like label; an arrow has only the closing one
+			for open := 1; open > 0 && i+1 < len(source); {
+				i++
+				switch source[i] {
+				case '<':
+					open++
+				case '>':
+					open--
+				}
+			}
+		case c == '{':
+			depth++
+		case c == '}':
+			if depth--; depth == 0 {
+				graphs = append(graphs, source[start:i+1])
+				start, pending = i+1, false
+				continue
+			}
+		}
+		pending = true
+	}
+	if pending {
+		graphs = append(graphs, source[start:])
+	} else if len(graphs) > 0 {
+		graphs[len(graphs)-1] += source[start:]
+	}
+	if len(graphs) < 2 {
+		return []string{source}
+	}
+	return graphs[:min(maxDiagrams, len(graphs))]
+}
+
 // Fence extraction only: prose stays in the diff, and nested/indented Markdown
 // is not interpreted as executable HTML. Bound both input and block count.
 func diagramBlocks(kind string, data []byte) []diagramBlock {
@@ -30,13 +94,22 @@ func diagramBlocks(kind string, data []byte) []diagramBlock {
 		return nil
 	}
 	const maxSource = 100000
-	if kind != "markdown" {
-		if len(data) > maxSource {
-			return nil
-		}
-		return []diagramBlock{{kind, string(data)}}
-	}
 	var result []diagramBlock
+	add := func(kind, source string) {
+		sources := []string{source}
+		if kind == "dot" {
+			sources = dotGraphs(source)
+		}
+		for _, one := range sources[:min(len(sources), maxDiagrams-len(result))] {
+			result = append(result, diagramBlock{kind, one})
+		}
+	}
+	if kind != "markdown" {
+		if len(data) <= maxSource {
+			add(kind, string(data))
+		}
+		return result
+	}
 	var fence, language string
 	var body strings.Builder
 	for line := range strings.SplitSeq(string(data), "\n") {
@@ -47,8 +120,8 @@ func diagramBlocks(kind string, data []byte) []diagramBlock {
 		if fence != "" {
 			if strings.HasPrefix(trimmed, fence) && strings.Trim(trimmed, string(fence[0])+" \t\r") == "" {
 				if language != "" && body.Len() > 0 && body.Len() <= maxSource {
-					result = append(result, diagramBlock{language, body.String()})
-					if len(result) == 12 {
+					add(language, body.String())
+					if len(result) == maxDiagrams {
 						break
 					}
 				}
@@ -66,6 +139,9 @@ func diagramBlocks(kind string, data []byte) []diagramBlock {
 		count := 0
 		for count < len(trimmed) && trimmed[count] == trimmed[0] {
 			count++
+		}
+		if trimmed[0] == '`' && strings.Contains(trimmed[count:], "`") {
+			continue // code within one line, which opens nothing
 		}
 		fence = trimmed[:count]
 		info := strings.Fields(trimmed[count:])

@@ -51,6 +51,11 @@ type Source struct {
 	Github                         []string
 	BaseLabel, HeadLabel           string
 	FileCommits                    map[string][]int
+	// Of a pull request too large for GitHub's diff, read as a list of files: the commit it is compared with, how many
+	// files the list doesn't have, and why some are without their lines, by path.
+	MergeBase string
+	Unlisted  int
+	LeftOut   map[string]string
 }
 
 type Line struct {
