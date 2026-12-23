@@ -142,6 +142,41 @@ func TestSourceAfterADoubleDashIsServed(t *testing.T) {
 	served(t)
 }
 
+// An agent's shell is no terminal, so the list ends with the name that opens the first one.
+func TestPullRequestsAreListed(t *testing.T) {
+	root, bin := programFixture(t)
+	installerWrite(t, filepath.Join(bin, "gh"), `#!/bin/sh
+case "$*" in
+'search prs --review-requested=@me '*) echo '[{"number":12,"title":"Try a payment again","author":{"login":"author"},"updatedAt":"2026-01-02T03:04:05Z","url":"https://github.com/acme/mobile-app/pull/12","repository":{"nameWithOwner":"acme/mobile-app"}}]' ;;
+'search prs --author=@me '*) echo '[]' ;;
+'pr list -R acme/server '*) echo '[{"number":7,"title":"Start faster","author":{"login":"author"},"updatedAt":"2026-01-02T03:04:05Z","url":"https://github.com/acme/server/pull/7"}]' ;;
+*) echo "asked for $*" >&2; exit 1 ;;
+esac
+`, 0755)
+	waiting := []string{"Waiting for your review", "Try a payment again", "review-lens acme/mobile-app#12\n"}
+	for _, tc := range []struct {
+		dir  string
+		args []string
+		want []string
+	}{
+		{root, []string{"prs"}, waiting},
+		{root, []string{"prs", "acme/server"}, []string{"Open in acme/server", "Start faster", "review-lens acme/server#7\n"}},
+		{t.TempDir(), nil, waiting},
+	} {
+		cmd := exec.Command(os.Args[0], tc.args...)
+		cmd.Dir = tc.dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", tc.args, err, out)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(string(out), want) {
+				t.Errorf("%v doesn't say %q:\n%s", tc.args, want, out)
+			}
+		}
+	}
+}
+
 // While a detached process scores, the terminal shows what it says, and Ctrl-C ends it.
 func TestDetachedScoringIsSeenAndStopped(t *testing.T) {
 	root, _ := programFixture(t)

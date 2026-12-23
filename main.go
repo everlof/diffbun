@@ -276,7 +276,11 @@ func runCLI(argv []string) error {
 	if len(argv) > 0 && (argv[0] == "--session" || IsAgentCommand(argv[0])) {
 		return RunAgent(argv)
 	}
-	if (len(argv) > 0 && argv[0] == "prs") || (len(argv) == 0 && !InRepo()) {
+	picks := len(argv) > 0 && argv[0] == "prs"
+	if picks {
+		argv = argv[1:]
+	}
+	if picks || (len(argv) == 0 && !InRepo()) {
 		var err error
 		argv, err = PickPR(argv)
 		if err != nil {
