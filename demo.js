@@ -1,6 +1,6 @@
 (async () => {
   'use strict';
-  const {example, examples, analysis, firmware, repository} = JSON.parse(document.getElementById('demo-data').textContent);
+  const {example, examples, analysis, firmware} = JSON.parse(document.getElementById('demo-data').textContent);
   const api = window.lens;
   const chat = window.lensDemo;
   const $ = selector => document.querySelector(selector);
@@ -9,10 +9,8 @@
   const params = new URLSearchParams(location.search);
   const languages = [...new Set(examples.map(item => item.language))].sort();
   let language = languages.includes(params.get('lang')) ? params.get('lang') : '';
-  let selected = example;
-  const sourceURL = () => `https://github.com/${selected.repo}/pull/${selected.number}`;
   const marker = 'diffbun:welcome-dismissed';
-  let method = 'agent', messageId = 1000;
+  let messageId = 1000;
   const icons = {
     bun: '<path class="old" d="M5 7C2 1 5 0 6 3l2 4"/><path class="new" d="M10 7c0-6 4-7 4-4 0 2-2 4-3 5"/><path d="M14 11c0 3-2 4-6 4s-6-2-6-4 3-4 6-4 6 1 6 4Z"/>',
     focus: '<circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.5"/>',
@@ -36,20 +34,34 @@
   const icon = key => `<svg viewBox="0 0 16 16" aria-hidden="true">${icons[key]}</svg>`;
 
   function rememberDismissal() { try { sessionStorage.setItem(marker, '1'); } catch {} }
-  function showWelcome(start = false) {
-    $('#demo-intro').hidden = start;
-    $('#demo-get-started').hidden = !start;
-    dialog.setAttribute('aria-labelledby', start ? 'demo-start-title' : 'demo-title');
+  // The panel has two views: how to get started, which is what it's for, and the examples.
+  function showWelcome(picking = false) {
+    $('#demo-start').hidden = picking;
+    $('#demo-picker').hidden = !picking;
+    dialog.setAttribute('aria-labelledby', picking ? 'demo-picker-title' : 'demo-title');
     if (!dialog.open) dialog.showModal();
-    $(start ? (method === 'extension' ? '#demo-copy' : '#demo-url') : '#demo-explore').focus({preventScroll: true});
+    dialog.scrollTop = 0;
+    $(picking ? '#demo-languages [aria-pressed="true"]' : '#demo-copy').focus({preventScroll: true});
   }
-  function closeWelcome(tour = true) {
-    const intro = !$('#demo-intro').hidden;
-    rememberDismissal(); dialog.close();
-    if (tour && intro && !window.demoTour.seen()) window.demoTour.start();
-  }
-  $('#demo-get-started h2').id = 'demo-start-title';
-  $('#demo-close').addEventListener('click', () => closeWelcome());
+  dialog.addEventListener('close', rememberDismissal);
+  dialog.addEventListener('keydown', event => event.stopPropagation());
+  $('#demo-close').addEventListener('click', () => dialog.close());
+  $('#demo-tour-start').addEventListener('click', () => { dialog.close(); window.demoTour.start(); });
+  $('#demo-pick').addEventListener('click', () => showWelcome(true));
+  $('#demo-back').addEventListener('click', () => showWelcome());
+
+  const prompt = $('#demo-prompt'), status = $('#demo-copy-status');
+  $('#demo-copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(prompt.textContent);
+      status.textContent = 'Copied';
+    } catch {
+      getSelection().selectAllChildren(prompt);
+      status.textContent = 'Selected. Press ⌘C.';
+    }
+    $('.demo-steps').dataset.copied = '';  // the step to take now is the second, their agent
+  });
+
   function demoURL(item, action) {
     const url = new URL(item.id + '.html', location.href);
     if (language) url.searchParams.set('lang', language);
@@ -64,40 +76,15 @@
     url.searchParams.delete('demo');
     history.replaceState(history.state, '', url);
   }
-  function explore(action) {
-    if (selected.id !== example.id) {
-      rememberDismissal();
-      location.assign(demoURL(selected, action));
-      return;
-    }
-    closeWelcome(action === 'explore');
-    if (action === 'chat') chat.open();
-    if (action === 'tour') window.demoTour.start();
-  }
-  $('#demo-explore').addEventListener('click', () => explore('explore'));
-  dialog.addEventListener('cancel', event => { event.preventDefault(); closeWelcome(); });
-  dialog.addEventListener('keydown', event => event.stopPropagation());
-  $('#demo-chat-start').addEventListener('click', () => explore('chat'));
-  $('#demo-tour-start').addEventListener('click', () => explore('tour'));
-  $('#demo-start').addEventListener('click', () => { renderPrompt(); showWelcome(true); });
-  $('#demo-extension').addEventListener('click', () => { method = 'extension'; renderPrompt(); showWelcome(true); });
-  $('#demo-back').addEventListener('click', () => showWelcome());
 
   const menu = document.createElement('button');
-  menu.id = 'demo-menu'; menu.className = 'btn';
-  menu.title = 'About diffbun, choose an example, or use your own PR';
-  menu.innerHTML = `${icon('bun')}<span class="lbl">diffbun</span>`;
+  menu.id = 'demo-menu'; menu.className = 'btn primary';
+  menu.title = 'Get started with diffbun, or pick another example';
+  menu.innerHTML = `${icon('bun')}<span class="lbl">Get started</span>`;
   menu.addEventListener('click', () => showWelcome());
   $('.top-actions').prepend(menu);
   const number = new Intl.NumberFormat('en');
   const shortcuts = {firmware: 'Compare builds', api: 'View API', graph: 'Change map'};
-  function preview(item) {
-    $('#demo-project').textContent = item.name + ' #' + item.number;
-    $('#demo-added').textContent = '+' + number.format(item.added);
-    $('#demo-removed').textContent = '−' + number.format(item.removed);
-    $('#demo-question').textContent = item.question;
-    $('#demo-location').textContent = item.location;
-  }
   const rows = examples.map(item => {
     const row = document.createElement('div'); row.className = 'demo-example';
     row.setAttribute('role', 'listitem');
@@ -112,15 +99,14 @@
     link.title = `Explore ${item.name} #${item.number} · ${item.language} · ${item.label}`;
     link.setAttribute('aria-label', link.title);
     link.innerHTML = icon('arrow');
-    if (item.id === example.id) link.setAttribute('aria-current', 'page');
-    row.addEventListener('mouseenter', () => preview(item));
-    row.addEventListener('mouseleave', () => preview(selected));
-    row.addEventListener('focusin', () => preview(item));
-    row.addEventListener('focusout', () => preview(selected));
+    if (item.id === example.id) {
+      link.setAttribute('aria-current', 'page');
+      row.classList.add('selected');
+    }
     link.addEventListener('click', event => {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       rememberDismissal();
-      if (item.id === example.id) { event.preventDefault(); closeWelcome(); }
+      if (item.id === example.id) { event.preventDefault(); dialog.close(); }
     });
     let shortcut;
     if (item.showcase) {
@@ -135,8 +121,6 @@
   });
   function filterExamples() {
     const matches = examples.filter(item => !language || item.language === language);
-    selected = matches.find(item => item.id === example.id) || matches[0];
-    preview(selected);
     $('#demo-examples').classList.toggle('filtered', !!language);
     for (const button of $('#demo-languages').children) {
       const active = button.dataset.language === language;
@@ -145,7 +129,6 @@
     }
     for (const {item, row, link, shortcut} of rows) {
       row.hidden = !matches.includes(item);
-      row.classList.toggle('selected', item === selected);
       link.href = demoURL(item);
       if (shortcut) shortcut.href = demoURL(item, item.showcase);
     }
@@ -153,12 +136,9 @@
     const snippet = $('#demo-snippet');
     snippet.hidden = matches.length !== 1;
     if (!snippet.hidden) {
-      snippet.innerHTML = `<div>${api.esc(selected.location)}</div>` + selected.snippet.map(([kind, old, line, code]) =>
+      snippet.innerHTML = `<div>${api.esc(matches[0].location)}</div>` + matches[0].snippet.map(([kind, old, line, code]) =>
         `<code data-kind="${kind}"><span>${line || old} ${[' ', '+', '−'][kind]}</span>${api.esc(code)}</code>`).join('');
     }
-    $('#demo-explore span').textContent = 'Explore ' + selected.name;
-    $('#demo-original').href = sourceURL();
-    $('#demo-original').textContent = `${selected.name} #${selected.number} on GitHub`;
   }
   for (const value of ['', ...languages]) {
     const button = document.createElement('button');
@@ -174,51 +154,6 @@
     $('#demo-languages').append(button);
   }
   filterExamples();
-
-  // Until there's a pull request of the reader's own, the prompt and the commands open this example's, so both can be
-  // copied and tried as they are.
-  const typed = () => $('#demo-url').value.trim();
-  const own = () => (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*/.exec(typed()) || [''])[0];
-  const about = {
-    agent: 'Paste this to Claude Code, Codex or another agent on your computer.',
-    cli: 'It opens in your browser, with a chat that your agent can join.',
-    extension: 'Pull requests you click on GitHub open in diffbun, private ones too. The extension needs a small server on your own computer. This installs it and starts it at login.',
-  };
-  function prompt() {
-    const ref = own() || sourceURL();
-    const clone = `git clone --depth 1 ${repository} ~/.diffbun`;
-    return method === 'extension' ? `${clone}\n~/.diffbun/install-extension-companion.sh`
-      : method === 'cli' ? `${clone}\n~/.diffbun/install.sh\n~/.local/bin/review-lens ${ref}`
-      : `Install diffbun from ${repository} unless it’s already here. Its AGENTS.md says how. Then open ${ref} with it, show me the changes that matter most, and stay in its chat to answer my questions.`;
-  }
-  function renderPrompt() {
-    const extension = method === 'extension';
-    $('#demo-prompt').textContent = prompt();
-    $('#demo-method-about').textContent = about[method];
-    $('#demo-own').hidden = extension;
-    $('#demo-steps').hidden = !extension;
-    $('#demo-copy-status').textContent = !extension && typed() && !own() ? 'That isn’t a pull request on GitHub.' : '';
-    $('#demo-copy').textContent = method === 'agent' ? 'Copy prompt' : 'Copy commands';
-    for (const button of $('#demo-method').children) {
-      const active = button.dataset.method === method;
-      button.classList.toggle('on', active);
-      button.setAttribute('aria-pressed', String(active));
-    }
-  }
-  $('#demo-method').addEventListener('click', event => {
-    const button = event.target.closest('[data-method]');
-    if (button) { method = button.dataset.method; renderPrompt(); }
-  });
-  $('#demo-url').addEventListener('input', renderPrompt);
-  $('#demo-copy').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(prompt()); $('#demo-copy-status').textContent = 'Copied'; }
-    catch {
-      const range = document.createRange(); range.selectNodeContents($('#demo-prompt'));
-      const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
-      $('#demo-copy-status').textContent = 'Selected. Copy with your keyboard.';
-    }
-  });
-  renderPrompt();
 
   // Use the report's native saved chat, messages, links, lens cards and command log.
   // There is no live agent or message endpoint in this static site.
@@ -248,7 +183,7 @@
   // request already asked keeps its row and trades its arrow for a check.
   suggestions.innerHTML = '<h3 class="demo-suggestion-title" id="demo-suggestion-title">Try asking</h3>' +
     '<div class="demo-prompts" role="group" aria-labelledby="demo-suggestion-title"></div>' +
-    '<div class="demo-own"><span>Your own PR?</span></div>';
+    '<div class="demo-own"><span>Your own pull request?</span></div>';
   const prompts = suggestions.querySelector('.demo-prompts');
   const reset = [{do: 'clearLens'}, {do: 'filter', clear: true}, {do: 'set', overview: false, hideViewed: false, onlyFocus: false, fold: false}];
   // The static demo has one pinned comparison. Reuse the report's firmware
@@ -258,7 +193,7 @@
     const drawer = $('#firmware-dialog'), body = $('#firmware-body');
     const trigger = $('#firmware-btn');
     const bytes = n => number.format(n) + ' B';
-    const delta = n => (n > 0 ? '+' : '') + bytes(n);
+    const delta = n => (n > 0 ? '+' : n < 0 ? '−' : '') + bytes(Math.abs(n));
     const metric = (key, label) => `<div class="fw-box"><strong>${label}</strong>
       <b>${delta(after[key] - before[key])}</b><span>${bytes(before[key])} → ${bytes(after[key])}</span></div>`;
     const scale = Math.max(...symbols.map(s => Math.abs(s.Change)));
@@ -371,16 +306,8 @@
     prompts.append(button);
   }
   const bring = document.createElement('button'); bring.className = 'link demo-own-pr';
-  bring.innerHTML = `Try this with your agent${icon('arrow')}`;
-  bring.addEventListener('click', () => {
-    if (selected.id !== example.id) {
-      language = '';
-      updateAddress();
-      filterExamples();
-    }
-    renderPrompt();
-    showWelcome(true);
-  });
+  bring.innerHTML = `Get started${icon('arrow')}`;
+  bring.addEventListener('click', () => showWelcome());
   suggestions.querySelector('.demo-own').append(bring);
   $('#chat').append(suggestions);
   // Reopening a demo starts with the complete PR, matching the initial conversation.
@@ -410,9 +337,5 @@
     rememberDismissal();
     if (firmware) $('#firmware-btn').click();
     else showVisual(action);
-  } else if (['chat', 'tour', 'explore'].includes(action)) {
-    updateAddress();
-    explore(action);
-  } else if (!dismissed) showWelcome();
-  else if (!window.demoTour.seen()) window.demoTour.start();
+  } else if (!dismissed) showWelcome(!!language);  // a link to the examples in a language shows those
 })();
